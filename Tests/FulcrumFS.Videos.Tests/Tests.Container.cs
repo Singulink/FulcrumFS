@@ -169,4 +169,44 @@ partial class Tests
             expectedChanges: null,
             addAsyncExtensionOverride: ".mkv");
     }
+
+    [TestMethod]
+    public async Task TestQuickTimeFileWithMp4ExtensionWithAllSourceFormats()
+    {
+        // Tests that a QuickTime file (ftyp brand 'qt  ') with .mp4 extension is accepted by MP4Loose when the strict MP4 format listed before it refuses it.
+
+        using var repoCtx = GetRepo(out var repo);
+
+        await CheckProcessing(
+            repo,
+            VideoProcessingOptions.Preserve with
+            {
+                ForceValidateAllStreams = DefaultForceValidateAllStreams,
+                SourceFormats = MediaContainerFormat.AllSourceFormats,
+            },
+            "video3.mov",
+            exceptionMessage: null,
+            expectedChanges: null,
+            addAsyncExtensionOverride: ".mp4");
+    }
+
+    [TestMethod]
+    public async Task TestQuickTimeFileWithMp4ExtensionWithStrictMP4Only()
+    {
+        // Tests that a QuickTime file (ftyp brand 'qt  ') with .mp4 extension is refused when strict MP4 is the only source format.
+
+        using var repoCtx = GetRepo(out var repo);
+
+        await CheckProcessing(
+            repo,
+            VideoProcessingOptions.Preserve with
+            {
+                ForceValidateAllStreams = DefaultForceValidateAllStreams,
+                SourceFormats = [MediaContainerFormat.MP4],
+            },
+            "video3.mov",
+            exceptionMessage: "The video format is inconsistent with its file extension.",
+            expectedChanges: null,
+            addAsyncExtensionOverride: ".mp4");
+    }
 }

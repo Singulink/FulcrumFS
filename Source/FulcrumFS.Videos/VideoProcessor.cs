@@ -320,22 +320,34 @@ public sealed class VideoProcessor : FileProcessor
             throw new FileProcessingException("Failed to read source video file information.", ex);
         }
 
-        // Identify the source format strictly by file extension (do not trust the extension blindly: the content must also match).
-        var sourceFormat = Options.SourceFormats
-            .FirstOrDefault((x) => x.Extensions.Contains(context.Extension, StringComparer.OrdinalIgnoreCase));
+        // Identify the source format: the first configured source format that has the file's extension, whose demuxer group includes the ffprobe-reported
+        // format name and whose content check accepts the file.
+        MediaContainerFormat? sourceFormat = null;
+        bool anyFormatHasExtension = false;
 
-        if (sourceFormat is null)
+        foreach (var format in Options.SourceFormats)
+        {
+            if (!format.Extensions.Contains(context.Extension, StringComparer.OrdinalIgnoreCase))
+                continue;
+
+            anyFormatHasExtension = true;
+
+            if (format.NameMatches(sourceInfo.FormatName) &&
+                await format.MatchesContentAsync(sourceFile, context.CancellationToken).ConfigureAwait(false))
+            {
+                sourceFormat = format;
+                break;
+            }
+        }
+
+        if (!anyFormatHasExtension)
         {
             string allowedExtensions = string.Join(", ", Options.SourceFormats.SelectMany((x) => x.Extensions).Distinct(StringComparer.OrdinalIgnoreCase));
             throw new FileProcessingException($"Extension '{context.Extension}' is not allowed. Allowed extensions: {allowedExtensions}");
         }
 
-        // Verify the ffprobe-reported format name is compatible with the configured source format, and verify the file's content matches.
-        if (!sourceFormat.NameMatches(sourceInfo.FormatName) ||
-            !await sourceFormat.MatchesContentAsync(sourceFile, context.CancellationToken).ConfigureAwait(false))
-        {
+        if (sourceFormat is null)
             throw new FileProcessingException("The video format is inconsistent with its file extension.");
-        }
 
         // Validate source streams:
 

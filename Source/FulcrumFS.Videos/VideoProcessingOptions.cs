@@ -240,6 +240,10 @@ public sealed record VideoProcessingOptions
     /// <para>
     /// Default is <see cref="MediaContainerFormat.AllSourceFormats" />.</para>
     /// </summary>
+    /// <remarks>
+    /// A source file is processed as the first format in the list that has the file's extension and accepts its content. A file is refused when no format
+    /// in the list has its extension, or when none of the formats that have its extension accept its content.
+    /// </remarks>
     public IReadOnlyList<MediaContainerFormat> SourceFormats
     {
         get;

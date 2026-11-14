@@ -8,8 +8,9 @@ namespace FulcrumFS.Videos;
 /// </summary>
 /// <remarks>
 /// Each <see cref="MediaContainerFormat" /> represents one specific container file format with a unique primary extension. While ffmpeg groups some formats
-/// together under the same demuxer (e.g., mov/mp4/m4a/3gp/3g2/mj2 share a single demuxer, and matroska/webm share another), this type distinguishes them
-/// strictly: content is verified against the expected file extension and a mismatch is treated as an error rather than silently reconciled.
+/// together under the same demuxer (e.g., mov/mp4/m4a/3gp/3g2/mj2 share a single demuxer, and matroska/webm share another), this type distinguishes them:
+/// a source file is processed as the first format in <see cref="VideoProcessingOptions.SourceFormats" /> that has the file's extension and accepts its
+/// content, and a file that none of the formats with its extension accept is refused rather than silently reconciled.
 /// </remarks>
 public abstract class MediaContainerFormat
 {
