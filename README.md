@@ -13,12 +13,13 @@
 
 [![Chat on Discord](https://img.shields.io/discord/906246067773923490)](https://discord.gg/EkQhJFsBu6)
 [![Build and Test](https://github.com/Singulink/FulcrumFS/workflows/build%20and%20test/badge.svg)](https://github.com/Singulink/FulcrumFS/actions?query=workflow%3A%22build+and+test%22)
+[![View documentation](https://img.shields.io/badge/View-Documentation-blue)](https://www.singulink.com/Docs/FulcrumFS/)
 
 **FulcrumFS** is a high-performance file processing pipeline and storage engine that layers on top of any file system, transforming standard directories into transactional file repositories with database-aligned commit semantics and file variant management.
 
 While it serves as a key component of our upcoming **FulcrumDB** database engine, it is also designed to function independently, bringing robust file handling to any application or database. FulcrumFS is especially well-suited for managing user-uploaded content such as documents, images and videos, offering strong guarantees around consistency and integrity.
 
-When your application commits its database transaction before the repository transaction, FulcrumFS guarantees that every file the database references stays accessible in the repository (even after a crash or power loss), and every file the database no longer references is eventually deleted so storage never leaks.
+When your application commits its database transaction before the repository transaction, FulcrumFS guarantees two things: every file the database references stays accessible in the repository, even after a crash or power loss, and every file the database no longer references is eventually deleted, so storage never leaks.
 
 Details of each component are provided below:
 
@@ -40,6 +41,8 @@ Libraries may be in the following states:
 - Public: Library is intended for public use with a fully documented and stable API surface.
 
 You are welcome to use any libraries or code in this repository that you find useful and feedback/contributions are appreciated regardless of library state.
+
+**Documentation**: guides, examples and the fully documented API are on the [project documentation site](https://www.singulink.com/Docs/FulcrumFS/index.html).
 
 ### About Singulink
 
@@ -67,13 +70,13 @@ Main library that enables transactional file storage and processing, providing a
 ✔️ Fully compatible with file system features like encryption and compression  
 ✔️ Designed to work seamlessly with existing backup, redundancy, replication, and storage tools  
 
-Application code works against the `IFileRepo` interface rather than the local `FileRepo` directly. The local implementation in `FulcrumFS.Local` stores files in a directory tree; a repository server, with a primary and a synchronously replicated secondary reached over HTTP, is planned as a second implementation, so an application can move from a single machine to shared, highly available storage without changing how it uses the repository. See the [Repository Abstraction](https://www.singulink.com/Docs/FulcrumFS/articles/concepts/repository-abstraction.html) article.
+Application code works against the `IFileRepo` interface rather than the local `FileRepo` directly. The local implementation in `FulcrumFS.Local` stores files in a directory tree. A second implementation is planned: a repository server, with a primary and a synchronously replicated secondary reached over HTTP. An application will then be able to move from a single machine to shared, highly available storage without changing how it uses the repository. See the [Repository Abstraction](https://www.singulink.com/Docs/FulcrumFS/articles/concepts/repository-abstraction.html) article.
 
 #### FulcrumFS.Core
 
-A lightweight library that exposes the `FileId` type, repository paths, and the standalone **`FileFormat`** content validation API. It can be used independently of the main `FulcrumFS` library; for example, in a client application that needs to convert file IDs received from a service to a resulting path, or to pre-validate user-selected files in a front-end **before** uploading them to a service that hosts a FulcrumFS repository.
+A lightweight library that exposes the `FileId` type, repository paths, and the standalone **`FileFormat`** content validation API. It can be used independently of the main `FulcrumFS` library. For example, a client application can use it to convert file IDs received from a service to repository paths, or to pre-validate user-selected files in a front-end **before** uploading them to a service that hosts a FulcrumFS repository.
 
-The `FileFormat` API ships with built-in singletons for common formats (`Jpeg`, `Png`, `Pdf`, `Mp4`, `Mkv`, `Docx`, `Zip`, and many more), factory methods for text formats (`TextAscii`, `TextUnicode`, `TextEncoding`) and content-agnostic types (`AnyContent`), and is extensible so you can derive your own `FileFormat` for custom formats. Validation returns a `FileFormatValidationResult` (valid or invalid with an error message) rather than throwing, so callers can handle outcomes however they prefer.
+The `FileFormat` API ships with built-in singletons for common formats (`Jpeg`, `Png`, `Pdf`, `Mp4`, `Mkv`, `Docx`, `Zip`, and many more), factory methods for text formats (`TextAscii`, `TextUnicode`, `TextEncoding`) and content-agnostic types (`AnyContent`). It is also extensible: you can derive your own `FileFormat` for custom formats. Validation returns a `FileFormatValidationResult` (valid or invalid with an error message) rather than throwing, so callers can handle outcomes however they prefer.
 
 The main `FulcrumFS` library uses `FileFormat` via the `FileFormatValidationProcessor`, which integrates validation into a processing pipeline and converts invalid results to `FileProcessingException`s.
 
@@ -81,7 +84,7 @@ The main `FulcrumFS` library uses `FileFormat` via the `FileFormatValidationProc
 
 Extension package that adds document to PDF conversion capabilities to file processing pipelines, allowing PDF variants (e.g. for previewing or archiving) to be generated from word processing documents, spreadsheets and presentations.
 
-Document conversion is provided by [LibreOffice](https://www.libreoffice.org/), which must be installed on the host: see the [Document PDF Conversion](https://www.singulink.com/Docs/FulcrumFS/articles/guides/document-pdf-conversion.html) guide.
+Document conversion is provided by [LibreOffice](https://www.libreoffice.org/), which must be installed on the host: see the [Converting Documents to PDF](https://www.singulink.com/Docs/FulcrumFS/articles/guides/document-pdf-conversion.html) guide.
 
 #### FulcrumFS.Images
 
@@ -109,7 +112,7 @@ Video processing is provided by `FFmpeg` and `FFprobe`, from a build you supply 
 
 The canonical pattern: open a database transaction and a file-repository transaction, process and add the file, save the resulting `FileId` on the database row that owns it, then commit the database **first** and the file repository **second**.
 
-The pipeline below uses `FileProcessingPipelineSelector` to route by extension - PDFs are validated, images are re-encoded with a 256x256 JPEG thumbnail variant, and videos are normalized to H.264/AAC MP4 with a JPEG thumbnail variant. Any other extension is rejected up front by the selector.
+The pipeline below uses `FileProcessingPipelineSelector` to route by extension: PDFs are validated, images are re-encoded with a 256x256 JPEG thumbnail variant, and videos are normalized to H.264/AAC MP4 with a JPEG thumbnail variant. Any other extension is rejected up front by the selector.
 
 ```csharp
 using FulcrumFS;
@@ -192,7 +195,7 @@ Files are stored in standard directories under the repository base directory and
     cleanup/                     Pending delete / indeterminate markers
 ```
 
-Each `FileId` maps deterministically to a sharded subdirectory under `files/`, keeping any one directory at a manageable file count even when the repository contains millions of entries. The main file is always stored as `$main` plus its original extension and variants live alongside it as named siblings (`thumbnail.jpg`, `scaled.mp4`, etc.).
+Each `FileId` maps deterministically to a sharded subdirectory under `files/`, keeping any one directory at a manageable file count even when the repository contains millions of entries. The main file is always stored as `$main` plus its original extension, and variants live alongside it as named siblings (`thumbnail.jpg`, `scaled.mp4`, etc.).
 
 Periodic `FileRepoCleaner.CleanAsync` calls (e.g. on a nightly schedule) reclaim files left indeterminate by failed or interrupted commits and by transactions that were disposed without a commit, along with files marked for deferred deletion past their grace period.
 

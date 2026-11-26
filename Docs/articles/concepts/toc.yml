@@ -1,14 +1,35 @@
-- name: Repository Layout
-  href: repository-layout.md
+- name: Commit Model
+  items:
+  - name: Transactional Commit Model
+    href: commit-model.md
 
-- name: Transactional Commit Model
-  href: commit-model.md
+  - name: When a Commit Fails
+    href: failed-commits.md
 
-- name: Variant Aliasing
-  href: variant-aliasing.md
+  - name: Concurrent Adds and Deletes
+    href: concurrent-deletes.md
 
-- name: Crash Recovery and Invariants
-  href: crash-recovery.md
+- name: Recovery and Storage
+  items:
+  - name: Crash Recovery and Invariants
+    href: crash-recovery.md
 
-- name: Coding Against the Repository Interface
-  href: repository-abstraction.md
+  - name: Repository Layout
+    href: repository-layout.md
+
+  - name: Repository Format Versions
+    href: format-versions.md
+
+  - name: Variant Aliasing
+    href: variant-aliasing.md
+
+  - name: Corruption Detection
+    href: corruption.md
+
+- name: Other Implementations
+  items:
+  - name: Coding Against the Repository Interface
+    href: repository-abstraction.md
+
+  - name: Writing a Repository Implementation
+    href: writing-an-implementation.md

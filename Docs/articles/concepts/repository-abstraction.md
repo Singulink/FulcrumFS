@@ -2,7 +2,7 @@
 
 # Coding Against the Repository Interface
 
-<xref:FulcrumFS.FileRepo> stores a repository in a local directory and implements <xref:FulcrumFS.IFileRepo>, an interface that covers everything an application does with a repository once it exists. This article explains why application code should depend on the interface, what the interface covers and what stays on the local class, and what any other implementation must guarantee.
+<xref:FulcrumFS.FileRepo> stores a repository in a local directory and implements <xref:FulcrumFS.IFileRepo>, an interface that covers everything an application does with a repository once it exists. This article explains why application code should depend on the interface, and what the interface covers and what stays on the local class.
 
 ### Why depend on an interface
 
@@ -12,9 +12,9 @@ The interface also helps with testing. A service that depends on <xref:FulcrumFS
 
 ### Package layout
 
-The interfaces are in the `Singulink.FulcrumFS` package, together with the processing pipeline and the types that every implementation shares, such as <xref:FulcrumFS.RepoFileEntry>, <xref:FulcrumFS.TaskWithProgress`1>, the exceptions and the event payloads. Each implementation is a package of its own that references it: <xref:FulcrumFS.FileRepo> and the other local types are in `Singulink.FulcrumFS.Local`. Of the FulcrumFS packages, an implementation references only `Singulink.FulcrumFS`, and it uses only the public members of that package; the local implementation is built the same way as any other. Only the project that creates the repository references an implementation package. A project that uses a repository only through the interfaces, such as a library of services or the client of a repository server, references `Singulink.FulcrumFS` alone and does not carry the local implementation with it. Every package uses the `FulcrumFS` namespace, so the same `using` directive works whichever package a type comes from.
+The interfaces are in the `Singulink.FulcrumFS` package, together with the processing pipeline and the types that every implementation shares, such as <xref:FulcrumFS.RepoFileEntry>, <xref:FulcrumFS.TaskWithProgress`1>, the exceptions and the event payloads. Each implementation is a package of its own that references `Singulink.FulcrumFS`: <xref:FulcrumFS.FileRepo> and the other local types are in `Singulink.FulcrumFS.Local`. Only the project that creates the repository references an implementation package.
 
-A few public members of `Singulink.FulcrumFS` exist only for implementations and are hidden from IntelliSense and from the API reference; their XML documentation describes them for implementers. They are the constructors of <xref:FulcrumFS.FileProcessingContext> and its `ReleaseSourceAsync` method, `ExecuteAsync` and `AllVariants` on <xref:FulcrumFS.FileProcessingPipeline>, the constructor of <xref:FulcrumFS.TaskWithProgress`1> with its `TaskFactory` delegate and its `Upcast` method, the constructors of <xref:FulcrumFS.RepoFileEntry>, <xref:FulcrumFS.DanglingAliasInfo>, <xref:FulcrumFS.RepoCorruptionInfo> and <xref:FulcrumFS.RepoTransactionCompletionFailureInfo>, and the file helpers in `FulcrumFS.Utilities.IOExtensions`. Application code does not need them.
+A project that uses a repository only through the interfaces, such as a library of services or the client of a repository server, references `Singulink.FulcrumFS` alone and does not carry the local implementation with it. Every package uses the `FulcrumFS` namespace, so the same `using` directive works whichever package a type comes from.
 
 ## What the Interfaces Cover
 
@@ -28,6 +28,8 @@ The repository and the objects it returns each have an interface, implemented by
 | <xref:FulcrumFS.IFileRepoStage> | <xref:FulcrumFS.FileRepoStage> | The second of those two calls. |
 | <xref:FulcrumFS.IRepoFileGroup> | <xref:FulcrumFS.RepoFileGroupInfo> | A main file together with its variants. |
 | <xref:FulcrumFS.IRepoFile> | <xref:FulcrumFS.RepoFileInfo> | A main file or a variant, read as a stream. |
+
+<!-- TODO(format-v3): IFileRepo no longer extends IFileRepoCleaner in v3, and housekeeping calls are on FileRepo only -->
 
 <xref:FulcrumFS.IFileRepo> extends <xref:FulcrumFS.IFileRepoCleaner>, so cleanup passes run through the same reference. Processing pipelines are used as before: an add takes a source stream, its extension and an <xref:FulcrumFS.IFileProcessingPipelineSelector>, and returns a <xref:FulcrumFS.TaskWithProgress`1> whose progress can be observed.
 
@@ -62,12 +64,18 @@ Creating and configuring a repository depends on where it is stored, so these me
 - The constructors and <xref:FulcrumFS.FileRepo.Options>.
 - <xref:FulcrumFS.FileRepo.EnsureCreated*> and <xref:FulcrumFS.FileRepo.EnsureInitialized*>, which create, repair and open the directory.
 - <xref:FulcrumFS.FileRepo.FilesDirectory> and <xref:FulcrumFS.RepoFileInfo.Path>, the local paths, and <xref:FulcrumFS.RepoFileInfo.Open*>, which returns a <xref:System.IO.FileStream>.
-- <xref:FulcrumFS.RepoFileInfo.Length>, which reads the size once and keeps it (use <xref:FulcrumFS.RepoFileInfo.Path> for a live read), while <xref:FulcrumFS.IRepoFile.GetLengthAsync*?displayProperty=nameWithType> reads it once and caches it.
+- <xref:FulcrumFS.RepoFileInfo.Length>, a property that reads the size once and keeps it (use <xref:FulcrumFS.RepoFileInfo.Path> for a live read). The interface has the method <xref:FulcrumFS.IRepoFile.GetLengthAsync*?displayProperty=nameWithType> instead, which also reads the size once and caches it.
 - <xref:FulcrumFS.FileRepo.Dispose*>, which releases the repository lock. The interface is not disposable, because code that uses a repository does not own it.
 
-<xref:FulcrumFS.IFileRepo.DeleteMode?displayProperty=nameWithType>, <xref:FulcrumFS.IFileRepo.FileIdMode?displayProperty=nameWithType> and <xref:FulcrumFS.IFileRepo.IsReadOnly?displayProperty=nameWithType> are on the interface even though they come from the options, because applications decide behavior on them: whether a deleted file can still be read until a cleanup pass removes it, whether file IDs can be shown to untrusted parties, or whether the repository can be written to at all (see [Read-Only Repositories](../guides/read-only-repositories.md)).
+<xref:FulcrumFS.IFileRepo.DeleteMode?displayProperty=nameWithType>, <xref:FulcrumFS.IFileRepo.FileIdMode?displayProperty=nameWithType> and <xref:FulcrumFS.IFileRepo.IsReadOnly?displayProperty=nameWithType> are on the interface even though they come from the options, because applications base decisions on them:
+
+- <xref:FulcrumFS.IFileRepo.DeleteMode>: whether a deleted file can still be read until a cleanup pass removes it.
+- <xref:FulcrumFS.IFileRepo.FileIdMode>: whether file IDs can be shown to untrusted parties.
+- <xref:FulcrumFS.IFileRepo.IsReadOnly>: whether the repository can be written to at all (see [Reading From Another Process](../guides/read-only-repositories.md)).
 
 ## Using the Interface
+
+<!-- TODO(format-v3): the commit form and the format version in this example change in v3 -->
 
 Create and configure the repository where the application is composed, and give the rest of the application the interface. With dependency injection, <xref:FulcrumFS.FileRepoServiceCollectionExtensions.AddFileRepo*> registers the local class as a singleton, and <xref:FulcrumFS.IFileRepo> and <xref:FulcrumFS.IFileRepoCleaner> as the same instance. The composition root opens the repository through the local class:
 
@@ -115,28 +123,9 @@ Nothing in this service depends on the files being stored in a directory.
 > [!NOTE]
 > Disposing the repository is the job of whatever created it. The dependency injection container disposes the <xref:FulcrumFS.FileRepo> singleton when the application stops; services that receive the interface never dispose it.
 
-## Requirements for Implementations
+## Writing Another Implementation
 
-Another implementation must behave as the documentation of each interface member describes, so that applications do not need to know which implementation they have. In particular:
-
-- **The commit model holds.** A file whose add has returned is durable, committing the database before the repository is safe, and a file whose commit or rollback did not finish stays accessible until a cleanup pass resolves it through the resolution callback. Failures of individual files during a commit or rollback are reported through <xref:FulcrumFS.IFileRepo.TransactionCompletionFailed> rather than thrown. See [Transactional Commit Model](commit-model.md).
-- **Disposal does not roll back.** Disposing a transaction that was neither committed nor rolled back leaves the files it added, and the files whose deletion it made durable, as a process that ended at that point would: readable, reported as indeterminate by <xref:FulcrumFS.IFileRepo.EnumerateFilesAsync*>, and resolved by a cleanup pass through the resolution callback. The application's database may have committed although its commit call threw, so only <xref:FulcrumFS.IFileRepoTransaction.RollbackAsync*> and <xref:FulcrumFS.IFileRepoStagedTransaction.RollbackAsync*> discard a transaction's files. See [A Database Commit with an Unknown Outcome](commit-model.md#a-database-commit-with-an-unknown-outcome).
-- **A commit is cancelled before it starts or not at all.** The token passed to a commit is honored only before anything has been committed, and the <xref:System.OperationCanceledException> then leaves the transaction open and uncommitted. An exception from a commit that has started leaves every file committed or indeterminate, never rolled back. See [What a Failed Commit Means](commit-model.md#what-a-failed-commit-means).
-- **A committed deletion is never undone by an add.** Deleting a file that another transaction has added and not committed yet is either refused with a <xref:FulcrumFS.RepoFileBusyException> before the application commits its database (by the delete method, or by <xref:FulcrumFS.IFileRepoStagedTransaction.StageAsync*>, either of which may first wait briefly for the adding transaction to finish), or accepted, and then the file is deleted once the deletion has committed, whatever the adding transaction does afterwards. See [Deleting a file another transaction is adding](../guides/deleting-files.md#deleting-a-file-another-transaction-is-adding).
-- **An instance is safe for concurrent use**, since one instance serves the whole application.
-- **Open streams do not block deletion.** A reader holding a stream from <xref:FulcrumFS.IRepoFile.OpenReadAsync*> must not prevent the file from being deleted or cleaned up.
-- **Streams are seekable, whatever the access pattern.** The stream must report the size of the file as its <xref:System.IO.Stream.Length> and support <xref:System.IO.Stream.Seek*>, and it must return the same content for either <xref:FulcrumFS.FileAccessPattern>. It may support only asynchronous reads. An implementation that reads over a network can provide seeking with range requests.
-- **Sizes are cached once known.** <xref:FulcrumFS.IRepoFile.GetLengthAsync*> returns the same size as the <xref:System.IO.Stream.Length> of an opened stream, and once an instance knows it, later calls on that instance return it without I/O, even after the file has been deleted.
-- **Files returned by an add know their size.** For every file in the result of an add, and for the variants that <xref:FulcrumFS.IFileRepo.GetOrAddVariantAsync*> added, <xref:FulcrumFS.IRepoFile.GetLengthAsync*> completes synchronously and requires no storage access or network round trip. The add knows the size of what it has just written; a remote implementation returns it in the add response.
-
-#### File IDs from uncoordinated generators
-
-> [!IMPORTANT]
-> A replicated or remote implementation must keep enough random bits in the file IDs it generates that two generators that are never coordinated, such as a primary and a secondary promoted during a fail-over, cannot collide.
-
-A single repository could make its IDs unique by construction, for example with a counter. A replicated implementation cannot rely on that: after a fail-over, the promoted secondary generates IDs without knowing which IDs the old primary generated in its last moments, and applications may already have stored some of those. Uniqueness then rests only on the random part of each ID.
-
-The version 7 IDs that FulcrumFS generates in <xref:FulcrumFS.FileIdMode.Sequential> mode keep 70 random bits for this reason (see <xref:FulcrumFS.FileIdGenerator>), and the version 4 IDs of <xref:FulcrumFS.FileIdMode.Secure> mode are random apart from their version and variant bits. The simplest way for an implementation to meet the requirement is to generate its IDs the same way, with <xref:FulcrumFS.FileId.CreateSecure*> or a <xref:FulcrumFS.FileIdGenerator>.
+An implementation must behave as the documentation of each interface member describes, so that applications do not need to know which implementation they have. [Writing a Repository Implementation](writing-an-implementation.md) lists what that requires.
 
 ## Further Reading
 

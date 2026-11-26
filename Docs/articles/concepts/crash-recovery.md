@@ -4,20 +4,21 @@
 
 FulcrumFS is designed so that a crash at any moment (a process killed with kill -9, an operating system crash, a power loss, a host VM yanked out from under it) leaves the repository in a state that converges to correct once recovery runs. This article describes the forward-only write model, the commit point that defines durability, the flushes to disk that carry it through a power loss, and the rules the cleaner uses to finish interrupted work.
 
-### The recovery philosophy
+### Recovery philosophy
+
+<!-- TODO(format-v3): v3 replaces the markers of the cleanup directory with one shared journal, has one owner change a repository and removes promotion; rewrite this page -->
 
 There is no write-ahead log or index to replay. The set of files and markers on disk *is* the state. Every operation writes markers in an order chosen so that, no matter where a crash interrupts it, the surviving on-disk state is unambiguous: either the operation had not reached its commit point (and is rolled forward to "never happened") or it had (and is rolled forward to "fully done").
 
-> [!NOTE]
-> This is why a FulcrumFS repository directory is safe to copy, restore from backup, or move between machines: there is no external state to keep in sync with the on-disk content. A bit-faithful copy of the directory is a valid repository.
+So there is no external state to keep in sync with the on-disk content, and a bit-faithful copy of the directory is a valid repository (see [Backups and Database Restores](../guides/backups-and-restores.md)).
 
 ## Forward-Only Writes
 
 Operations only ever move state forward. They never rewrite an earlier marker into a contradictory one, which means a partially complete operation can always be completed by re-running the same logic rather than by undoing it. The cleaner is just "the same logic, run again from scratch".
 
-#### The commit point
+#### Commit point
 
-For both adds and retirements, the commit point is the appearance of the authoritative delete marker or marker that fetches consult, not the eventual deletion of bytes. A data file may physically linger after its in-group delete marker exists; fetches already treat the variant as gone because they read the delete marker first. This decouples "logically committed" from "physically reclaimed" and lets reclamation be lazy and idempotent. A main file's delete marker in the cleanup directory, or a committed delete journal that lists it, is the commit point of its deletion in the same way, but fetches of a main file do not consult it: a deleted main file stays readable until the cleaner removes it, by design (see [Deleting Files and Variants](../guides/deleting-files.md)).
+For both adds and retirements, the commit point is the appearance of the authoritative marker that fetches consult (for a retirement, its in-group delete marker), not the eventual deletion of bytes. A data file may physically linger after its in-group delete marker exists; fetches already treat the variant as gone because they read the delete marker first. This decouples "logically committed" from "physically reclaimed" and lets reclamation be lazy and idempotent. A main file's delete marker in the cleanup directory, or a committed delete journal that lists it, is the commit point of its deletion in the same way, but fetches of a main file do not consult it: a deleted main file stays readable until the cleaner removes it, by design (see [Deleting Files](../guides/deleting-files.md)).
 
 In practice, this is what lets a fetch in progress when a delete commits keep streaming until the reader closes the file: the delete is logical the moment the marker appears, but the bytes stay around until the cleaner's grace window elapses.
 
@@ -42,11 +43,11 @@ An in-group delete marker means the deletion committed. The cleaner completes an
 
 A transaction holds the indeterminate marker of every file it has added or deleted open until it commits or rolls back, which is how the cleaner tells that the transaction is still active. If the process ends first, the markers stay on disk with nobody holding them. Whether the application's database had committed by then is unknown, so the cleaner asks the resolution callback about each file: <xref:FulcrumFS.IndeterminateResolution.Keep> removes the marker and leaves the file, and <xref:FulcrumFS.IndeterminateResolution.Delete> deletes the file.
 
-Disposing a transaction that was neither committed nor rolled back leaves exactly that state on purpose, and for the same reason: the transaction cannot know whether the database committed, because a database commit can take effect although its call throws (see [A Database Commit with an Unknown Outcome](commit-model.md#a-database-commit-with-an-unknown-outcome)). Disposal therefore releases the markers without removing them or the files, and recovery is the same as after a crash. Only <xref:FulcrumFS.FileRepoTransaction.RollbackAsync*> deletes the added files and removes the markers of the deleted ones.
+Disposing a transaction that was neither committed nor rolled back leaves exactly that state on purpose, and for the same reason: the transaction cannot know whether the database committed, because a database commit can take effect although its call throws (see [Database Commit with an Unknown Outcome](failed-commits.md#database-commit-with-an-unknown-outcome)). Disposal therefore releases the markers without removing them or the files, and recovery is the same as after a crash. Only <xref:FulcrumFS.FileRepoTransaction.RollbackAsync*> deletes the added files and removes the markers of the deleted ones.
 
 ## Delete Journals
 
-A [staged transaction](commit-model.md#staged-transactions) records its deletions in one journal file in the cleanup directory instead of one marker per file, on a repository of [format version](repository-layout.md#format-version) 2 or later. On a version 1 repository it writes the same per-file markers as an ordinary transaction instead, and after a crash the cleaner resolves its files like any other [indeterminate](commit-model.md#the-indeterminate-state) file. The journal is written and flushed to disk before staging returns and is held open by the transaction. When the transaction commits, the journal is renamed from `{journalId}.staged` to `{journalId}.journal`, a single atomic operation however many files it lists, and the rename is flushed to disk too. The journal ends with the number of file IDs it lists and a checksum of them, so a journal that a crash left half-written, or that was damaged on disk, is never taken for a valid one.
+A [staged transaction](commit-model.md#staged-transactions) records its deletions in one journal file in the cleanup directory instead of one marker per file, on a repository of [format version](format-versions.md) 2 or later. On a version 1 repository it writes the same per-file markers as an ordinary transaction instead, and after a crash the cleaner resolves its files like any other [indeterminate](commit-model.md#indeterminate-state) file. The journal is written and flushed to disk before staging returns and is held open by the transaction. When the transaction commits, the journal is renamed from `{journalId}.staged` to `{journalId}.journal`, a single atomic operation however many files it lists, and the rename is flushed to disk too. The journal ends with the number of file IDs it lists and a checksum of them, so a journal that a crash left half-written, or that was damaged on disk, is never taken for a valid one.
 
 An ordinary transaction that commits two or more deletions in a deferred delete mode, on a repository of format version 2 or later, records them in a journal too, at commit time and in one go: it writes the journal under its staged name, flushes it, renames it to committed and flushes the rename, all while it still holds the indeterminate markers of its files, and only then removes those markers. A crash before the rename leaves a staged journal and the files' indeterminate markers, which the cleaner resolves through the callback; a crash after it leaves the committed journal, which deletes the files, and possibly some of their indeterminate markers, which do not hold the deletion back: the cleaner removes them once the journal has deleted the files, or earlier through the callback. If the journal cannot be written, the transaction records each deletion with a delete marker of its own instead.
 
@@ -90,7 +91,7 @@ Temporary work is not the cleaner's to sweep. The work files of an add live in t
 A working directory that its add cannot remove when it finishes is not tried again. That happens on Windows when something still has a file in it open without sharing its deletion, such as the child process of an external tool that has not exited, a stream that a processor did not close, or a scanner. The directory stays until a <xref:FulcrumFS.FileRepo> next opens the repository, normally when the application starts again, and empties the `temp` directory. It does not get in the way of the adds that follow: no two pipeline runs in a process share a working directory, so a later add of the same variant of the same file works in a directory of its own.
 
 > [!IMPORTANT]
-> Because every step is idempotent and forward-only, running the cleaner more often simply reclaims space sooner; it never corrupts state. There is no "cleaner is already running" hazard to avoid. See [Repository Cleanup](../guides/cleanup.md) for scheduling guidance.
+> Because every step is idempotent and forward-only, running the cleaner more often simply reclaims space sooner; it never corrupts state. There is no "cleaner is already running" hazard to avoid. See [Scheduling Cleanup](../guides/cleanup.md) for scheduling guidance.
 
 ## Durability Across Power Loss
 
@@ -128,6 +129,6 @@ The invariants that hold across any crash are straightforward to state:
 
 - [Transactional Commit Model](commit-model.md) - Commit ordering and the indeterminate state.
 - [Repository Layout](repository-layout.md) - The markers referenced throughout this article.
-- [Repository Cleanup](../guides/cleanup.md) - Running and scheduling the cleaner.
+- [Scheduling Cleanup](../guides/cleanup.md) - Running and scheduling the cleaner.
 
 </div>

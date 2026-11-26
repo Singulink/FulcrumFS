@@ -2,7 +2,7 @@
 
 # Setting Up FFmpeg
 
-`Singulink.FulcrumFS.Videos` does its work by running the `ffmpeg` and `ffprobe` executables of an FFmpeg build you provide, and that build needs a few libraries that not every build has. This guide covers what a build needs, how to check one, and how to make one with the scripts in the repository's [`Tools/FFmpeg`](https://github.com/Singulink/FulcrumFS/tree/main/Tools/FFmpeg) folder, which build a complete one on Windows, Linux or macOS without any configuration. Once you have a build, see [Video Processing](video-processing.md) for configuring the library with it.
+`Singulink.FulcrumFS.Videos` does its work by running the `ffmpeg` and `ffprobe` executables of an FFmpeg build you provide, and that build needs a few libraries that not every build has. This guide covers what a build needs, how to check one, and how to make one with the scripts in the repository's [`Tools/FFmpeg`](https://github.com/Singulink/FulcrumFS/tree/main/Tools/FFmpeg) folder. The scripts build a complete one on Windows, Linux or macOS without any configuration. Once you have a build, see [Video Processing](video-processing.md) for configuring the library with it.
 
 ## What a Build Needs
 
@@ -62,22 +62,26 @@ Hardware acceleration (optional; used only when the processing options ask for i
 1 required feature(s) missing: the library's processors will refuse this build (with their default options).
 ```
 
-The exit code is 0 when nothing required is missing and 1 when something is. `--strict` (`-Strict`) also fails on a missing optional feature. For each hardware acceleration mode the build has, the script decodes a short test stream with it, as the library does before using a mode, so running it on the server tells you which modes will actually work there; `--skip-hwaccel-test` (`-SkipHWAccelTest`) only lists them.
+The exit code is 0 when nothing required is missing and 1 when something is. `--strict` (`-Strict`) also fails on a missing optional feature.
+
+For each hardware acceleration mode that the build has, the script decodes a short test stream with it, as the library does before it uses a mode. Running the script on the server therefore tells you which modes will actually work there. With `--skip-hwaccel-test` (`-SkipHWAccelTest`), it only lists the modes.
 
 ## Building with the Scripts
 
-The build scripts make a build with everything the library uses, including `libfdk_aac`, check it with `--strict` and copy `ffmpeg` and `ffprobe` into the directory you give them. Both executables link the libraries they use statically (on Linux, all but the system's C and C++ runtime libraries), so the output directory is all you need to deploy. The scripts drive two well-established build systems: [ffmpeg-build-script](https://github.com/markus-perl/ffmpeg-build-script) on Linux and macOS, and [media-autobuild_suite](https://github.com/m-ab-s/media-autobuild_suite) on Windows. Each downloads and compiles FFmpeg and its libraries from source, which takes a while: allow from half an hour to a few hours, depending on the machine.
+The build scripts make a build with everything the library uses, including `libfdk_aac`, check it with `--strict` and copy `ffmpeg` and `ffprobe` into the directory you give them. Both executables link the libraries they use statically, so the output directory is all you need to deploy. On Linux, the exception is the system's C and C++ runtime libraries.
+
+The scripts drive two well-established build systems: [ffmpeg-build-script](https://github.com/markus-perl/ffmpeg-build-script) on Linux and macOS, and [media-autobuild_suite](https://github.com/m-ab-s/media-autobuild_suite) on Windows. Each downloads and compiles FFmpeg and its libraries from source, which takes a while: allow from half an hour to a few hours, depending on the machine.
 
 To get the scripts, clone the [repository](https://github.com/Singulink/FulcrumFS) or copy the [`Tools/FFmpeg`](https://github.com/Singulink/FulcrumFS/tree/main/Tools/FFmpeg) folder; the scripts use the other files in it.
 
-Both scripts build in a work directory of their own (by default `~/fulcrumfs-ffmpeg-build` on Linux and macOS, and `C:\ffbuild` on Windows). A script refuses to start if that directory exists and it did not make it; one left by an earlier run is deleted and made again, so a failed build can simply be run again. The work directory is left in place after a build, for looking into, and can be deleted then.
+Both scripts build in a work directory of their own: by default `~/fulcrumfs-ffmpeg-build` on Linux and macOS, and `C:\ffbuild` on Windows. A script refuses to start if that directory exists and the script did not make it. A work directory left by an earlier run is deleted and made again, so you can simply run a failed build again. The script leaves the work directory in place after a build, so that you can look into it, and you can delete it then.
 
 > [!NOTE]
 > FulcrumFS's CI builds FFmpeg with these same scripts on every change and every week, and runs the library's tests against the result, so a change upstream that breaks them is noticed quickly.
 
 ### Linux and macOS
 
-On Linux, the build needs a C/C++ toolchain, `git`, `curl`, `tar`, `xz`, `python3`, `meson` and `ninja`. `--install-prerequisites` installs them with `apt-get` (Debian, Ubuntu), `dnf` (Fedora, RHEL) or Homebrew (macOS), using `sudo` unless run as root. On macOS, install the Xcode command line tools first (`xcode-select --install`).
+On Linux and macOS, the build needs a C/C++ toolchain, `git`, `curl`, `make`, `tar`, `python3`, `meson` and `ninja`, and on Linux `xz` as well. `--install-prerequisites` installs them with `apt-get` (Debian, Ubuntu), `dnf` (Fedora, RHEL) or Homebrew (macOS), using `sudo` unless run as root. On macOS, install the Xcode command line tools first (`xcode-select --install`).
 
 ```bash
 ./build-ffmpeg.sh --install-prerequisites ~/ffmpeg
@@ -107,11 +111,11 @@ The build needs only [Git](https://git-scm.com/) and around 20 GB of disk space:
 | `-Cores` | The number of processors to compile with. By default, all of them. |
 
 > [!TIP]
-> An antivirus that scans files as they are written slows the build down considerably, since it writes a very large number of small files. Consider excluding the work directory from on-access scanning for the duration of the build.
+> The build writes a very large number of small files, so an antivirus that scans files as they are written slows it down considerably. Consider excluding the work directory from on-access scanning for the duration of the build.
 
 ### Building in Docker
 
-To run the application in a Linux container, build FFmpeg in a stage of the image's Dockerfile, based on the .NET SDK image (which is built on the same distribution as the runtime images of the same tag), and copy the executables into the final image. Copy the `Tools/FFmpeg` folder into the build context first:
+To run the application in a Linux container, build FFmpeg in a stage of the image's Dockerfile, and copy the executables into the final image. Base the stage on the .NET SDK image, which is built on the same distribution as the runtime images of the same tag. Copy the `Tools/FFmpeg` folder into the build context first:
 
 ```dockerfile
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS ffmpeg
@@ -141,13 +145,16 @@ A hardware acceleration mode can only be used if FFmpeg was built with support f
 
 - **Windows:** CUDA (NVIDIA), AMF (AMD), QSV (Intel) and D3D12 are always built in. At run time, each needs the GPU's driver.
 - **macOS:** VideoToolbox is always built in.
-- **Linux:** AMF and QSV are built in on x86-64. AMF needs AMD's AMF runtime on the server. QSV on Linux also needs VA-API, which is only built in when the libva development files (`libva-dev` on Debian and Ubuntu) are installed at build time, and which then makes the executables depend on `libva` (and Intel's media driver) on the server. CUDA is built in only when the CUDA toolkit (`nvcc`) is installed at build time; ffmpeg-build-script then builds for the compute capability of the machine's NVIDIA GPU, or for the one in the `CUDA_COMPUTE_CAPABILITY` environment variable when building for a different GPU.
+- **Linux:** AMF and QSV are built in on x86-64.
+  - AMF needs AMD's AMF runtime on the server.
+  - QSV on Linux also needs VA-API. VA-API is only built in when the libva development files (`libva-dev` on Debian and Ubuntu) are installed at build time. It then makes the executables depend on `libva`, and on Intel's media driver, on the server.
+  - CUDA is built in only when the CUDA toolkit (`nvcc`) is installed at build time. ffmpeg-build-script then builds for the compute capability of the machine's NVIDIA GPU. To build for a different GPU, set the compute capability in the `CUDA_COMPUTE_CAPABILITY` environment variable.
 
 Run `check-ffmpeg` on the server to see which modes work there. The library falls back to software when a requested mode is unavailable, so a build without acceleration still processes every file; see [Hardware Acceleration](video-processing.md#hardware-acceleration) in the video processing guide.
 
 ## Licensing
 
-FFmpeg itself is LGPL, but a build with `libx264` and `libx265`, which the library requires, is GPL. Adding `libfdk_aac`, whose license is not compatible with the GPL, makes it what FFmpeg's configure calls "nonfree and unredistributable": you may build it and use it, but not give it to others, which includes shipping it in an installer or publishing a container image with it. The builds the scripts make are of this kind.
+FFmpeg itself is LGPL, but a build with `libx264` and `libx265`, which the library requires, is GPL. Adding `libfdk_aac`, whose license is not compatible with the GPL, makes it what FFmpeg's configure calls "nonfree and unredistributable". You may make such a build and use it, but not give it to others, and that includes shipping it in an installer or publishing a container image with it. The builds the scripts make are of this kind.
 
 If you need to distribute FFmpeg with your application, use a build without `libfdk_aac` (any of the prebuilt GPL builds above, for example) and meet the GPL's terms for it. The library works the same with such a build, using FFmpeg's own AAC encoder. See [FFmpeg's license page](https://ffmpeg.org/legal.html) for the details, and take legal advice where it matters.
 

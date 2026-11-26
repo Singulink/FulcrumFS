@@ -1,0 +1,301 @@
+namespace FulcrumFS;
+
+/// <summary>
+/// The layout of a format version 3 repository: where its files and directories are, how the layout is created on a new directory, and what an instance
+/// requires of it before it works on it.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The layout, with what this type creates marked by a star:</para>
+/// <code>
+/// fulcrumfs.info      *  the format version, the repository ID and the flags (InfoFile)
+/// fulcrumfs.lock         created by the first instance that takes the lock, and never deleted
+/// fulcrumfs.session      created by the first instance that takes the lock (SessionFile)
+/// fulcrumfs.lastrun      written by a housekeeping run
+/// files/              *  the groups, as in format version 2
+/// temp/               *  working directories, and groups on their way out (RepoTempDirectory)
+/// journal/            *  the journal: its segments and its carry (JournalDirectory)
+/// journal/lost/       *  the lost files, one for each lost transaction
+/// journal/waiting/    *  the day folders of the waiting files
+/// touched/            *  the touches (TouchedDirectory)
+/// retained/           *  groups removed from files/ that are not yet destroyed
+/// backup/                only with a backup policy
+/// </code>
+/// <para>
+/// This type does the file system work only and takes no lock. The owner creates and verifies a layout while it holds the repository lock (see
+/// <see cref="RepoOwner"/>), except for <see cref="PrepareForCreate"/> and <see cref="IsRepository"/>, which it calls before it opens the lock file so that
+/// no lock file is left in a directory that is not a repository.</para>
+/// <para>
+/// The names <c>retained</c> and <c>$deleted</c> are placeholders until format version 3 ships, like the other names of the format.</para>
+/// </remarks>
+internal sealed class RepoLayout
+{
+    /// <summary>
+    /// The name of the directory that holds the groups removed from the files directory that are not yet destroyed.
+    /// </summary>
+    public const string RetainedDirectoryName = "retained";
+
+    /// <summary>
+    /// The name of the whole-file delete marker: an empty file in a group that says the file is deleted and only its removal is pending.
+    /// </summary>
+    public const string DeletedMarkerName = "$deleted";
+
+    // "xx/yy/" and a GUID with hyphens.
+    private const int GroupPathLength = 6 + 36;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="RepoLayout"/> class for the repository with the specified base directory. Nothing is read or created.
+    /// </summary>
+    public RepoLayout(IAbsoluteDirectoryPath baseDirectory)
+    {
+        BaseDirectory = baseDirectory;
+        InfoFilePath = baseDirectory.CombineFile(FileRepoPaths.InfoFileName, PathOptions.None);
+        LockFilePath = baseDirectory.CombineFile(FileRepoPaths.RepoLockFileName, PathOptions.None);
+        SessionFilePath = baseDirectory.CombineFile(SessionFile.FileName, PathOptions.None);
+        FilesDirectory = baseDirectory.CombineDirectory(FileRepoPaths.FilesDirectoryName, PathOptions.None);
+        TempDirectory = baseDirectory.CombineDirectory(FileRepoPaths.TempDirectoryName, PathOptions.None);
+        RetainedDirectory = baseDirectory.CombineDirectory(RetainedDirectoryName, PathOptions.None);
+        Journal = new JournalDirectory(baseDirectory);
+        Touched = new TouchedDirectory(baseDirectory);
+    }
+
+    /// <summary>
+    /// Gets the base directory of the repository.
+    /// </summary>
+    public IAbsoluteDirectoryPath BaseDirectory { get; }
+
+    /// <summary>
+    /// Gets the path of the info file.
+    /// </summary>
+    public IAbsoluteFilePath InfoFilePath { get; }
+
+    /// <summary>
+    /// Gets the path of the lock file.
+    /// </summary>
+    public IAbsoluteFilePath LockFilePath { get; }
+
+    /// <summary>
+    /// Gets the path of the session file.
+    /// </summary>
+    public IAbsoluteFilePath SessionFilePath { get; }
+
+    /// <summary>
+    /// Gets the directory that holds the groups.
+    /// </summary>
+    public IAbsoluteDirectoryPath FilesDirectory { get; }
+
+    /// <summary>
+    /// Gets the directory that holds working directories and the groups that are being removed.
+    /// </summary>
+    public IAbsoluteDirectoryPath TempDirectory { get; }
+
+    /// <summary>
+    /// Gets the directory that holds the groups removed from the files directory that are not yet destroyed.
+    /// </summary>
+    public IAbsoluteDirectoryPath RetainedDirectory { get; }
+
+    /// <summary>
+    /// Gets the journal directory.
+    /// </summary>
+    public JournalDirectory Journal { get; }
+
+    /// <summary>
+    /// Gets the touched directory.
+    /// </summary>
+    public TouchedDirectory Touched { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether the base directory holds an info file, which is what makes a directory a repository. One look at the file system.
+    /// </summary>
+    public bool IsRepository => InfoFilePath.Exists;
+
+    /// <summary>
+    /// Gets the directory of the group of a file in the files directory: <c>files/{shard}/{shard}/{file-id}</c>, as in format version 2.
+    /// </summary>
+    /// <param name="fileGuid">The <see cref="FileId.Guid"/> of the file.</param>
+    public IAbsoluteDirectoryPath GetGroupDirectory(Guid fileGuid) => GetGroupDirectory(FilesDirectory, fileGuid);
+
+    /// <summary>
+    /// Gets the directory that the group of a file has in the retained directory once a committed deletion has moved it there.
+    /// </summary>
+    /// <param name="fileGuid">The <see cref="FileId.Guid"/> of the file.</param>
+    public IAbsoluteDirectoryPath GetRetainedGroupDirectory(Guid fileGuid) => GetGroupDirectory(RetainedDirectory, fileGuid);
+
+    /// <summary>
+    /// Gets the path of the whole-file delete marker of a group.
+    /// </summary>
+    public static IAbsoluteFilePath GetDeletedMarker(IAbsoluteDirectoryPath groupDirectory)
+    {
+        return groupDirectory.CombineFile(DeletedMarkerName, PathOptions.None);
+    }
+
+    /// <summary>
+    /// Makes sure that a repository can be created in the base directory, before anything is written into it: creates the directory if it is missing, and
+    /// refuses a directory that is not a repository and holds something that a repository does not.
+    /// </summary>
+    /// <remarks>
+    /// This guards against a base directory that was pointed at the wrong place, as format version 2 does. A lock file, a session file and the temporary
+    /// file of an info file may be there: a creation that was interrupted before the info file was written leaves them.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The directory is not a repository and contains content that does not belong to one.</exception>
+    public void PrepareForCreate()
+    {
+        if (IsRepository)
+            return;
+
+        if (!BaseDirectory.Exists)
+        {
+            BaseDirectory.Create();
+            return;
+        }
+
+        foreach (var entry in BaseDirectory.GetChildEntries())
+        {
+            if (entry is IAbsoluteFilePath { Name: FileRepoPaths.RepoLockFileName or SessionFile.FileName or InfoFile.TempFileName })
+                continue;
+
+            throw new InvalidOperationException(
+                $"Cannot initialize a FulcrumFS repository at '{BaseDirectory.PathDisplay}': the directory contains content that does not belong to a " +
+                "repository. Repository directories must be empty or contain only repository-managed content on initial creation.");
+        }
+    }
+
+    /// <summary>
+    /// MUST BE CALLED WHILE HOLDING THE REPOSITORY LOCK. Creates the layout if the base directory holds no repository, or restores the directories that an
+    /// existing format version 3 repository is missing.
+    /// </summary>
+    /// <param name="utcNow">The current time in UTC, which a new repository records as the time it was created.</param>
+    /// <remarks>
+    /// <para>
+    /// The info file is written first, with a new random repository ID, so that a creation that is interrupted leaves a directory that is recognisable
+    /// as a repository and that the next call completes. The directories follow, each flushed with the directory that holds it.</para>
+    /// <para>
+    /// The repository lock is what keeps two instances from creating the same repository with two different IDs.</para>
+    /// </remarks>
+    /// <exception cref="NotSupportedException">The base directory holds a repository that this type cannot own (see <see cref="ReadInfoFile"/>).
+    /// </exception>
+    /// <exception cref="InvalidDataException">The info file is malformed.</exception>
+    public void CreateOrRepair(DateTime utcNow)
+    {
+        if (IsRepository)
+        {
+            // Nothing is created in a repository of another format version, or in one that an upgrade or a detach has not finished with.
+            ReadInfoFile();
+        }
+        else
+        {
+            InfoFile.CreateNew(utcNow).Write(BaseDirectory);
+        }
+
+        FilesDirectory.Create();
+        TempDirectory.Create();
+        RetainedDirectory.Create();
+        Journal.Create();
+        Touched.Create();
+
+        DurableIO.FlushDirectory(BaseDirectory);
+    }
+
+    /// <summary>
+    /// Reads the info file and makes sure that it describes a repository that an instance of this library can own: of format version 3, with no upgrade
+    /// and no detach under way.
+    /// </summary>
+    /// <exception cref="DirectoryNotFoundException">The base directory does not exist or is not a repository.</exception>
+    /// <exception cref="InvalidDataException">The info file is malformed.</exception>
+    /// <exception cref="NotSupportedException">The repository has another format version, or an upgrade or a detach of it is under way, neither of which
+    /// is built yet (see the remarks).</exception>
+    /// <remarks>
+    /// <para>
+    /// <b>Open (to settle with the owner of the project).</b> Three refusals here stand in for work of later slices and are the smallest thing that is
+    /// safe meanwhile:</para>
+    /// <list type="bullet">
+    /// <item>A repository of format version 1 or 2 is refused. The change-over of the public types converts it in place (section 12 of the plan).</item>
+    /// <item>A repository whose info file says that an upgrade or a detach is under way is refused. Whoever builds the upgrade and the detach resumes
+    /// them here instead.</item>
+    /// <item>A repository of a newer format version is refused whatever its <c>clean-compat-version</c> says, because the info file of a newer
+    /// version is not interpreted beyond its versions, and an owner has to know whether a backup policy is attached.</item>
+    /// </list>
+    /// <para>
+    /// Whether a policy that the info file says is attached can be read from <c>backup/policy</c> is not checked: nothing reads a policy yet.</para>
+    /// </remarks>
+    public InfoFile ReadInfoFile()
+    {
+        InfoFileReadResult result;
+
+        try
+        {
+            result = InfoFile.Read(BaseDirectory);
+        }
+        catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            if (!BaseDirectory.Exists)
+                throw new DirectoryNotFoundException($"The file repository base directory '{BaseDirectory.PathDisplay}' was not found.", ex);
+
+            throw new DirectoryNotFoundException($"The directory '{BaseDirectory.PathDisplay}' is not a FulcrumFS repository.", ex);
+        }
+
+        switch (result.Status)
+        {
+            case InfoFileReadStatus.NewerFormat:
+                throw new NotSupportedException(
+                    $"The FulcrumFS repository at '{BaseDirectory.PathDisplay}' has format version {result.Versions.Format}, which is newer than this " +
+                    $"version of FulcrumFS supports ({InfoFile.SupportedVersion}).");
+
+            case InfoFileReadStatus.NotAnInfoFile or InfoFileReadStatus.Malformed:
+                throw new InvalidDataException($"The info file of the FulcrumFS repository at '{BaseDirectory.PathDisplay}' cannot be read: {result.Problem}");
+        }
+
+        var info = result.File!;
+
+        if (info.Versions.Format != InfoFile.SupportedVersion)
+        {
+            throw new NotSupportedException(
+                $"The FulcrumFS repository at '{BaseDirectory.PathDisplay}' has format version {info.Versions.Format}. Only format version " +
+                $"{InfoFile.SupportedVersion} can be opened by this type.");
+        }
+
+        if (info.IsUpgrading || info.IsDetaching)
+        {
+            throw new NotSupportedException(
+                $"The FulcrumFS repository at '{BaseDirectory.PathDisplay}' has an {(info.IsUpgrading ? "upgrade" : "detach")} under way, which this " +
+                "type cannot resume.");
+        }
+
+        return info;
+    }
+
+    /// <summary>
+    /// Makes sure that the directories an instance works on are there, and creates the working directory if it is missing, which needs no repair by its
+    /// owner: nothing in it is ever required.
+    /// </summary>
+    /// <exception cref="DirectoryNotFoundException">A directory of the layout is missing. A creating open restores it.</exception>
+    public void VerifyDirectories()
+    {
+        if (!FilesDirectory.Exists || !Journal.Directory.Exists || !Journal.LostDirectory.Exists || !Journal.WaitingDirectory.Exists ||
+            !Touched.Directory.Exists || !RetainedDirectory.Exists)
+        {
+            throw new DirectoryNotFoundException(
+                $"The FulcrumFS repository at '{BaseDirectory.PathDisplay}' is in an incomplete state. Open it with creation allowed to repair it.");
+        }
+
+        TempDirectory.Create();
+    }
+
+    private static IAbsoluteDirectoryPath GetGroupDirectory(IAbsoluteDirectoryPath root, Guid fileGuid)
+    {
+        // The same path as FileId.RelativeDirectory gives, without a FileId and its strings.
+        Span<char> path = stackalloc char[GroupPathLength];
+        var id = path[6..];
+
+        fileGuid.TryFormat(id, out _, "D");
+
+        path[0] = id[9];
+        path[1] = id[10];
+        path[2] = '/';
+        path[3] = id[11];
+        path[4] = id[12];
+        path[5] = '/';
+
+        return root.CombineDirectory(path, PathFormat.Universal, PathOptions.None);
+    }
+}

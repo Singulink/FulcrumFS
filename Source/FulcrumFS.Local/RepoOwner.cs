@@ -1,0 +1,717 @@
+namespace FulcrumFS;
+
+/// <summary>
+/// A point in the owner's work at which a test may observe progress, hold the work up, or throw from <see cref="RepoOwner.StepHook"/> to leave what a
+/// failure at that point leaves. The hook is never set in production use.
+/// </summary>
+internal enum RepoOwnerStep
+{
+    /// <summary>
+    /// A take has begun and has opened nothing yet. An <see cref="IOException"/> thrown from the hook is taken for a lock file that cannot be opened.
+    /// </summary>
+    TakeStarted,
+
+    /// <summary>
+    /// A take holds the lock file and has not verified the repository or opened the session file yet.
+    /// </summary>
+    LockOpened,
+
+    /// <summary>
+    /// A take has made the ID of its session and is about to write it. An <see cref="IOException"/> thrown from the hook is taken for a write
+    /// that failed and left the file as it was.
+    /// </summary>
+    SessionIdWriting,
+
+    /// <summary>
+    /// A take has written and flushed the ID of its session, and no transaction has been ended yet. An <see cref="IOException"/> thrown from the
+    /// hook is taken for a write that reached the file and that the take did not see the end of, as when the flush fails: it leaves a start that
+    /// was interrupted after it wrote its ID.
+    /// </summary>
+    SessionIdWritten,
+
+    /// <summary>
+    /// The journal's part of a session start is done, and the start has not been noted as finished yet.
+    /// </summary>
+    JournalSessionStarted,
+
+    /// <summary>
+    /// A take is complete and has not been published yet: no operation sees the lock as held.
+    /// </summary>
+    TakeCompleting,
+
+    /// <summary>
+    /// An ownership check is about to probe the lock handle. An <see cref="IOException"/> thrown from the hook is taken for a handle that has died.
+    /// </summary>
+    Probing,
+
+    /// <summary>
+    /// An ownership check has probed the lock handle and is about to read the session ID by its path.
+    /// </summary>
+    SessionIdChecking,
+
+    /// <summary>
+    /// A hold of the lock is being given up: the journal's session that was started under it has ended, every caller that waited for a flush of
+    /// it has been answered, and the instance has not forgotten the hold yet. Raised on the thread that gives the hold up, for the hold that the
+    /// instance has, with no lock held. It is there so that a test can put an operation into that moment.
+    /// </summary>
+    LockGivingUp,
+
+    /// <summary>
+    /// The instance has given the lock up after an ownership check that failed.
+    /// </summary>
+    LockGivenUp,
+
+    /// <summary>
+    /// A dispose has marked the instance as disposed and has not cancelled the instance's lifetime yet.
+    /// </summary>
+    DisposeMarked,
+}
+
+/// <summary>
+/// The owner of a format version 3 repository: the one instance that holds the repository lock and is therefore the only thing that changes the
+/// repository. It takes the lock and starts sessions, confirms that it is still the owner, holds the journal, and is what the journal asks for everything
+/// it needs of the repository.
+/// </summary>
+/// <remarks>
+/// <para>
+/// <b>What it is made of.</b> A <see cref="RepoLayout"/> (the paths, and the creation of a new repository), the lock file and the session file while
+/// the lock is held, the journal (<see cref="JournalEngine"/>), the groups with their whole-file delete marker (<see cref="RepoGroups"/>), the working directory
+/// (<see cref="RepoTempDirectory"/>) and the in-process lock of each file (<see cref="FileLocks"/>). It implements <see cref="IJournalHost"/>. It runs no
+/// pipeline and raises no event: transactions, runs and the public repository are built over it.</para>
+/// <para>
+/// <b>The take.</b> A take is everything from opening the lock file to a session that has started. It belongs to the instance and not to a caller:
+/// there is one at a time, it runs by itself, and every operation that needs the lock waits for the one that is under way, with a bound of its own
+/// (see <see cref="TryEnsureLockAsync(CancellationToken)"/>). A caller that gives up does not stop it. <b>Every take starts a new session:</b> it
+/// writes and flushes a fresh session ID, which it never reads back, and makes the session start, which abandons everything pending on disk and in
+/// memory, whoever left it. Nothing goes on across a take, because the lock is given up only when the session has ended. A take whose write of the
+/// ID fails, fails, and is made again. No instance is ever left faulted: a take that fails is made again by the next operation.</para>
+/// <para>
+/// <b>The hold.</b> What a take gets is one hold of the lock: the handles, and the session ID that the take wrote. A hold exists only once its ID has
+/// been written and flushed, and it is what a session of the journal is started under (<see cref="IJournalLockHold"/>): the session confirms
+/// ownership against its own hold, never against whatever hold the instance has by then. Giving a hold up ends the journal's session that was
+/// started under it, and a failed append or flush in that session gives the hold up.</para>
+/// <para>
+/// <b>Who takes the lock.</b> Only an operation of the application. A health check, an ownership check that the journal asks for, a scheduled run and
+/// a dispose never take it: when a check fails they give the lock up and take nothing back.</para>
+/// <para>
+/// <b>Ownership.</b> The instance confirms that it is still the owner by probing its lock handle and by reading the session ID again, by the path of
+/// the session file (see <see cref="ConfirmOwnership()"/>). A check that fails cancels the run in progress, gives the lock up and makes the next
+/// operation take it again.</para>
+/// <para>
+/// <b>What it hands on.</b> What a session start found, and each report of a file of the journal that holds damage or cannot be read, is queued
+/// as a <see cref="RepoOwnerNotice"/> and never raised from where it was found. A file is queued once for each kind of report however often it
+/// is reported, and the notice of a session start has a place that no number of reports can take. That something is left for a housekeeping
+/// run is noted with <see cref="NoteRunDue"/>.</para>
+/// <para>
+/// <b>The floor of free space.</b> An add is refused while the volume of the repository is short of space (see
+/// <see cref="EnsureFreeSpaceForAdd"/>). The owner holds the reading, which adds share.</para>
+/// <para>
+/// <b>The lock is held only while the session is alive.</b> A session of the journal ends by itself, at a failed append or flush, and
+/// answers the callers that waited for a flush of it before the instance has forgotten the hold that it was started under. So the instance does
+/// not go by what it remembers alone: wherever it says whether the lock is held, to an operation that asks for it, to a run that wants to enter,
+/// to an ownership check and to whoever only looks, a hold whose session has ended counts as not held. An operation that asks then waits for a
+/// take, which starts a new session, and never goes on with the one that has just ended.</para>
+/// <para>
+/// <b>Locks.</b> One short lock guards the owner's state and another the queue of notices; neither is held across I/O, a wait or a call out. No lock
+/// is held across an ownership check, so giving the lock up never waits for a check that a volume does not answer. The journal lock is the
+/// journal's own and a leaf. The owner holds a file's lock only inside the removal of that file's group.</para>
+/// </remarks>
+internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
+{
+    /// <summary>
+    /// The most reports of a file that are kept for an operation to raise. More are counted in <see cref="DroppedNoticeCount"/> and dropped. A
+    /// file that stays damaged or unreadable is reported again each time it is read and holds one place however often it is reported, so a report
+    /// that is dropped here is made again once there is room. The notice of a session start is not counted against this (see
+    /// <see cref="MaxQueuedSessionStarts"/>): it is made once and never again.
+    /// </summary>
+    public const int MaxQueuedNotices = 1024;
+
+    /// <summary>
+    /// The most notices of a session start that are kept for an operation to raise. When there are more, the oldest is dropped and counted in
+    /// <see cref="DroppedNoticeCount"/>, so the latest is always kept: it is the one that says what is in the journal now.
+    /// </summary>
+    public const int MaxQueuedSessionStarts = 16;
+
+    private readonly RepoOwnerOptions _options;
+    private readonly TimeProvider _time;
+
+    // Guards the fields below it. Never held across I/O, a wait or a call out of this class.
+    private readonly Lock _sync = new();
+
+    // Cancelled when the instance is disposed, which is the only thing that stops a take.
+    private readonly CancellationTokenSource _lifetime = new();
+
+    // What is queued for an operation to raise, under its own lock, which is held for a few instructions and never across a call out: the reports of a
+    // file, one for each file and kind however often it is reported, and the notices of session starts, which have a place of their own so that
+    // no number of reports can push one out.
+    private readonly Lock _noticeSync = new();
+    private readonly Queue<RepoOwnerNotice> _fileNotices = new();
+    private readonly HashSet<FileNoticeKey> _fileNoticeKeys = [];
+    private readonly Queue<RepoSessionStart> _sessionStartNotices = new();
+    private int _noticeCount;
+
+    // The lock as it is held: non-null from the end of a take until the lock is given up.
+    private volatile Hold? _hold;
+
+    // Whether an operation may go on without looking further: the lock is held, a session has started, and health checks are running.
+    private volatile bool _ready;
+
+    // The take that is under way, if one is.
+    private Task<TakeOutcome>? _take;
+
+    // The run that is inside its steps, if one is.
+    private RepoRun? _run;
+
+    private ITimer? _healthCheckTimer;
+    private long _lastAccessTimestamp;
+    private volatile bool _isDisposed;
+
+    private readonly TimeSpan _sessionStartWait;
+    private readonly TimeSpan _sessionStartCleanupWait;
+
+    // The reading of the clock from which the session start that is under way deletes nothing more of what it moves out of the files directory, or
+    // the largest value while none is under way or none has such a point (see StartSessionAsync).
+    private long _cleanupDeadline = long.MaxValue;
+
+    private Guid _repositoryId;
+    private int _runDue;
+    private int _droppedNotices;
+
+    // Whether a backup policy is attached, as the last session start read it from the info file.
+    private volatile bool _hasBackupPolicy;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="RepoOwner"/> class. Nothing is read or opened: the first operation takes the lock.
+    /// </summary>
+    /// <param name="baseDirectory">The base directory of the repository.</param>
+    /// <param name="timeProvider">The source of the system time, which the journal's lines and the names of its files take, and of the monotonic
+    /// time, which measures waits.</param>
+    /// <param name="options">The settings.</param>
+    public RepoOwner(IAbsoluteDirectoryPath baseDirectory, TimeProvider timeProvider, RepoOwnerOptions options)
+    {
+        options.Validate();
+
+        _options = options;
+        _time = timeProvider;
+        _sessionStartWait = options.SessionStartWait ?? options.AccessWait / RepoOwnerOptions.SessionStartWaitFraction;
+        _sessionStartCleanupWait = options.SessionStartCleanupWait ?? options.AccessWait / RepoOwnerOptions.SessionStartCleanupFraction;
+
+        Layout = new RepoLayout(baseDirectory);
+        Temp = new RepoTempDirectory(Layout.TempDirectory);
+        Groups = new RepoGroups(Layout, Temp);
+        Journal = new JournalEngine(Layout.Journal, this, timeProvider, options.Journal ?? new JournalEngineOptions());
+    }
+
+    /// <summary>
+    /// Gets the layout of the repository.
+    /// </summary>
+    public RepoLayout Layout { get; }
+
+    /// <summary>
+    /// Gets the journal, which every transaction appends to. It has a session only while the instance holds the lock: every take starts one. A
+    /// transaction enters it only after the instance holds the lock and has a session (see <see cref="EnsureLockAsync"/>), because a session
+    /// start ends every transaction that the journal has in memory.
+    /// </summary>
+    public JournalEngine Journal { get; }
+
+    /// <summary>
+    /// Gets the groups of the files directory, through which every reader finds a group and honours the whole-file delete marker.
+    /// </summary>
+    public RepoGroups Groups { get; }
+
+    /// <summary>
+    /// Gets the working directory.
+    /// </summary>
+    public RepoTempDirectory Temp { get; }
+
+    /// <summary>
+    /// Gets the in-process lock of each file, keyed by the <see cref="FileId.Guid"/> of the file.
+    /// </summary>
+    /// <remarks>
+    /// An add holds the lock of its file from before its line is written to the journal until it returns. The removal of a group takes it (see
+    /// <see cref="IJournalHost.RemoveGroupAsync"/>), and so do a run and a variant operation for the group they work on. No ownership check is made
+    /// while a file's lock is held.
+    /// </remarks>
+    public KeyLocker<Guid> FileLocks { get; } = new();
+
+    /// <summary>
+    /// Gets the usual access wait (see <see cref="RepoOwnerOptions.AccessWait"/>), which bounds the take of the lock for each operation that asks for
+    /// it.
+    /// </summary>
+    public TimeSpan AccessWait => _options.AccessWait;
+
+    /// <summary>
+    /// Gets a value indicating whether the instance holds the repository lock and has a session. It says nothing about whether the handle still
+    /// works. A hold whose session of the journal has ended is not held: it is being given up.
+    /// </summary>
+    /// <remarks>
+    /// This is how to look without taking anything: it starts no take and does no I/O. A scheduled run, a health check and a dispose, which must never
+    /// take the lock, look with this or enter with <see cref="TryEnterRun"/>, and never with a wait of zero on
+    /// <see cref="TryEnsureLockAsync(TimeSpan, CancellationToken)"/>, which starts a take.
+    /// </remarks>
+    public bool IsLockHeld => _hold is { IsSessionEnded: false };
+
+    /// <summary>
+    /// Gets a value indicating whether the instance has been disposed. A run that finds its token cancelled reads this to tell a dispose, which leaves
+    /// the lock held until the run has returned, from a loss of ownership.
+    /// </summary>
+    public bool IsDisposed => _isDisposed;
+
+    /// <summary>
+    /// Gets a value indicating whether a take is under way. Later operations wait for it instead of starting another.
+    /// </summary>
+    public bool IsTakeInProgress
+    {
+        get {
+            lock (_sync)
+                return _take is not null;
+        }
+    }
+
+    /// <summary>
+    /// Gets the number of sessions that this instance has started.
+    /// </summary>
+    public int SessionCount => Volatile.Read(ref _sessionCount);
+
+    /// <summary>
+    /// Gets the session ID that the instance wrote when it last took the lock, or <see langword="null"/> while it does not hold the lock.
+    /// </summary>
+    public Guid? SessionId => _hold?.SessionId;
+
+    /// <summary>
+    /// Gets the ID of the repository, as the last take read it from the info file, or the empty GUID before the first take.
+    /// </summary>
+    public Guid RepositoryId
+    {
+        get {
+            lock (_sync)
+                return _repositoryId;
+        }
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether health checks are running on their timer. They stop once the instance has not been used for
+    /// <see cref="RepoOwnerOptions.HealthCheckInterval"/>.
+    /// </summary>
+    public bool HealthChecksActive => _ready;
+
+    /// <summary>
+    /// Gets the number of notices that are queued for an operation to raise.
+    /// </summary>
+    public int NoticeCount => Volatile.Read(ref _noticeCount);
+
+    /// <summary>
+    /// Gets the number of notices that were dropped: reports of a file that came while <see cref="MaxQueuedNotices"/> were queued, and notices of
+    /// a session start that were pushed out by later ones (see <see cref="MaxQueuedSessionStarts"/>).
+    /// </summary>
+    public int DroppedNoticeCount => Volatile.Read(ref _droppedNotices);
+
+    /// <summary>
+    /// Gets what has been noted as making a housekeeping run due and not been taken by the schedule yet.
+    /// </summary>
+    public RepoRunDue RunDue => (RepoRunDue)Volatile.Read(ref _runDue);
+
+    /// <summary>
+    /// Gets or sets what the schedule wants to be told when something makes a run due. It is called from whatever thread noted it, possibly inside the
+    /// take, so it must not throw, do I/O or run application code. <see langword="null"/> until a schedule is built.
+    /// </summary>
+    public Action<RepoRunDue>? RunDueNoted { get; set; }
+
+    /// <summary>
+    /// Gets or sets the test hook that is called at each <see cref="RepoOwnerStep"/>. <see langword="null"/> in all production use.
+    /// </summary>
+    internal Action<RepoOwnerStep>? StepHook { get; set; }
+
+    /// <summary>
+    /// Gets the session of the journal that was started under the hold the instance has, or <see langword="null"/> if the instance does not hold
+    /// the lock.
+    /// </summary>
+    internal JournalSession? JournalSession => _hold?.Journal;
+
+    /// <summary>
+    /// Takes the next notice that is queued, if there is one. An operation calls this once its own work is done and its locks are given up, and raises
+    /// the event that belongs to each notice.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Any operation may raise any notice: a session start goes on without the operation that caused it, so what it found is raised by the next
+    /// operation that finishes its work. When nothing is queued the call allocates nothing and takes no lock.</para>
+    /// <para>
+    /// <b>The order is not the order of events.</b> The reports of files come first, in the order they were first made, and then the notices of
+    /// session starts, in their order. What a start met on its way therefore still comes before the start, but so does a file that a run
+    /// reported after that start. Whoever raises the events must not read an order of events from the order of the notices.</para>
+    /// <para>
+    /// <b>A report of a file means "look at this file", and not what state it is in now.</b> A file holds one place for each kind of report
+    /// until that notice is taken, and the notice is the first one that was made. Later reports of the same file and kind are dropped while it
+    /// is queued: an unreadable file whose failure has changed keeps the first failure. A file that was mended, or removed, before its notice is
+    /// taken is still reported. A file is reported again each time it is read, so once a notice is taken, the next report of that file is queued
+    /// anew, with the failure of that moment.</para>
+    /// </remarks>
+    public bool TryDequeueNotice(out RepoOwnerNotice notice)
+    {
+        if (Volatile.Read(ref _noticeCount) is not 0)
+        {
+            lock (_noticeSync)
+            {
+                if (_fileNotices.TryDequeue(out notice))
+                {
+                    _fileNoticeKeys.Remove(new FileNoticeKey(notice));
+
+                    Volatile.Write(ref _noticeCount, _noticeCount - 1);
+                    return true;
+                }
+
+                if (_sessionStartNotices.TryDequeue(out var sessionStart))
+                {
+                    notice = RepoOwnerNotice.ForSessionStart(sessionStart);
+                    Volatile.Write(ref _noticeCount, _noticeCount - 1);
+                    return true;
+                }
+            }
+        }
+
+        notice = default;
+        return false;
+    }
+
+    /// <summary>
+    /// Notes that something makes a housekeeping run due. Does no I/O and never throws.
+    /// </summary>
+    /// <remarks>
+    /// The owner notes a session start. An operation over the owner notes what it leaves for a run, read from what the journal's result says is left.
+    /// </remarks>
+    public void NoteRunDue(RepoRunDue reason)
+    {
+        Interlocked.Or(ref _runDue, (int)reason);
+        RunDueNoted?.Invoke(reason);
+    }
+
+    /// <summary>
+    /// Returns what has been noted as making a run due, and forgets it. The schedule calls this when it works out when the next run is due.
+    /// </summary>
+    public RepoRunDue TakeRunDue() => (RepoRunDue)Interlocked.Exchange(ref _runDue, 0);
+
+    /// <summary>
+    /// Enters a run: the steps of a housekeeping run in the repository, of which there is one at a time. It never takes the lock.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>Every step of a run that goes to the journal is made inside a run that was entered here,</b> and in particular every
+    /// <see cref="JournalEngine.FinishRollbacksAsync"/>. A first step of a run made outside it can overlap a session start, which the journal
+    /// refuses by throwing; the take that made the start then fails, and so does the operation that waited for it.</para>
+    /// <para>
+    /// <b>Nothing inside a run's steps may ask for the lock</b> (<see cref="EnsureLockAsync"/> or <see cref="TryEnsureLockAsync(CancellationToken)"/>):
+    /// a take that starts a session waits for the run to return, so the run would wait for a take that waits for the run. A called run makes its
+    /// take before it enters.</para>
+    /// </remarks>
+    /// <param name="run">The run, if it was entered. The caller disposes it when the run's steps have returned.</param>
+    /// <returns>
+    /// <list type="bullet">
+    /// <item><see cref="RepoRunEntry.Entered"/>: the run may make its steps, observing <see cref="RepoRun.CancellationToken"/>.</item>
+    /// <item><see cref="RepoRunEntry.NotOwner"/>: the instance does not hold the lock. A scheduled run does not start; a called run has made the take
+    /// first (<see cref="TryEnsureLockAsync(CancellationToken)"/>) and ends as unavailable or lost.</item>
+    /// <item><see cref="RepoRunEntry.RunInProgress"/>: another run is inside its steps.</item>
+    /// <item><see cref="RepoRunEntry.Disposed"/>: the instance has been disposed.</item>
+    /// </list></returns>
+    /// <remarks>
+    /// <para>
+    /// The run's token is cancelled when an ownership check fails, wherever it is made, when a session start begins, and when the instance is disposed.
+    /// A session start waits for the run to return before the journal's part of it begins, and a dispose waits for it too. That is the only thing that
+    /// keeps the first step of a run and a session start apart, which the journal requires.</para>
+    /// <para>
+    /// A run makes its own ownership checks through the journal, <see cref="ConfirmOwnership()"/> and
+    /// <see cref="ConfirmOwnership(TimeSpan)"/>. One that fails ends the run and takes nothing back.</para>
+    /// </remarks>
+    public RepoRunEntry TryEnterRun(out RepoRun? run)
+    {
+        lock (_sync)
+        {
+            run = null;
+
+            if (_isDisposed)
+                return RepoRunEntry.Disposed;
+
+            // A hold whose session has ended is being given up, and a run that entered under it would be cancelled at once.
+            if (_hold is not { IsSessionEnded: false })
+                return RepoRunEntry.NotOwner;
+
+            if (_run is not null)
+                return RepoRunEntry.RunInProgress;
+
+            _run = run = new RepoRun(this);
+            return RepoRunEntry.Entered;
+        }
+    }
+
+    /// <summary>
+    /// Disposes the instance: cancels and waits for the run in progress, stops a take that is under way, and gives the lock up. The lock file stays.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The journal's memory is left alone, and nothing is appended for the transactions it holds: no line says that a staged one is lost. Its
+    /// session ends with the dispose. A transaction that is still staged is found by the next session start, whoever makes it.</para>
+    /// <para>
+    /// A take that is under way is cancelled and waited for no longer than the usual access wait. One that does not end in that time, because the
+    /// volume has stopped answering, does nothing that matters to another instance once it goes on: it looks at the cancellation before it opens
+    /// the lock file, before the write of its session ID and before the journal's session start makes its first change, and closes what it
+    /// opened. A session start that had made its first change before the dispose goes on to finish the rollbacks of its carry until one of its
+    /// waits sees the cancellation; its session ID was written before the dispose, and it holds the lock until it stops.</para>
+    /// <para>
+    /// Giving the lock up never waits for an ownership check that another thread is in the middle of. If that check is inside a write that the
+    /// volume does not answer, the handle is marked closed at once and the operating system closes it when that write returns, which is also when
+    /// another instance can take the lock.</para>
+    /// <para>
+    /// What is not bounded is the wait for a run that is inside its steps, which the plan asks for: the lock is given up only when the run has
+    /// returned.</para>
+    /// </remarks>
+    public async ValueTask DisposeAsync()
+    {
+        Task<TakeOutcome>? take;
+        RepoRun? run;
+        ITimer? timer;
+
+        lock (_sync)
+        {
+            if (_isDisposed)
+                return;
+
+            _isDisposed = true;
+            _ready = false;
+
+            take = _take;
+            run = _run;
+            timer = _healthCheckTimer;
+            _healthCheckTimer = null;
+        }
+
+        StepHook?.Invoke(RepoOwnerStep.DisposeMarked);
+        _lifetime.Cancel();
+        timer?.Dispose();
+
+        if (run is not null)
+        {
+            run.Cancel();
+            await run.Returned.ConfigureAwait(false);
+        }
+
+        if (take is not null)
+        {
+            try
+            {
+                await take.WaitAsync(_options.AccessWait).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // The take sees that the instance is disposed at its next step, changes nothing more, and closes what it opened.
+            }
+        }
+
+        Hold? hold;
+
+        lock (_sync)
+        {
+            hold = _hold;
+            _hold = null;
+        }
+
+        // Giving the lock up ends the journal's session first: every append is refused before the lock is free.
+        hold?.Journal?.NoteLockGivenUp();
+        hold?.Release();
+    }
+
+    internal void ExitRun(RepoRun run)
+    {
+        lock (_sync)
+        {
+            if (ReferenceEquals(_run, run))
+                _run = null;
+        }
+    }
+
+    // Queues the report of a file. Called from inside the work of the journal or of a run, so it never throws and runs nothing of the application.
+    // A file that is queued already under the same kind is not queued again: it stays damaged or unreadable until something mends it, and is
+    // reported each time it is read.
+    private void EnqueueFileNotice(RepoOwnerNotice notice)
+    {
+        var key = new FileNoticeKey(notice);
+        bool isKeyAdded = false;
+
+        try
+        {
+            lock (_noticeSync)
+            {
+                if (_fileNoticeKeys.Contains(key))
+                    return;
+
+                if (_fileNotices.Count < MaxQueuedNotices)
+                {
+                    isKeyAdded = _fileNoticeKeys.Add(key);
+                    _fileNotices.Enqueue(notice);
+                    Volatile.Write(ref _noticeCount, _noticeCount + 1);
+                    return;
+                }
+            }
+        }
+        catch (OutOfMemoryException)
+        {
+            // The only thing that queueing can fail with. A report must not undo the work that made it. The key goes too, so that the file is not
+            // taken for queued for ever.
+            if (isKeyAdded)
+            {
+                lock (_noticeSync)
+                    _fileNoticeKeys.Remove(key);
+            }
+        }
+
+        Interlocked.Increment(ref _droppedNotices);
+    }
+
+    // Queues what a session start found. Called from inside the take, so it never throws and runs nothing of the application. The reports of files
+    // do not count against it, and when there are too many of its own kind the oldest goes.
+    private void EnqueueSessionStart(RepoSessionStart sessionStart)
+    {
+        try
+        {
+            lock (_noticeSync)
+            {
+                if (_sessionStartNotices.Count >= MaxQueuedSessionStarts)
+                {
+                    _sessionStartNotices.Dequeue();
+                    Volatile.Write(ref _noticeCount, _noticeCount - 1);
+                    Interlocked.Increment(ref _droppedNotices);
+                }
+
+                _sessionStartNotices.Enqueue(sessionStart);
+                Volatile.Write(ref _noticeCount, _noticeCount + 1);
+            }
+        }
+        catch (OutOfMemoryException)
+        {
+            Interlocked.Increment(ref _droppedNotices);
+        }
+    }
+
+    // The lock as one take got it: the handles, the session ID that the take wrote, and when ownership was last confirmed. A take makes a new one each
+    // time, once it has written and flushed the ID, so a hold has one ID from the start and an ownership check compares against one.
+    //
+    // It is the hold that a session of the journal is started under, and what that session asks of the lock it asks of this object: a check against
+    // this hold's handle and ID, and giving this hold up. Neither is answered by a hold that the instance took later.
+    //
+    // The session handle is kept open for as long as the lock is held although nothing reads or writes through it after the take. While it is open,
+    // with write access and sharing only reads, nothing else can open the session file in a way that keeps it from being read by its path, which is
+    // what an ownership check does (see ConfirmOwnership).
+    // What a file is queued under: the kind of the report and the name of the file. A notice holds one name, and the others are the default.
+    private readonly record struct FileNoticeKey(
+        RepoOwnerNoticeKind Kind, JournalFileName JournalFile, JournalLostFileName LostFile, JournalWaitingFileName WaitingFile)
+    {
+        public FileNoticeKey(RepoOwnerNotice notice) : this(notice.Kind, notice.JournalFile, notice.LostFile, notice.WaitingFile) { }
+    }
+
+    private sealed class Hold(RepoOwner owner, RepoLockFile lockFile, SessionFile session, Guid sessionId, long confirmedTimestamp) : IJournalLockHold
+    {
+        private int _isReleased;
+        private long _confirmedTimestamp = confirmedTimestamp;
+        private volatile JournalSession? _journal;
+
+        public RepoLockFile LockFile { get; } = lockFile;
+
+        public SessionFile Session { get; } = session;
+
+        public Guid SessionId { get; } = sessionId;
+
+        // The session of the journal that was started under this hold, which the take sets before anything else can see the hold. Null while
+        // the session is being started.
+        public JournalSession? Journal
+        {
+            get => _journal;
+            set => _journal = value;
+        }
+
+        public bool IsReleased => Volatile.Read(ref _isReleased) is not 0;
+
+        // Whether the session of the journal that was started under this hold has ended. The session ends by itself at a fault and answers
+        // its waiters before the owner has forgotten the hold, so this, and not what the owner remembers, says that the hold is no longer one
+        // to go on with. While the session is being started there is none that could have ended.
+        public bool IsSessionEnded => _journal is { IsEnded: true };
+
+        // The monotonic time at which the last check that confirmed ownership began.
+        public long ConfirmedTimestamp
+        {
+            get => Volatile.Read(ref _confirmedTimestamp);
+            set => Volatile.Write(ref _confirmedTimestamp, value);
+        }
+
+        // Closes the handles, once, without waiting for anything. A check on another thread that is inside a call on a handle keeps the operating
+        // system's handle open until that call returns, which the runtime's safe handle sees to: closing it here marks it closed, fails every later
+        // use, and never blocks on the call that is under way.
+        public void Release()
+        {
+            if (Interlocked.Exchange(ref _isReleased, 1) is not 0)
+                return;
+
+            LockFile.Dispose();
+            Session.Dispose();
+        }
+
+        bool IJournalLockHold.ConfirmOwnership() => owner.ConfirmOwnership(this);
+
+        void IJournalLockHold.GiveUp() => owner.GiveUp(this);
+    }
+}
+
+/// <summary>
+/// What an attempt to enter a run came to (see <see cref="RepoOwner.TryEnterRun"/>).
+/// </summary>
+internal enum RepoRunEntry
+{
+    /// <summary>
+    /// The run was entered.
+    /// </summary>
+    Entered,
+
+    /// <summary>
+    /// The instance does not hold the repository lock.
+    /// </summary>
+    NotOwner,
+
+    /// <summary>
+    /// Another run is inside its steps.
+    /// </summary>
+    RunInProgress,
+
+    /// <summary>
+    /// The instance has been disposed.
+    /// </summary>
+    Disposed,
+}
+
+/// <summary>
+/// A housekeeping run that is inside its steps in the repository (see <see cref="RepoOwner.TryEnterRun"/>).
+/// </summary>
+internal sealed class RepoRun : IDisposable
+{
+    private readonly RepoOwner _owner;
+    private readonly CancellationTokenSource _cancellation = new();
+    private readonly TaskCompletionSource _returned = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal RepoRun(RepoOwner owner) => _owner = owner;
+
+    /// <summary>
+    /// Gets the token that is cancelled when the run has to stop: an ownership check failed, a session start begins, or the instance is disposed.
+    /// </summary>
+    public CancellationToken CancellationToken => _cancellation.Token;
+
+    internal Task Returned => _returned.Task;
+
+    /// <summary>
+    /// Says that the run's steps have returned, which a session start and a dispose wait for.
+    /// </summary>
+    public void Dispose()
+    {
+        _owner.ExitRun(this);
+        _returned.TrySetResult();
+    }
+
+    // The callbacks of the token run on the thread pool, so that nothing of the run goes on inside the check that cancelled it.
+    internal void Cancel() => _ = _cancellation.CancelAsync();
+}

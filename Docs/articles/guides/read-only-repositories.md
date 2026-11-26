@@ -1,16 +1,18 @@
 <div class="article">
 
-# Read-Only Repositories
+# Reading From Another Process
 
 A <xref:FulcrumFS.FileRepo> opened read-only reads files from a repository without ever writing to it, while another process uses the same repository as its writer. This guide covers when to use read-only mode, what it allows, and what a reader has to expect from files that the writer deletes.
 
 ### When to use read-only mode
 
+<!-- TODO(format-v3): v3 adds FileRepo.OpenReadOnly and IReadOnlyFileRepo, a repository tree can no longer be served directly, and a 3.x reader reads a version 2 repository for fetches only; update this page -->
+
 Only one <xref:FulcrumFS.FileRepo> with full access can use a repository at a time: it holds the repository lock for as long as it is in use. Read-only mode takes no lock, so it suits three situations:
 
 - **Reading a live repository from another process.** A static file host or download service can serve the files that the main application stores, without going through the application and without stopping it.
 - **Reading a repository without changing it.** A read-only instance never creates or upgrades a repository, whatever <xref:FulcrumFS.FileRepoOptions.MinimumFormatVersion> is configured, so a newer library can read repositories that older processes still write to, without moving them to a format those processes cannot open.
-- **Reading a repository whose format is newer than the library supports for full access.** A library refuses full access to a repository with a newer [format version](../concepts/repository-layout.md#format-version), but a format change that only adds new kinds of entries keeps reading compatible. A read-only instance opens any repository whose `read-compat-version` the library supports.
+- **Reading a repository whose format is newer than the library supports for full access.** A library refuses full access to a repository with a newer [format version](../concepts/format-versions.md), but a format change that only adds new kinds of entries keeps reading compatible. A read-only instance opens any repository whose `read-compat-version` the library supports.
 
 ## Opening a Repository Read-Only
 
@@ -51,7 +53,7 @@ Every member that would write throws an <xref:System.InvalidOperationException>:
 - <xref:FulcrumFS.FileRepo.BeginTransactionAsync*> and <xref:FulcrumFS.FileRepo.BeginStagedTransactionAsync*>.
 - <xref:FulcrumFS.FileRepo.AddVariantAsync*> and <xref:FulcrumFS.FileRepo.TryAddVariantAsync*>, and <xref:FulcrumFS.FileRepo.GetOrAddVariantAsync*> when a variant would have to be added.
 - <xref:FulcrumFS.FileRepo.DeleteVariantsAsync*>.
-- <xref:FulcrumFS.FileRepo.CleanAsync*>. Clean the repository from the writer or with a separate <xref:FulcrumFS.FileRepoCleaner> (see [Repository Cleanup](cleanup.md)).
+- <xref:FulcrumFS.FileRepo.CleanAsync*>. Clean the repository from the writer or with a separate <xref:FulcrumFS.FileRepoCleaner> (see [Scheduling Cleanup](cleanup.md)).
 
 Code that works with the <xref:FulcrumFS.IFileRepo> interface can check <xref:FulcrumFS.IFileRepo.IsReadOnly?displayProperty=nameWithType> before it tries to write.
 
@@ -70,6 +72,6 @@ These articles cover the rest of what a reader interacts with:
 
 - [Fetching Files](fetching-files.md) - Fetching files and variants and opening their content.
 - [Repository Layout](../concepts/repository-layout.md) - The format version and what each version contains.
-- [Deleting Files and Variants](deleting-files.md) - When deleted files are physically removed.
+- [Deleting Files](deleting-files.md) - When deleted files are physically removed.
 
 </div>

@@ -1,41 +1,58 @@
-- name: Getting Started
-  href: getting-started.md
+- name: Storing and Reading Files
+  items:
+  - name: Configuring a Repository
+    href: configuring-a-repository.md
 
-- name: Adding and Committing Files
-  href: adding-files.md
+  - name: Adding and Committing Files
+    href: adding-files.md
 
-- name: Fetching Files
-  href: fetching-files.md
+  - name: Fetching Files
+    href: fetching-files.md
 
-- name: Processing Pipelines
-  href: processing-pipelines.md
+  - name: Deleting Files
+    href: deleting-files.md
 
-- name: File Variants
-  href: file-variants.md
+  - name: Reading From Another Process
+    href: read-only-repositories.md
 
-- name: Validating File Formats
-  href: file-formats.md
+- name: Processing Uploads
+  items:
+  - name: Processing Pipelines
+    href: processing-pipelines.md
 
-- name: Image Processing
-  href: image-processing.md
+  - name: Validating File Formats
+    href: file-formats.md
 
-- name: Video Processing
-  href: video-processing.md
+  - name: Thumbnails and Other Variants
+    href: file-variants.md
 
-- name: Setting Up FFmpeg
-  href: ffmpeg-setup.md
+  - name: Image Processing
+    href: image-processing.md
 
-- name: Document PDF Conversion
-  href: document-pdf-conversion.md
+  - name: Video Processing
+    href: video-processing.md
 
-- name: Deleting Files and Variants
-  href: deleting-files.md
+  - name: Converting Documents to PDF
+    href: document-pdf-conversion.md
 
-- name: Repository Cleanup
-  href: cleanup.md
+  - name: Rendering PDF Pages
+    href: rendering-pdf-pages.md
 
-- name: Read-Only Repositories
-  href: read-only-repositories.md
+- name: Setting Up the Host
+  items:
+  - name: Setting Up FFmpeg
+    href: ffmpeg-setup.md
 
-- name: Exception Handling
-  href: exception-handling.md
+  - name: Setting Up LibreOffice
+    href: libreoffice-setup.md
+
+- name: Keeping a Repository Healthy
+  items:
+  - name: Scheduling Cleanup
+    href: cleanup.md
+
+  - name: Handling Errors and Failed Commits
+    href: exception-handling.md
+
+  - name: Backups and Database Restores
+    href: backups-and-restores.md

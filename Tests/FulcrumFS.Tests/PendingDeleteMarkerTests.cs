@@ -611,9 +611,30 @@ public sealed class PendingDeleteMarkerTests
             };
 
             await using var txn = await repo.BeginTransactionAsync();
-            await txn.DeleteAsync(fileId, TestContext.CancellationToken);
+
+            // A deletion gives itself half a second to get its marker, counted from before its first attempt. On a machine that is busy enough for
+            // that attempt to take half a second, which creates and flushes the marker, the deletion finds the marker removed with no time left to
+            // open it again, and says that nothing was recorded and that it can be made again. That is not what this test is about, so the deletion
+            // is then made again, with the marker removed under it once more. A deletion that fails after it has opened the marker a second time
+            // fails the test.
+            for (int attempt = 1; ; attempt++)
+            {
+                Interlocked.Exchange(ref opened, 0);
+
+                try
+                {
+                    await txn.DeleteAsync(fileId, TestContext.CancellationToken);
+                    break;
+                }
+                catch (RepoFileBusyException) when (attempt < 10 && Volatile.Read(ref opened) is 1)
+                {
+                }
+            }
+
             repo.DebugStepHook = null;
 
+            // The marker was removed at the first opening and opened again.
+            Volatile.Read(ref opened).ShouldBe(2);
             marker.State.ShouldBe(EntryState.Exists);
             IsHeld(marker).ShouldBeTrue();
 

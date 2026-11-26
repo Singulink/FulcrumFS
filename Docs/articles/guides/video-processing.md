@@ -2,7 +2,7 @@
 
 # Video Processing
 
-The `Singulink.FulcrumFS.Videos` package adds video processing built on FFmpeg and FFprobe. It can transcode uploads to a standardized, web-friendly format and extract poster-frame thumbnails. This guide covers configuring the executables (see [Setting Up FFmpeg](ffmpeg-setup.md) for getting a suitable build of them), the video processor, and the thumbnail processor, with a practical end-to-end example for a video upload endpoint.
+The `Singulink.FulcrumFS.Videos` package adds video processing built on FFmpeg and FFprobe. It can transcode uploads to a standardized, web-friendly format and extract poster-frame thumbnails. This guide covers configuring the executables, the video processor and the thumbnail processor, with a practical end-to-end example for a video upload endpoint. [Setting Up FFmpeg](ffmpeg-setup.md) covers getting a suitable build of the executables.
 
 ### Where it fits
 
@@ -27,17 +27,21 @@ var ffmpegDir = DirectoryPath.ParseAbsolute(@"C:\Tools\ffmpeg\bin");
 VideoProcessor.ConfigureWithFFmpegExecutables(ffmpegDir, new() { MaxConcurrentProcesses = 2 });
 ```
 
-The optional `MaxConcurrentProcesses` configuration option caps how many FFmpeg processes run at once, which protects a server from being overwhelmed when many users upload videos at the same time. A good starting value is roughly the number of physical CPU cores divided by two, since each FFmpeg process is itself multi-threaded.
+The <xref:FulcrumFS.Videos.VideoProcessorConfigurationOptions> limit how the FFmpeg processes use the machine:
 
-There are also additional configuration options that can be used:
-- `ProcessorAffinity` (only Windows and Linux) sets the CPU processor / hardware thread affinity mask to run all of the `ffmpeg`/`ffprobe` processes on to ensure they only can consume up to a certain limit of the computer's CPU resources - see `Process.ProcessorAffinity` for more information.
-- `ThreadLimit` sets an approximate thread limit (per activity, not per process) for `ffmpeg`.
-- And `ProcessPriorityClass` can be used to set the priority class for `ffmpeg`/`ffprobe` processes, to ensure that other tasks have higher priority for example (by setting the `ffmpeg`/`ffprobe` ones to `BelowNormal`) - see `Process.ProcessPriorityClass` for more information.
+| Option | Default | What it does |
+|---|---|---|
+| <xref:FulcrumFS.Videos.VideoProcessorConfigurationOptions.MaxConcurrentProcesses> | <xref:System.Environment.ProcessorCount?displayProperty=nameWithType> | Caps how many FFmpeg processes run at once, which protects a server from being overwhelmed when many users upload videos at the same time. |
+| <xref:FulcrumFS.Videos.VideoProcessorConfigurationOptions.ProcessorAffinity> | No affinity | Sets the processor affinity mask of the `ffmpeg` and `ffprobe` processes, so that they use only some of the machine's CPU resources (see <xref:System.Diagnostics.Process.ProcessorAffinity?displayProperty=nameWithType>). Windows and Linux only. |
+| <xref:FulcrumFS.Videos.VideoProcessorConfigurationOptions.ThreadLimit> | Chosen by FFmpeg | Sets an approximate thread limit for each processing task of `ffmpeg`, such as each decoder, filter or encoder, not for each process. |
+| <xref:FulcrumFS.Videos.VideoProcessorConfigurationOptions.ProcessPriorityClass> | The default priority | Sets the priority class of the `ffmpeg` and `ffprobe` processes, for example to `BelowNormal` so that other work comes first (see <xref:System.Diagnostics.Process.PriorityClass?displayProperty=nameWithType>). |
+
+A good starting value for <xref:FulcrumFS.Videos.VideoProcessorConfigurationOptions.MaxConcurrentProcesses> is roughly the number of physical CPU cores divided by two, since each FFmpeg process is itself multi-threaded.
 
 > [!IMPORTANT]
 > Constructing a <xref:FulcrumFS.Videos.VideoProcessor> or <xref:FulcrumFS.Videos.VideoFrameExtractionProcessor> before configuring the executables throws. The constructor also verifies that the configured FFmpeg build supports the codecs, demuxers, and encoders the options require, and throws <xref:System.NotSupportedException> if something is missing, so a misconfigured deployment fails fast at startup rather than on the first upload.
 
-## The Video Processor
+## Video Processor
 
 Construct a <xref:FulcrumFS.Videos.VideoProcessor> with a <xref:FulcrumFS.Videos.VideoProcessingOptions>. The simplest path is a predefined configuration:
 
@@ -48,7 +52,7 @@ var processor = new VideoProcessor(VideoProcessingOptions.StandardizedH264AACMP4
 var added = await txn.AddAsync(source, ".mov", leaveOpen: true, processor.ToPipeline());
 ```
 
-<xref:FulcrumFS.Videos.VideoProcessingOptions.StandardizedH264AACMP4> always re-encodes to H.264 video and AAC audio in an MP4 container with conservative, broadly compatible limits (60 fps cap, 8 bits per channel, 4:2:0 chroma subsampling, SDR, square pixels, progressive frames, stereo audio at up to 48 kHz). This is the format that plays in every browser without a polyfill, which is why it is the default recommendation for user-uploaded video. <xref:FulcrumFS.Videos.VideoProcessingOptions.StandardizedHEVCAACMP4> is the HEVC equivalent for environments where the smaller file size matters more than the slightly narrower playback compatibility. Both strip thumbnail metadata by default and do not preserve unrecognized streams.
+<xref:FulcrumFS.Videos.VideoProcessingOptions.StandardizedH264AACMP4> always re-encodes to H.264 video and AAC audio in an MP4 container, with conservative, broadly compatible limits: at most 60 fps, 8 bits per channel, 4:2:0 chroma subsampling, SDR, square pixels, progressive frames, and stereo audio at up to 48 kHz. This is the format that plays in every browser without a polyfill, which is why it is the default recommendation for user-uploaded video. <xref:FulcrumFS.Videos.VideoProcessingOptions.StandardizedHEVCAACMP4> is the HEVC equivalent for environments where the smaller file size matters more than the slightly narrower playback compatibility. Both strip thumbnail metadata by default and do not preserve unrecognized streams.
 
 The predefined options expose all their settings through `init` properties, so you can derive a customized variant with a `with` expression when you need to adjust limits such as resolution:
 
@@ -61,7 +65,7 @@ var options = VideoProcessingOptions.StandardizedH264AACMP4 with {
 
 ## Hardware Acceleration
 
-Transcoding in software is slow, and it is the single biggest cost of a video upload endpoint. If the machine doing the processing has a GPU (or a CPU with an integrated media engine), <xref:FulcrumFS.Videos.VideoProcessingOptions.HardwareAccelerationKind> can offload decoding and some filtering (such as scaling and deinterlacing) to it for a measurable speed improvement. Encoding is still always done in software.
+Transcoding in software is slow, and it is the single biggest cost of a video upload endpoint. If the machine that does the processing has a GPU, or a CPU with an integrated media engine, <xref:FulcrumFS.Videos.VideoProcessingOptions.HardwareAccelerationKind> can offload decoding and some filtering, such as scaling and deinterlacing, to it. That gives a measurable speed improvement. Encoding is still always done in software.
 
 Hardware acceleration is **disabled by default** (<xref:FulcrumFS.Videos.HardwareAccelerationKind.None>), because it introduces considerably more variation in the output. Opt in by setting the option:
 
@@ -74,11 +78,11 @@ var options = VideoProcessingOptions.StandardizedH264AACMP4 with {
 
 ### Choosing a mode
 
-<xref:FulcrumFS.Videos.HardwareAccelerationKind.Auto> detects what the configured FFmpeg build and the current system support and picks a mode for you, preferring VideoToolbox, then CUDA, then AMF, then QSV, then D3D12. Note that this order of selection is an implementation detail, and could be changed at any time.
+<xref:FulcrumFS.Videos.HardwareAccelerationKind.Auto> detects what the configured FFmpeg build and the current system support, and picks a mode in this order: VideoToolbox, CUDA, AMF, QSV, D3D12. The order is an implementation detail and can change at any time.
 
-The two vendor modes worth calling out are **AMF** (AMD) and **QSV** (Intel), because `Auto` deliberately deprioritizes them. Both are frequently reported by a CPU's *integrated* media engine rather than a discrete GPU, and picking an integrated engine over a discrete GPU that is also present would be the wrong trade. `Auto` therefore only falls back to them once the other modes that are more likely to map to a real GPU have been ruled out, and it prefers AMF over QSV, since AMD discrete GPUs are more common than Intel discrete GPUs while Intel CPUs are very common (meaning QSV would be matching a CPU in most scenarios).
+`Auto` puts **AMF** (AMD) and **QSV** (Intel) late on purpose. Both are often reported by a CPU's *integrated* media engine rather than by a discrete GPU, and an integrated engine is the wrong pick when a discrete GPU is also present. AMF comes before QSV because discrete AMD GPUs are more common than discrete Intel ones. Intel CPUs, on the other hand, are very common, so QSV would match a CPU in most cases.
 
-So if the processing machine genuinely has an AMD or Intel GPU you want used, you should select it explicitly rather than relying on `Auto` (and doing this for other modes also is not a bad idea too, just not as likely to be a problem):
+So when the machine has an AMD or Intel GPU that you want used, select its mode explicitly rather than relying on `Auto`. Selecting the mode explicitly does no harm for the other vendors either:
 
 ```csharp
 // Machine has an AMD GPU - use it rather than letting Auto deprioritize AMF.
@@ -92,9 +96,9 @@ var intelOptions = VideoProcessingOptions.StandardizedH264AACMP4 with {
 };
 ```
 
-Note that if the requested acceleration mode is not available, it will fall back to `Auto`.
+If the requested mode is not available, the library falls back to `Auto`.
 
-<xref:FulcrumFS.Videos.HardwareAccelerationKind.DecodeOnly> is a useful middle ground: decoding is accelerated, but all filtering stays in software, so most of the output quality characteristics of a pure software run are preserved while still cutting a meaningful (but smaller) amount of time off each transcode - however `DecodeOnly` can still introduce differences in some cases, so if you run into any issues, first compare the result with `None` to see if it's a hardware acceleration specific issue.
+<xref:FulcrumFS.Videos.HardwareAccelerationKind.DecodeOnly> is a useful middle ground: decoding is accelerated, but all filtering stays in software. It keeps most of the output quality of a pure software run, and still saves a meaningful amount of time on each transcode, though less than full acceleration does. `DecodeOnly` can still introduce differences in some cases, so if you run into a problem, first compare the result with `None` to see whether hardware acceleration causes it.
 
 | Mode | Hardware | Platforms |
 | --- | --- | --- |
@@ -106,16 +110,24 @@ Note that if the requested acceleration mode is not available, it will fall back
 
 ### Requirements and fallback
 
-The mode you request is a *preference*, not a guarantee. The FFmpeg build you configured must actually have been compiled with support for the mode, and the system must be able to initialize it (see [Hardware Acceleration](ffmpeg-setup.md#hardware-acceleration) in the FFmpeg setup guide for what a build includes, and how to check which modes work on a machine). If a requested mode is unavailable, the library selects the best available alternative (or plain software processing), and if an accelerated run fails partway through, it is automatically retried with hardware filtering turned off, leaving only opportunistic hardware decoding. Certain inputs also disable acceleration on a per-file basis where the hardware path would not currently produce a correct result due to lacking explicit handling, or is unlikely to work anyway. In every case, the file should still process successfully - you do not need need to handle "hardware acceleration was not available" case yourself.
+The mode you request is a *preference*, not a guarantee. The FFmpeg build you configured must actually have been compiled with support for the mode, and the system must be able to initialize it. [Hardware Acceleration](ffmpeg-setup.md#hardware-acceleration) in the FFmpeg setup guide covers what a build includes, and how to check which modes work on a machine.
+
+When acceleration does not work out, the library falls back on its own:
+
+- If a requested mode is unavailable, the library selects the best available alternative, or plain software processing.
+- If an accelerated run fails partway through, the library retries it automatically with hardware filtering turned off, which leaves only opportunistic hardware decoding.
+- Certain inputs turn acceleration off for that one file: those where the hardware path would not currently produce a correct result because it lacks explicit handling for them, or is unlikely to work anyway.
+
+In every case, the file should still process successfully, so you do not need to handle the "hardware acceleration was not available" case yourself.
 
 > [!IMPORTANT]
-> Processed output is never guaranteed to be identical across devices, even in pure software - different FFmpeg builds and CPUs can produce slightly different results. Hardware acceleration widens that gap considerably: hardware decoders and filters differ between vendors, driver versions and hardware generations, and the difference is sometimes visible (for example, noticeably softer scaling, different colours when scaling, slightly different video length when de-interlacing, etc.). Weigh that against the speed gain, and prefer leaving acceleration disabled if higher consistency between devices matters to you.
+> Processed output is never guaranteed to be identical across devices, even in pure software: different FFmpeg builds and CPUs can produce slightly different results. Hardware acceleration widens that gap considerably, because hardware decoders and filters differ between vendors, driver versions and hardware generations. The difference is sometimes visible, such as noticeably softer scaling, different colors when scaling, or a slightly different video length when de-interlacing. Weigh that against the speed gain, and prefer leaving acceleration disabled if higher consistency between devices matters to you.
 
 ## Extracting a Thumbnail
 
 <xref:FulcrumFS.Videos.VideoFrameExtractionProcessor> extracts a poster frame as a PNG, which is what a gallery view needs so the user can see what each video looks like without playing it. It performs no validation itself, so when validation matters, run a <xref:FulcrumFS.Videos.VideoProcessor> first and chain the thumbnail step after it. Configure it with <xref:FulcrumFS.Videos.VideoFrameExtractionProcessingOptions>, and use the predefined <xref:FulcrumFS.Videos.VideoFrameExtractionProcessingOptions.Standard> for typical needs.
 
-A full-resolution PNG poster frame is usually larger than a gallery tile needs, so a real thumbnail variant chains the extractor with an <xref:FulcrumFS.Images.ImageProcessor> that resizes it down and converts to JPEG:
+A full-resolution PNG poster frame is usually larger than a gallery tile needs, so a real thumbnail variant chains the extractor with an <xref:FulcrumFS.Images.ImageProcessor> that resizes the frame and converts it to JPEG:
 
 ```csharp
 // Resize the extracted poster frame down to a 256x256 JPEG.
@@ -136,7 +148,7 @@ var added = await txn.AddAsync(source, ".mov", leaveOpen: true, pipeline);
 // added.VariantFiles  -> [ thumbnail (256x256 JPEG) ]
 ```
 
-The gallery view can then serve the thumbnail variant for the preview tile and the main file for playback, with no extra processing at request time. See [File Variants](file-variants.md).
+The gallery view can then serve the thumbnail variant for the preview tile and the main file for playback, with no extra processing at request time. See [Thumbnails and Other Variants](file-variants.md).
 
 > [!TIP]
 > Chaining processors like this is the idiomatic way to combine capabilities from different packages. The video package is responsible for getting a frame out; the image package is responsible for shaping it. Each does one thing well, and the pipeline composes them.
@@ -160,7 +172,7 @@ See [Processing Pipelines](processing-pipelines.md) for routing details.
 
 - [Setting Up FFmpeg](ffmpeg-setup.md) - What the FFmpeg build needs, and how to check or build one.
 - [Image Processing](image-processing.md) - The image processor and its options.
-- [File Variants](file-variants.md) - Producing thumbnails and alternate renditions.
+- [Thumbnails and Other Variants](file-variants.md) - Producing thumbnails and alternate renditions.
 - [Processing Pipelines](processing-pipelines.md) - Routing and composing processors.
 
 </div>

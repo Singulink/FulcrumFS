@@ -1,5 +1,11 @@
+- name: Start Here
+  href: start/toc.yml
+
 - name: Guides
   href: guides/toc.yml
 
 - name: Concepts
   href: concepts/toc.yml
+
+- name: Upgrading
+  href: upgrading/toc.yml

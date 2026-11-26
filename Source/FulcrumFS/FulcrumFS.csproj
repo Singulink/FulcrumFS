@@ -19,7 +19,6 @@
 
     <!-- Analyzers -->
     <PackageReference Include="hamarb123.Analyzers" PrivateAssets="All" />
-    <PackageReference Include="Roslyn.Diagnostics.Analyzers" PrivateAssets="All" />
   </ItemGroup>
 
   <ItemGroup>

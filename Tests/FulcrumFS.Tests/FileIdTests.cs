@@ -25,6 +25,46 @@ public sealed class FileIdTests
     }
 
     [TestMethod]
+    public void TryFormat_WritesWhatToStringReturns()
+    {
+        var fileId = FileId.Parse(LowercaseId);
+
+        Span<char> chars = stackalloc char[40];
+        fileId.TryFormat(chars, out int charsWritten).ShouldBeTrue();
+        chars[..charsWritten].ToString().ShouldBe(LowercaseId);
+
+        Span<byte> bytes = stackalloc byte[40];
+        fileId.TryFormat(bytes, out int bytesWritten).ShouldBeTrue();
+        System.Text.Encoding.UTF8.GetString(bytes[..bytesWritten]).ShouldBe(LowercaseId);
+
+        // The format and the provider are ignored: an ID has one string representation.
+        ((IFormattable)fileId).ToString("N", null).ShouldBe(LowercaseId);
+        $"{fileId}.pdf".ShouldBe(LowercaseId + ".pdf");
+        $"{fileId:N}".ShouldBe(LowercaseId);
+    }
+
+    [TestMethod]
+    public void TryFormat_DestinationTooShort_ReturnsFalse()
+    {
+        var fileId = FileId.Parse(LowercaseId);
+
+        fileId.TryFormat(stackalloc char[35], out int charsWritten).ShouldBeFalse();
+        charsWritten.ShouldBe(0);
+
+        fileId.TryFormat(stackalloc byte[35], out int bytesWritten).ShouldBeFalse();
+        bytesWritten.ShouldBe(0);
+    }
+
+    [TestMethod]
+    public void IsValidGuid_AcceptsOnlyVersion4AndVersion7()
+    {
+        FileId.IsValidGuid(Guid.NewGuid()).ShouldBeTrue();
+        FileId.IsValidGuid(Guid.CreateVersion7()).ShouldBeTrue();
+        FileId.IsValidGuid(Guid.Empty).ShouldBeFalse();
+        FileId.IsValidGuid(Guid.Parse("a1b2c3d4-e5f6-1789-8abc-def012345678")).ShouldBeFalse();
+    }
+
+    [TestMethod]
     public void TryParseUnsafe_LowercaseD_IsAccepted()
     {
         FileId.TryParseUnsafe(LowercaseId, out var fileId).ShouldBeTrue();

@@ -1,0 +1,687 @@
+using System.Buffers;
+
+namespace FulcrumFS;
+
+/// <summary>
+/// A point in the steps of a housekeeping run at which a test may observe progress, run something as a concurrent operation would, or throw from
+/// <see cref="RepoHousekeeping.StepHook"/> to leave exactly what a crash or a failure at that point leaves. The hook is never set in production
+/// use.
+/// </summary>
+/// <remarks>
+/// A step whose name says that something is about to be done is raised with the name of the file concerned, and an <see cref="IOException"/>
+/// thrown from the hook is taken for a failure of that one thing. Every other step is raised with <see langword="null"/>.
+/// </remarks>
+internal enum RepoHousekeepingStep
+{
+    /// <summary>
+    /// The first step, "check and finish", is done, and the working directory has not been cleared yet.
+    /// </summary>
+    CheckedAndFinished,
+
+    /// <summary>
+    /// The working directory has been cleared. Whether the run cuts has not been decided yet.
+    /// </summary>
+    TempCleared,
+
+    /// <summary>
+    /// The run has worked out its cut-off and found that it has nothing to consume. It makes no cut and has done no I/O for the journal.
+    /// </summary>
+    NothingToConsume,
+
+    /// <summary>
+    /// The run has worked out its cut-off and found that it has something to consume. Nothing has been listed or created yet.
+    /// </summary>
+    CutOffWorkedOut,
+
+    /// <summary>
+    /// The journal directory has been listed, the temporary files and what was left over have been removed, and the next segment has not been
+    /// created yet.
+    /// </summary>
+    JournalListed,
+
+    /// <summary>
+    /// The next segment has been created and flushed, and the cut has not been made yet.
+    /// </summary>
+    SegmentCreated,
+
+    /// <summary>
+    /// The cut has been made: the new segment is the active one. The flush of the closed segment has not been asked for yet.
+    /// </summary>
+    Cut,
+
+    /// <summary>
+    /// The closed segment has been flushed and its handle closed. Nothing has been read yet.
+    /// </summary>
+    ClosedSegmentFlushed,
+
+    /// <summary>
+    /// A waiting file of a day folder that is dated ahead of the clock is about to be moved to today's folder.
+    /// </summary>
+    WaitingFileMovingFromAhead,
+
+    /// <summary>
+    /// The day folders of the waiting files have been listed, and no file of the input has been read yet.
+    /// </summary>
+    WaitingListed,
+
+    /// <summary>
+    /// The first pass over the input is done: every transaction has its state. Nothing has been written yet.
+    /// </summary>
+    StatesRead,
+
+    /// <summary>
+    /// A lost file of a late commit is about to be opened, to be read as a committed transaction.
+    /// </summary>
+    LostFileOpening,
+
+    /// <summary>
+    /// The second pass over the input is done: the lines of the new carry, the lost files and the waiting files are in temporary files, and
+    /// nothing has been acted on or moved into place.
+    /// </summary>
+    InputRead,
+
+    /// <summary>
+    /// A waiting file that is due is about to be opened.
+    /// </summary>
+    WaitingFileOpening,
+
+    /// <summary>
+    /// The deletions have been carried out, and nothing has been consumed yet.
+    /// </summary>
+    DeletionsCarriedOut,
+
+    /// <summary>
+    /// The new carry has been finished and flushed in its temporary file. No lost file or waiting file has been moved into place yet.
+    /// </summary>
+    CarryWritten,
+
+    /// <summary>
+    /// A lost file that the run wrote has been flushed and is about to be moved into place. A failure of the move fails the run.
+    /// </summary>
+    LostFileMoving,
+
+    /// <summary>
+    /// A waiting file that the run wrote has been flushed and is about to be moved into place, after the lost files. A failure of the move
+    /// fails the run.
+    /// </summary>
+    WaitingFileMoving,
+
+    /// <summary>
+    /// The lost files and the waiting files that the run wrote have been flushed and moved into place. The first of the two ownership checks
+    /// of the consume step has not been made yet.
+    /// </summary>
+    FilesMovedIntoPlace,
+
+    /// <summary>
+    /// The ownership check that began after the input was read has confirmed, and the carry has not been moved yet.
+    /// </summary>
+    OwnershipConfirmedBeforeCarry,
+
+    /// <summary>
+    /// The carry is in place, and what belongs to that in memory has been changed. The second ownership check has not been made yet, and
+    /// nothing has been deleted.
+    /// </summary>
+    CarryMoved,
+
+    /// <summary>
+    /// The ownership check that began after the move of the carry has confirmed, and nothing has been deleted yet.
+    /// </summary>
+    OwnershipConfirmedAfterCarry,
+
+    /// <summary>
+    /// The input has been deleted: the old carry and the segments that were read. No waiting file or lost file has been deleted yet.
+    /// </summary>
+    InputDeleted,
+
+    /// <summary>
+    /// A waiting file that was carried out is about to be deleted.
+    /// </summary>
+    WaitingFileDeleting,
+
+    /// <summary>
+    /// A lost file of a late commit is about to be deleted.
+    /// </summary>
+    LostFileDeleting,
+
+    /// <summary>
+    /// The waiting files that were carried out and the lost files of late commits have been deleted, and no day folder has been removed yet.
+    /// </summary>
+    FilesDeleted,
+
+    /// <summary>
+    /// The consume step is done.
+    /// </summary>
+    Consumed,
+}
+
+/// <summary>
+/// The steps of a housekeeping run in a format version 3 repository while no backup policy is attached: the first step, the cut and the reading,
+/// the deletions, and the consume step (the plan's 7.1, steps 1, 3, 4 and 6, with 7.3 and 7.4).
+/// </summary>
+/// <remarks>
+/// <para>
+/// <b>What a run does,</b> in the order of the plan. A run that is interrupted anywhere is followed by a run, or by a session start and a run,
+/// that reads the same input and does the same work again, and the result is the same as if it had not been interrupted.</para>
+/// <list type="number">
+/// <item><b>Check and finish.</b> Ownership is confirmed. The transactions that have been staged for longer than the longest database commit
+/// are ended as lost, the rollbacks that are unfinished in memory are finished, and the working directory is cleared of what this instance has
+/// not reserved.</item>
+/// <item>Resolve. Not built: it is slice B2, and has its place in <c>RunEnteredAsync</c>.</item>
+/// <item><b>Whether the run cuts</b> is decided here, after the two steps that can append lines, and after the cut-off was worked out. The run
+/// has something to consume when the active segment holds a line, when the carry holds a line it can act on, or when a waiting file is due by
+/// that cut-off and the day folders that the journal holds in memory. Otherwise it makes no cut and does no I/O for the journal.</item>
+/// <item><b>Cut and read.</b> The journal directory is listed, and the temporary files and what is left over are removed. The next segment is
+/// created outside the journal lock and made the active one in the hold of the cut, which also notes the transactions that are unfinished in
+/// memory. The writer flushes the closed segment. The day folders of the waiting files are listed. The input, which is the carry that counts
+/// and every segment that the cut closed, is read twice: the first pass gives each transaction its state, and the second streams the lines and
+/// writes the new carry, the lost files and the waiting files to temporary files. Nothing is acted on before the reading has finished.</item>
+/// <item><b>Deletions.</b> The deletions of the input that the cut-off releases, the <c>P</c> lines of the carry and the lines of the waiting
+/// files that are due are carried out (see <see cref="RepoDeletions"/>). One that is not finished becomes a <c>P</c> line of the new carry.
+/// </item>
+/// <item>Report. Not built: it needs a backup policy.</item>
+/// <item><b>Consume,</b> in the plan's order: the carry is finished and flushed; the lost files and waiting files are flushed and moved into
+/// place; ownership is confirmed; the carry is moved into place; ownership is confirmed again; and then the input, the waiting files that
+/// were carried out and the lost files of late commits are deleted.</item>
+/// <item>Touched groups. Not built: it is slice B6.</item>
+/// </list>
+/// <para>
+/// <b>What a run does with a transaction of its input</b> is decided from the transaction's state lines, by the table of the plan's 7.1 (see
+/// <c>PlanTransactions</c>): a transaction that was unfinished in memory at the cut is copied into the new carry as it is, and for every other
+/// its lines decide.</para>
+/// <para>
+/// <b>The entry.</b> The steps are made inside one entry of the owner (<see cref="RepoOwner.TryEnterRun"/>), of which there is one at a time, and
+/// nothing in them asks for the repository lock: a take that starts a session waits for the run to return. A called run makes its take before
+/// it calls <see cref="RunStepsAsync"/>; a scheduled one calls it without, and does not start if the lock is not held.</para>
+/// <para>
+/// <b>Ownership, and acting by path.</b> Nothing stops an instance that has lost the repository lock without knowing it except a check that is
+/// written down, so each place here that creates, moves or removes something by path says which check covers it. A check belongs to the
+/// session that the run began in: it is made against the hold of the lock that the session was started under. The run confirms ownership at
+/// its start and before each step with a check that begins then, and inside its long steps before each group and each file unless the last
+/// confirmation is younger than <see cref="RepoHousekeepingOptions.OwnershipRecheckInterval"/>. The two checks of the consume step are what
+/// the guarantee rests on, and are never answered from an earlier confirmation. A check that fails ends the session and the run
+/// (<see cref="RepoRunStepsOutcome.OwnershipLost"/>): the run changes nothing more and takes nothing back.</para>
+/// <para>
+/// <b>Faults get the simplest handling that is correct.</b> A file of the input that cannot be read, a carry, a lost file or a waiting file
+/// that cannot be written, and a segment that cannot be created end the run as <see cref="RepoRunStepsOutcome.Failed"/>, before its carry is
+/// in place: it has consumed nothing, and the next run does the same work again. Nothing is tried again inside a run. Damage in the input ends
+/// the session, and the next session start makes every unfinished transaction lost. What is tolerant is what has content: a group that cannot
+/// be moved, and a waiting file or a lost file that something holds, is left for the next run and counted. A lost file or a waiting file that
+/// holds damage or cannot be read is reported to the owner, which queues the report for an operation to raise (see
+/// <see cref="RepoOwnerNotice"/>).</para>
+/// <para>
+/// <b>Under a backup policy</b> nothing of the journal is built. A run of this type makes the first step and stops there
+/// (<see cref="RepoRunStepsOutcome.BackupNotConfigured"/>): it makes no cut, so nothing is read and nothing piles up but the active segment.
+/// What a run that cannot seal does with the journal is to be worked out with the policy (the plan's section 7, open point 6).</para>
+/// <para>
+/// <b>Memory.</b> The input is read as a stream, twice, through one buffer of a fixed size. What grows is one small entry for each transaction
+/// of the input, not one for each line. The deletions that are released, the lines of the lost files and those of the waiting files are held
+/// up to a fixed number and then written out, and a waiting file is read through a buffer of a fixed size.</para>
+/// <para>
+/// <b>What it remembers between runs:</b> the waiting files, and the lost files of late commits, that a run of this session acted on while its
+/// carry came into place and that were not deleted. Their lines that are not finished are in the carry, so the next run does not read them
+/// again and only tries the deletion again. It is memory of what is on disk, so it is dropped when the instance starts a new session; a file
+/// that is carried out once more after a restart finds its groups gone.</para>
+/// <para>
+/// One run is inside its steps at a time, which the entry sees to, so the type keeps the working state of the run in its fields. It is not
+/// otherwise thread-safe.</para>
+/// </remarks>
+internal sealed partial class RepoHousekeeping
+{
+    // The most files whose carried deletion is remembered in a run, so that a second deletion of the same file is not acted on and not written
+    // again. A file gets a second line when a waiting file is carried out once more, or when an interrupted run filed its deletions and the
+    // next run files them again. Past this number, lines are carried as they come: a second line of a file is harmless.
+    private const int MaxDistinctCarriedFiles = 4096;
+
+    // The most files that are remembered as acted on and not deleted. A file past this number is read again by the next run.
+    private const int MaxFilesLeftAfterActing = 4096;
+
+    // How often a name that is taken is given the next second before the run gives up.
+    private const int MaxNameAttempts = 1000;
+
+    private readonly RepoOwner _owner;
+    private readonly TimeProvider _time;
+    private readonly RepoHousekeepingOptions _options;
+    private readonly JournalDirectory _directory;
+    private readonly JournalEngine _journal;
+
+    // The waiting files and the lost files of late commits that a run of this session acted on and did not delete, and the session they were
+    // remembered in. Every line of such a file that is not finished is in a carry that was in place before the deletion was tried.
+    private readonly HashSet<JournalWaitingFileName> _waitingLeftAfterActing = [];
+    private readonly HashSet<JournalLostFileName> _lostLeftAfterActing = [];
+    private JournalSession? _memorySession;
+
+    // The working state of the run that is inside its steps.
+    private RepoRunStepsResult _result = null!;
+    private RepoRunCutOff _cutOff;
+    private CancellationToken _cancellationToken;
+    private JournalSession _session = null!;
+    private DateTime _utcNow;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="RepoHousekeeping"/> class over an owner.
+    /// </summary>
+    /// <param name="owner">The owner of the repository.</param>
+    /// <param name="timeProvider">The source of the system time, which names lost files and says which day is today, and of the monotonic
+    /// time, which measures the age of a confirmation. It is the one the owner was given.</param>
+    /// <param name="options">The settings, or <see langword="null"/> for the defaults.</param>
+    public RepoHousekeeping(RepoOwner owner, TimeProvider timeProvider, RepoHousekeepingOptions? options = null)
+    {
+        options ??= new RepoHousekeepingOptions();
+        options.Validate();
+
+        _owner = owner;
+        _time = timeProvider;
+        _options = options;
+        _directory = owner.Layout.Journal;
+        _journal = owner.Journal;
+
+        Deletions = new RepoDeletions(owner);
+    }
+
+    /// <summary>
+    /// Gets the deletion step that the run makes for each deletion (the plan's 7.3).
+    /// </summary>
+    public RepoDeletions Deletions { get; }
+
+    /// <summary>
+    /// Gets the number of waiting files and lost files that are remembered as acted on and not deleted, which the next run does not read again.
+    /// </summary>
+    internal int FilesLeftAfterActing => _waitingLeftAfterActing.Count + _lostLeftAfterActing.Count;
+
+    /// <summary>
+    /// Gets or sets the test hook that is called at each <see cref="RepoHousekeepingStep"/> with the name of the file concerned, or
+    /// <see langword="null"/> where the step is not about one file. <see langword="null"/> in all production use.
+    /// </summary>
+    internal Action<RepoHousekeepingStep, string?>? StepHook { get; set; }
+
+    /// <summary>
+    /// Makes the steps of a housekeeping run in the repository, inside one entry of the owner.
+    /// </summary>
+    /// <param name="cutOff">What the removal rule gives the run: which deletions are due. The default value releases no deletion; the run then
+    /// does everything else. An instant later than now is taken as now.</param>
+    /// <param name="cancellationToken">A token that cancels the run for its caller. The run is also cancelled, without it, when its session
+    /// ends, when a session start begins and when the instance is disposed.</param>
+    /// <returns>What the run did and how it ended. A run that could not enter, because the instance does not hold the lock, another run is inside
+    /// its steps or the instance is disposed, says so and has done nothing.</returns>
+    /// <remarks>
+    /// <para>
+    /// The call never takes the repository lock and must not be made from inside a run. Nothing is thrown for a repository that cannot be
+    /// reached, for an ownership that is lost or for a cancellation: each is an outcome. A failure of the file system that the run cannot go on
+    /// from ends it as <see cref="RepoRunStepsOutcome.Failed"/>, with nothing consumed unless its carry was in place already, in which case
+    /// what is left is what any interruption at that point leaves.</para>
+    /// <para>
+    /// <b>How it ends when its session ends</b> (the plan's 7.8): as <see cref="RepoRunStepsOutcome.OwnershipLost"/> when an ownership check
+    /// failed, its own or another operation's, and as <see cref="RepoRunStepsOutcome.Failed"/> when an append or a flush failed or the run
+    /// found damage in its input.</para>
+    /// <para>
+    /// The run has returned, as far as a session start and a dispose of the owner are concerned, when this call has completed.</para>
+    /// </remarks>
+    public async ValueTask<RepoRunStepsResult> RunStepsAsync(RepoRunCutOff cutOff, CancellationToken cancellationToken = default)
+    {
+        var entry = _owner.TryEnterRun(out var run);
+
+        if (run is null)
+        {
+            return new(entry switch
+            {
+                RepoRunEntry.NotOwner => RepoRunStepsOutcome.NotOwner,
+                RepoRunEntry.RunInProgress => RepoRunStepsOutcome.RunInProgress,
+                _ => RepoRunStepsOutcome.Disposed,
+            });
+        }
+
+        var result = new RepoRunStepsResult(RepoRunStepsOutcome.Completed);
+
+        // The run observes its caller's token together with the one of its entry.
+        var linked = cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, run.CancellationToken) : null;
+        var token = linked?.Token ?? run.CancellationToken;
+        JournalSession? session = null;
+
+        try
+        {
+            // The session that the hold of the entry was started under. Every check of the run is made against it.
+            session = _owner.JournalSession;
+
+            // The hold was given up between the entry and this look: the run has nothing to make its checks against, and does not start.
+            if (session is null)
+            {
+                result.Outcome = RepoRunStepsOutcome.NotOwner;
+                return result;
+            }
+
+            _result = result;
+            _cutOff = cutOff;
+            _cancellationToken = token;
+            _session = session;
+
+            result.Outcome = await RunEnteredAsync().ConfigureAwait(false);
+
+            if (result.Outcome is not RepoRunStepsOutcome.Completed)
+                AbandonTemporaryFiles();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // A dispose leaves the lock held until the run has returned, so the instance is asked. A session that has ended says why. Whatever
+            // else cancels the entry's token has given the lock up.
+            result.Outcome = _owner.IsDisposed ? RepoRunStepsOutcome.Disposed
+                : session is { IsEnded: true } ? GetEndedOutcome(session, result)
+                : run.CancellationToken.IsCancellationRequested ? RepoRunStepsOutcome.OwnershipLost
+                : RepoRunStepsOutcome.Canceled;
+
+            AbandonTemporaryFiles();
+        }
+        catch (Exception ex) when (IsFileSystemFailure(ex) || ex is InvalidDataException)
+        {
+            // A failure of the file system, or damage in a temporary file that the run wrote itself: the run has consumed nothing unless its
+            // carry was in place.
+            result.Outcome = RepoRunStepsOutcome.Failed;
+            result.Error = ex;
+
+            AbandonTemporaryFiles();
+        }
+        finally
+        {
+            EndRun();
+            linked?.Dispose();
+
+            // Last, once nothing of the run goes on: a session start and a dispose wait for this.
+            run.Dispose();
+        }
+
+        return result;
+    }
+
+    private static bool IsFileSystemFailure(Exception ex) => ex is IOException or UnauthorizedAccessException;
+
+    // How a run ends whose session has ended (the plan's 7.8): as a loss of ownership after a failed check, whoever made it, and as a failure
+    // after a failed append, a failed flush or damage.
+    private static RepoRunStepsOutcome GetEndedOutcome(JournalSession session, RepoRunStepsResult result)
+    {
+        if (session.EndReason is JournalSessionEndReason.LockGivenUp)
+            return RepoRunStepsOutcome.OwnershipLost;
+
+        result.Error ??= session.EndError ?? new IOException($"The session of the journal ended while the run was inside its steps ({session.EndReason}).");
+        return RepoRunStepsOutcome.Failed;
+    }
+
+    private async ValueTask<RepoRunStepsOutcome> RunEnteredAsync()
+    {
+        var result = _result;
+        var session = _session;
+
+        // What is remembered of the files on disk is of the session it was remembered in. In a new one, another instance may have owned the
+        // repository in between, and every file is read for what it holds.
+        if (!ReferenceEquals(_memorySession, session))
+        {
+            _waitingLeftAfterActing.Clear();
+            _lostLeftAfterActing.Clear();
+            _memorySession = session;
+        }
+
+        // 1. Check and finish. The confirmation at the start of the run, which also precedes the step.
+        if (!ConfirmOwnership())
+            return GetEndedOutcome(session, result);
+
+        result.EndedOverAge = _journal.EndOverAgeStaged();
+
+        // ACTS BY PATH, inside the journal: the groups of the rollbacks that are unfinished in memory are removed. The journal confirms ownership
+        // before the first group and again before each further group unless the last confirmation is younger than its recheck interval.
+        var check = await _journal.FinishRollbacksAsync(_cancellationToken).ConfigureAwait(false);
+
+        result.RollbacksFinished = check.Finished;
+        result.RollbacksUnfinished = check.Unfinished;
+
+        if (!check.IsOwner || session.IsEnded)
+            return GetEndedOutcome(session, result);
+
+        StepHook?.Invoke(RepoHousekeepingStep.CheckedAndFinished, null);
+
+        // Every run clears the working directory, inside its steps: after the first step, so that what its rollbacks moved out of the files
+        // directory and could not delete goes too.
+        if (!ClearTemp())
+            return GetEndedOutcome(session, result);
+
+        StepHook?.Invoke(RepoHousekeepingStep.TempCleared, null);
+
+        // SEAM (the plan's 7.1 step 2 and 5.6, slice B2): resolve the lost files that are old enough, if the instance has a resolver. It is made
+        // here, before the run decides whether it cuts, because a resolution writes a waiting file, which the same run then finds. Whatever it
+        // writes in the journal directory it has moved into place or deleted before the listing of step 3, which removes the temporary files
+        // that it finds; and it tells the journal the day folder that it wrote into (JournalEngine.SetWaitingDays).
+
+        // SEAM (the plan's section 7, open point 6, phase 3): under a policy, an instance that has its backup services notes the staged
+        // transactions before the cut, waits for them, marks them in the hold of the cut, reports, and writes Q lines. This type has none of
+        // that, so under a policy it stops here. It makes no cut: a cut whose carry is never put in place would pile segments up.
+        result.HasBackupPolicy = _owner.HasBackupPolicy;
+
+        if (result.HasBackupPolicy)
+            return RepoRunStepsOutcome.BackupNotConfigured;
+
+        // The cut-off is worked out here, after the two steps that can append lines and before the cut (the plan's 7.1 and 7.4, decision 127).
+        //
+        // SEAM (slice B3): the removal rule gives it. A delay gives now less the delay; removal at commit gives RepoRunCutOff.Everything, under
+        // which a run files nothing; a manual rule gives what the caller passed. The callback of the rule for an external backup is asked here,
+        // at most once, and only if the active segment holds a line or the journal holds a day folder of waiting files (JournalRunWork and the
+        // days that GetRunWork hands out say both without a look at the disk); a callback that fails removes nothing and is reported in the
+        // result. Until the rules are built the cut-off is handed in.
+        _utcNow = _time.GetUtcNow().UtcDateTime;
+        _cutOff = _cutOff.NotAfter(_utcNow);
+        result.CutOff = _cutOff;
+
+        if (!HasSomethingToConsume())
+        {
+            StepHook?.Invoke(RepoHousekeepingStep.NothingToConsume, null);
+
+            // SEAM (the plan's 7.1 step 7 and 7.5, slice B6): the touches are listed and the touched groups tidied by a run that makes no cut
+            // too.
+            return RepoRunStepsOutcome.Completed;
+        }
+
+        StepHook?.Invoke(RepoHousekeepingStep.CutOffWorkedOut, null);
+
+        // 3. Cut and read.
+        if (!ConfirmOwnership())
+            return GetEndedOutcome(session, result);
+
+        if (await CutAndReadAsync().ConfigureAwait(false) is { } stopped)
+            return stopped;
+
+        // SEAM (the plan's 7.1 step 3 and 5.6, slice B2): if there are deletions to process, the map of unresolved files is built again here,
+        // from the directory of the lost files and the lost files that this step wrote. Nothing has been acted on yet.
+
+        // 4. Deletions.
+        if (!ConfirmOwnership())
+            return GetEndedOutcome(session, result);
+
+        if (!await CarryOutDeletionsAsync().ConfigureAwait(false))
+            return GetEndedOutcome(session, result);
+
+        StepHook?.Invoke(RepoHousekeepingStep.DeletionsCarriedOut, null);
+
+        // SEAM (the plan's 7.1 step 5 and 7.2, phase 3): under a policy the change set is committed here. If that fails the run stops and
+        // nothing below happens.
+
+        // 6. Consume.
+        if (!ConfirmOwnership())
+            return GetEndedOutcome(session, result);
+
+        if (!Consume())
+            return GetEndedOutcome(session, result);
+
+        StepHook?.Invoke(RepoHousekeepingStep.Consumed, null);
+
+        // SEAM (the plan's 7.1 step 6 and 5.6, slice B2): the flagged lost files whose files have all gone are deleted in the consume step,
+        // after its second check, by an operation of the journal under its lock.
+
+        // SEAM (the plan's 7.1 step 7 and 7.5, slice B6): touched groups.
+
+        return RepoRunStepsOutcome.Completed;
+    }
+
+    // A check of ownership that begins now, whatever the age of the last: at the start of the run, before each step, and twice in the consume
+    // step. It is made against the hold that the run's session was started under, and one that fails ends that session.
+    private bool ConfirmOwnership()
+    {
+        _cancellationToken.ThrowIfCancellationRequested();
+        return _session.ConfirmOwnership();
+    }
+
+    // Inside a long step, before each group and each file: the cancellation, and a check of ownership if the last confirmation is too old.
+    // While the last confirmation stands this does no I/O and allocates nothing. The instance has the hold of the run's session or none: a
+    // take that would give it another waits for the run to return.
+    private bool ConfirmOwnershipWhenDue()
+    {
+        _cancellationToken.ThrowIfCancellationRequested();
+        return !_session.IsEnded && _owner.ConfirmOwnership(_options.OwnershipRecheckInterval) && !_session.IsEnded;
+    }
+
+    // Clears the working directory of what this instance has not reserved. Returns false if a check of ownership failed.
+    //
+    // ACTS BY PATH: entries of the working directory are deleted. A clearing looks at no token and makes no check, and a working directory that
+    // a crash left full can take long to clear. So it is made in stretches of the recheck interval, with the cancellation and the ownership
+    // looked at between two: an instance that has lost the lock must not go on deleting what is in the working directory, where the new
+    // owner's operations have their own entries, which only that owner has reserved. A stretch that got no further than the one before it
+    // ends the clearing: what is left cannot be deleted now.
+    private bool ClearTemp()
+    {
+        var stretch = _options.OwnershipRecheckInterval > TimeSpan.Zero ? _options.OwnershipRecheckInterval : TimeSpan.FromSeconds(1);
+        long stretchTicks = (long)(stretch.TotalSeconds * _time.TimestampFrequency);
+        int leftBefore = int.MaxValue;
+
+        while (true)
+        {
+            if (!ConfirmOwnershipWhenDue())
+                return false;
+
+            int left = _owner.Temp.Clear(_time, _time.GetTimestamp() + stretchTicks, out bool isCutShort);
+            _result.TempEntriesLeft = left;
+
+            if (!isCutShort || left >= leftBefore)
+                return true;
+
+            leftBefore = left;
+        }
+    }
+
+    // Whether the run has anything to consume, from what the journal holds in memory: nothing is listed or read for this (the plan's 7.1).
+    //
+    // A waiting file counts as due when the journal holds a day folder that can hold one by the cut-off: one dated on or before the day of
+    // the cut-off, and any folder when every deletion is due. Where the last run opened such a folder and found nothing in it but files that
+    // were not due, the earliest of their times says whether one is due now; what is not known of a folder is taken for due. A folder dated
+    // ahead of the clock counts too, because its files are moved to today's folder, so that a clock that was once wrong cannot hold a file
+    // for ever.
+    private bool HasSomethingToConsume()
+    {
+        _heldDays.Clear();
+        var work = _journal.GetRunWork(_heldDays);
+
+        if (work.SegmentHoldsLine || work.HasClosedInput || work.CarryHoldsWork || (work.CarryHoldsUnreleasedWork && !_cutOff.IsNone))
+            return true;
+
+        var today = _utcNow.Date;
+
+        foreach (var day in _heldDays)
+        {
+            if (day.Date > today)
+                return true;
+
+            if (_cutOff.CanHoldDueRecord(day.Date) && (day.NotDueBefore == default || _cutOff.IsDue(day.NotDueBefore)))
+                return true;
+        }
+
+        return false;
+    }
+
+    // A run that stops before its carry is in place removes the temporary files that it wrote, if it is still the owner. An instance that no
+    // longer holds the lock changes nothing: the files have names that nothing reads, and the next session start or run removes them.
+    //
+    // ACTS BY PATH: the run's own temporary files, under names that are never used twice, are deleted. No check is made for it beyond the look
+    // at whether the lock is held: such a file is read by nobody, whoever owns the repository.
+    private void AbandonTemporaryFiles()
+    {
+        if (!_owner.IsLockHeld || _session is null || _session.IsEnded)
+            return;
+
+        try
+        {
+            if (_carry is { File: null } carry)
+                carry.DeleteTemporaryFile();
+        }
+        catch (Exception ex) when (IsFileSystemFailure(ex))
+        {
+        }
+
+        foreach (var file in _files)
+            file.DeleteTemporaryFile();
+
+        _spoolFile?.DeleteTemporaryFile();
+    }
+
+    private void EndRun()
+    {
+        _reader?.Dispose();
+        _reader = null;
+
+        _carry?.Dispose();
+        _carry = null;
+
+        _recordReader?.Dispose();
+        _recordReader = null;
+
+        if (_pending is { } pending)
+        {
+            _pending = null;
+            ArrayPool<PendingLine>.Shared.Return(pending);
+        }
+
+        if (_lineScratch is { } scratch)
+        {
+            _lineScratch = null;
+            ArrayPool<JournalLine>.Shared.Return(scratch);
+        }
+
+        if (_spool is { } spool)
+        {
+            _spool = null;
+            ArrayPool<Guid>.Shared.Return(spool);
+        }
+
+        _pendingCount = 0;
+        _spoolCount = 0;
+        _spoolFile = null;
+
+        _listing = null;
+        _unfinished.Clear();
+        _plans.Clear();
+        _lateCommits.Clear();
+        _dayFolders.Clear();
+        _files.Clear();
+        _lostFiles.Clear();
+        _waitingFiles.Clear();
+        _waitingByDate.Clear();
+        _lostListing.Clear();
+        _interesting.Clear();
+        _days.Clear();
+        _aheadDays.Clear();
+        _heldDays.Clear();
+        _filedInto.Clear();
+        _dayListing.Clear();
+        _openedDays.Clear();
+        _carriedFiles.Clear();
+        _forgetLost.Clear();
+        _rollbacks.Clear();
+        _rollbackFiles.Clear();
+        _waitingToDelete.Clear();
+        _lostToDelete.Clear();
+        _lateCommitsSettled.Clear();
+        _lateCommitsWithFilesLeft.Clear();
+
+        _carriedDeletions = 0;
+        _carryHoldsWork = false;
+        _carryHoldsUnreleasedWork = false;
+
+        _result = null!;
+        _cutOff = default;
+        _cancellationToken = default;
+        _session = null!;
+    }
+}

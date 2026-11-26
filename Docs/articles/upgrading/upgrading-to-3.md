@@ -1,0 +1,27 @@
+<div class="article">
+
+# Upgrading to 3.0
+
+This guide covers upgrading an app from 2.x to 3.0.
+
+## Read Before Upgrading
+
+<!-- TODO(format-v3): what the guide and the changelog put first: the upgrade of a repository cannot be undone and Latest makes it without asking; take a volume image first and stop every version 2 reader; an app that serves variant files straight from the directory breaks -->
+
+## Upgrading Your Repositories
+
+<!-- TODO(format-v3): how a version 2 repository is converted in place when it is opened with Version3 or Latest, the order for repositories that several processes share, and that a 3.x read-only instance reads a version 2 repository for fetches only; link to Repository Format Versions -->
+
+## What You Must Change
+
+<!-- TODO(format-v3): every commit site (CommitAsync with the database commit, or the stage form), the required removal rule in place of DeleteMode and the delete delay, the resolver, housekeeping in place of CleanAsync and FileRepoCleaner, event handlers, the one transaction type, and the options that are new or removed; each with a link to its guide -->
+
+## Behaviour You Will Notice
+
+<!-- TODO(format-v3): the behaviour changes an app will notice, each in a sentence with a link: housekeeping runs by itself, dispose rolls back an unstaged transaction, deletions no longer wait on an add, retired variants have no grace period, adds are refused when the volume is short of space, and the others in the plan's list -->
+
+## How Version 2 Worked
+
+<!-- TODO(format-v3): a brief account of the 2.x format (the cleanup directory, its markers and the delete journals, format versions 1 and 2) and of the 2.x behaviour that the other articles no longer describe once they are updated for v3, since the site is not versioned -->
+
+</div>

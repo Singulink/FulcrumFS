@@ -6,7 +6,9 @@ Once a file is committed, you read it back by its <xref:FulcrumFS.FileId>. This 
 
 ### Always open through the API
 
-Fetch methods return a <xref:FulcrumFS.RepoFileInfo> whose <xref:FulcrumFS.RepoFileInfo.Open*> method opens the file with the sharing options the repository depends on for safe concurrent access and cleanup. Open through <xref:FulcrumFS.RepoFileInfo.Open*> or the repository's open methods rather than opening <xref:FulcrumFS.RepoFileInfo.Path> directly.
+Fetch methods return a <xref:FulcrumFS.RepoFileInfo>. Its <xref:FulcrumFS.RepoFileInfo.Open*> method opens the file with the sharing options that the repository depends on for safe concurrent access and cleanup. Open files through <xref:FulcrumFS.RepoFileInfo.Open*> or the repository's open methods, rather than by opening <xref:FulcrumFS.RepoFileInfo.Path> directly.
+
+<!-- TODO(format-v3): DeleteMode goes in v3; reword the deferred delete mode in this warning -->
 
 > [!WARNING]
 > Opening <xref:FulcrumFS.RepoFileInfo.Path> with `File.OpenRead` skips the repository's sharing semantics. Under the default deferred delete mode the file may be flagged for deletion while you hold it open, and an ad-hoc open will not coordinate with the cleaner. Always go through the API.
@@ -29,7 +31,7 @@ For a direct stream without the intermediate info object, use <xref:FulcrumFS.Fi
 await using var stream = await repo.OpenAsync(fileId, FileAccessPattern.Sequential);
 ```
 
-If the file does not exist, these throw <xref:FulcrumFS.RepoFileNotFoundException>. See [Exception Handling](exception-handling.md) for the recommended catch pattern.
+If the file does not exist, these throw <xref:FulcrumFS.RepoFileNotFoundException>. See [Handling Errors and Failed Commits](exception-handling.md) for the recommended catch pattern.
 
 #### Choosing the access pattern
 
@@ -44,7 +46,7 @@ return Results.File(info.Open(FileAccessPattern.Random), contentType: "video/mp4
 
 ## Fetching Variants
 
-A specific variant is fetched with <xref:FulcrumFS.FileRepo.GetVariantAsync*>, or opened directly with <xref:FulcrumFS.FileRepo.OpenVariantAsync*>, by passing the variant ID. A typical use is serving a precomputed thumbnail for a gallery view:
+To fetch a specific variant, pass its variant ID to <xref:FulcrumFS.FileRepo.GetVariantAsync*>, or to <xref:FulcrumFS.FileRepo.OpenVariantAsync*> to open it directly. A typical use is serving a precomputed thumbnail for a gallery view:
 
 ```csharp
 // Handler for "GET /api/photos/{id}/thumb".
@@ -53,7 +55,7 @@ var thumb = await repo.GetVariantAsync(photo.FileId, "thumbnail");
 return Results.File(thumb.Open(FileAccessPattern.Sequential), contentType: "image/jpeg");
 ```
 
-If the variant is an alias (because the thumbnail pipeline reported no changes against an image that was already small enough), it resolves transparently to its source's data, so the caller never has to know whether a real file or an alias is on disk. See [Variant Aliasing](../concepts/variant-aliasing.md).
+A variant can be an alias, for example when the thumbnail pipeline reported no changes because the image was already small enough. An alias resolves transparently to its source's data, so the caller never has to know whether a real file or an alias is on disk. See [Variant Aliasing](../concepts/variant-aliasing.md).
 
 ## Fetching a Whole Group
 
@@ -74,8 +76,8 @@ foreach (var variant in group.VariantFiles)
 
 ## Next Steps
 
-- [File Variants](file-variants.md) - How variants are produced and addressed.
-- [Deleting Files and Variants](deleting-files.md) - Removing files and variants.
-- [Exception Handling](exception-handling.md) - Handling not-found and other errors.
+- [Thumbnails and Other Variants](file-variants.md) - How variants are produced and addressed.
+- [Deleting Files](deleting-files.md) - Removing files and variants.
+- [Handling Errors and Failed Commits](exception-handling.md) - Handling not-found and other errors.
 
 </div>

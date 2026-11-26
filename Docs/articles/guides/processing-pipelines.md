@@ -4,11 +4,11 @@
 
 A processing pipeline decides what happens to a source as it is added: validate it, transform it, leave it untouched, or fan it out into variants. This guide covers building pipelines, routing by file type so a single upload endpoint can accept images and videos, and the property switches that control buffering and change detection.
 
-### The building blocks
+### Building blocks
 
 A <xref:FulcrumFS.FileProcessingPipeline> is an ordered list of <xref:FulcrumFS.FileProcessor> steps. Each processor receives a <xref:FulcrumFS.FileProcessingContext> and returns a <xref:FulcrumFS.FileProcessingResult>. A pipeline both *provides* itself (<xref:FulcrumFS.IFileProcessingPipelineProvider>) and *selects* itself (<xref:FulcrumFS.IFileProcessingPipelineSelector>), so a single pipeline can be passed straight to <xref:FulcrumFS.FileRepoTransaction.AddAsync*> without wrapping it.
 
-## The Empty Pipeline
+## Empty Pipeline
 
 <xref:FulcrumFS.FileProcessingPipeline.Empty> stores the source as-is with no processing. Use it when you only need durable, transactional storage and the content has already been validated or comes from a trusted source.
 
@@ -22,7 +22,7 @@ var added = await txn.AddAsync(reportStream, ".pdf", leaveOpen: true, FileProces
 
 ## Building a Pipeline
 
-Construct a pipeline from one or more processors. Processors run in order, each receiving the previous step's output, which is what lets you compose two transformations into a single step. A common case is producing a compact JPEG thumbnail of a video: <xref:FulcrumFS.Videos.VideoFrameExtractionProcessor> extracts a full-resolution PNG poster frame, then <xref:FulcrumFS.Images.ImageProcessor> resizes that frame and converts it to JPEG.
+Construct a pipeline from one or more processors. Processors run in order, and each one receives the previous step's output, which is what lets you chain two transformations in one pipeline. A common case is producing a compact JPEG thumbnail of a video: <xref:FulcrumFS.Videos.VideoFrameExtractionProcessor> extracts a full-resolution PNG poster frame, then <xref:FulcrumFS.Images.ImageProcessor> resizes that frame and converts it to JPEG.
 
 ```csharp
 // Extract a poster frame, then resize/convert it to a 256x256 JPEG thumbnail.
@@ -55,7 +55,7 @@ var selector = new FileProcessingPipelineSelector(
 var added = await txn.AddAsync(source, leaveOpen: true, selector);
 ```
 
-If no provider matches the extension and there is no default, <xref:FulcrumFS.FileProcessingPipelineSelector.GetPipeline*> throws <xref:FulcrumFS.FileProcessingException>, which the upload handler can translate into a "file type not supported" error. See [Exception Handling](exception-handling.md).
+If no provider matches the extension and there is no default, <xref:FulcrumFS.FileProcessingPipelineSelector.GetPipeline*> throws <xref:FulcrumFS.FileProcessingException>, which the upload handler can translate into a "file type not supported" error. See [Handling Errors and Failed Commits](exception-handling.md).
 
 ## Writing a Custom Processor
 
@@ -64,12 +64,37 @@ Derive from <xref:FulcrumFS.FileProcessor>, declare the extensions it accepts in
 - <xref:FulcrumFS.FileProcessingResult.File*> when the output is a file on disk. Use this when the processor invokes an external tool that writes to a temp file.
 - <xref:FulcrumFS.FileProcessingResult.Stream*> when the output is a stream, optionally with a new extension. Use this when the processor produces its result in memory.
 
-Each result carries a `hasChanges` flag. Reporting `false` means the step did not alter the source, which feeds the change-detection switches below (alias-when-unchanged for variants, throw-when-unchanged for the main file).
+This processor accepts CSV files whose first line is the header an import expects, and passes the file through unchanged:
+
+```csharp
+public sealed class CsvHeaderProcessor(string expectedHeader) : FileProcessor
+{
+    public override IReadOnlyList<string> AllowedFileExtensions { get; } = [".csv"];
+
+    protected override async Task<FileProcessingResult> ProcessAsync(FileProcessingContext context)
+    {
+        // A seekable view of the source, in memory when it is no larger than 1 MB.
+        var stream = await context.GetSourceAsSeekableStreamAsync(preferInMemory: true, maxInMemoryCopySize: 1024 * 1024);
+        stream.Position = 0;
+
+        using (var reader = new StreamReader(stream, leaveOpen: true))
+        {
+            if (await reader.ReadLineAsync(context.CancellationToken) != expectedHeader)
+                throw new FileProcessingException("The file is not an export in the expected format.");   // rejects the add
+        }
+
+        stream.Position = 0;
+        return FileProcessingResult.Stream(stream, context.Extension, hasChanges: false);   // the source, unchanged
+    }
+}
+```
+
+Each result carries a `hasChanges` flag. Report `false` when the step did not alter the source. The change-detection switches below read this flag: one stores an alias for an unchanged variant, and the other throws for an unchanged main file.
 
 The <xref:FulcrumFS.FileProcessingContext> exposes <xref:FulcrumFS.FileProcessingContext.FileId>, <xref:FulcrumFS.FileProcessingContext.VariantId>, <xref:FulcrumFS.FileProcessingContext.Extension>, <xref:FulcrumFS.FileProcessingContext.IsLastProcessStep>, and a <xref:FulcrumFS.FileProcessingContext.CancellationToken>.
 
 > [!TIP]
-> Custom processors are usually unnecessary because the built-in image and video processors cover most needs. Reach for one when integrating an external tool (a PDF flattener, an OCR step that embeds extracted text into the PDF, a virus scanner that fails the add on detection, etc.) that has to participate in the same transaction as the storage step.
+> Custom processors are usually unnecessary because the built-in image and video processors cover most needs. Reach for one to integrate an external tool that has to take part in the same transaction as the storage step, such as a PDF flattener, an OCR step that embeds extracted text into the PDF, or a virus scanner that fails the add on detection.
 
 ## Buffering and Change Detection
 
@@ -81,17 +106,19 @@ A few pipeline properties tune behavior:
 
 #### Aliasing unchanged variants
 
+<!-- TODO(format-v3): AliasWhenVariantSourceUnchanged goes in v3: a variant whose content equals its source is always an alias -->
+
 On a variant pipeline, set <xref:FulcrumFS.FileProcessingPipeline.AliasWhenVariantSourceUnchanged> to `true` so that when processing reports no changes, an alias to the source is stored instead of a duplicate copy. This is what makes a "256x256 thumbnail" pipeline storage-efficient when the source image is already 256x256 or smaller. This property applies only to variant pipelines. See [Variant Aliasing](../concepts/variant-aliasing.md).
 
 #### Rejecting unchanged main sources
 
-On a main-file pipeline, set <xref:FulcrumFS.FileProcessingPipeline.ThrowWhenMainSourceUnchanged> to `true` to throw <xref:FulcrumFS.FileSourceUnchangedException> when processing leaves the main source unchanged. This is useful when an unchanged result indicates a caller error, for example a re-encode endpoint where seeing the same bytes out as in means the upload was already in the target format and the call should be rejected as a no-op rather than silently succeeding.
+On a main-file pipeline, set <xref:FulcrumFS.FileProcessingPipeline.ThrowWhenMainSourceUnchanged> to `true` to throw <xref:FulcrumFS.FileSourceUnchangedException> when processing leaves the main source unchanged. This is useful when an unchanged result points to a caller error. For example, on a re-encode endpoint, output identical to the input means that the upload was already in the target format, and the call should be rejected as a no-op rather than succeed silently.
 
 ## Next Steps
 
 - [Validating File Formats](file-formats.md) - The format validation processor.
 - [Image Processing](image-processing.md) - The image processor and its options.
 - [Video Processing](video-processing.md) - The video and thumbnail processors.
-- [File Variants](file-variants.md) - Attaching variant pipelines.
+- [Thumbnails and Other Variants](file-variants.md) - Attaching variant pipelines.
 
 </div>

@@ -38,8 +38,10 @@ Here are some additional links to get you started:
      the landing page's API sidebar, a known docfx issue) or as api/ (docfx leaves that as a bare folder link). Link to a page of the guides or concepts,
      never to a toc.yml, which builds to a bare, unstyled toc.html. -->
 
-- [Getting Started](articles/guides/getting-started.md) - Visit here first for a quick walkthrough. It opens the guides: in-depth articles on every aspect of the libraries, listed in the sidebar.
-- [Concepts](articles/concepts/repository-layout.md) - How the repository, pipelines, variants and crash recovery work under the hood, starting with the layout of a repository on disk.
+- [What FulcrumFS Does](articles/start/what-it-does.md) - The problem it solves, what is guaranteed, and the packages.
+- [Getting Started](articles/start/getting-started.md) - Install the packages and store a first file. Start Here is a short series of pages to read in order before anything else.
+- [Configuring a Repository](articles/guides/configuring-a-repository.md) - The guides start here: storing and reading files, processing uploads, setting up the host and keeping a repository healthy.
+- [Transactional Commit Model](articles/concepts/commit-model.md) - How the repository, its commits and crash recovery work under the hood.
 - [Coding Against the Repository Interface](articles/concepts/repository-abstraction.md) - Depend on the repository interface so that another implementation can replace the local one.
 - [API Documentation](api/index.html) - Browse the fully documented API here.
 - [Chat on Discord](https://discord.gg/EkQhJFsBu6) - Have questions or want to discuss the library? This is the place for all Singulink project discussions.

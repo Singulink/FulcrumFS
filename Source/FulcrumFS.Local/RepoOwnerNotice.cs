@@ -1,0 +1,236 @@
+namespace FulcrumFS;
+
+/// <summary>
+/// What a <see cref="RepoOwnerNotice"/> is about.
+/// </summary>
+internal enum RepoOwnerNoticeKind
+{
+    /// <summary>
+    /// A session start has finished. <see cref="RepoOwnerNotice.SessionStart"/> holds what it found.
+    /// </summary>
+    SessionStarted,
+
+    /// <summary>
+    /// A segment or a carry of the journal was read that holds damage: content that is not a well-formed line and is not the end of a file.
+    /// Every transaction that its readable lines left unfinished is made lost. <see cref="RepoOwnerNotice.JournalFile"/> names it.
+    /// </summary>
+    DamagedJournalFile,
+
+    /// <summary>
+    /// A lost file was read that holds damage: content that a write cut short by a crash cannot explain. A run found it when it went to read the
+    /// lost file as the committed transaction that a late commit made of it, and left it a lost file, of which no line was acted on.
+    /// <see cref="RepoOwnerNotice.LostFile"/> names it.
+    /// </summary>
+    DamagedLostFile,
+
+    /// <summary>
+    /// A lost file that a run had to read could not be opened or could not be read to its end. It is left where it is and read again by the next
+    /// run. <see cref="RepoOwnerNotice.LostFile"/> names it and <see cref="RepoOwnerNotice.Error"/> holds the failure.
+    /// </summary>
+    UnreadableLostFile,
+
+    /// <summary>
+    /// A waiting file that was due was read and holds damage. No line of it was acted on as it stands: its well-formed lines were written as a
+    /// lost file, so that its files are indeterminate and not unaccounted for. <see cref="RepoOwnerNotice.WaitingFile"/> names it.
+    /// </summary>
+    DamagedWaitingFile,
+
+    /// <summary>
+    /// A waiting file that was due could not be opened or could not be read to its end. It is left where it is and read again by the next run.
+    /// <see cref="RepoOwnerNotice.WaitingFile"/> names it and <see cref="RepoOwnerNotice.Error"/> holds the failure.
+    /// </summary>
+    UnreadableWaitingFile,
+}
+
+/// <summary>
+/// Something the owner found in the middle of its own work that the repository turns into an event later: what a session start found, and the
+/// reports of a file of the journal that holds damage or cannot be read.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Nothing is raised where it is found. The journal reports a file from inside a session start, and a run from inside its steps, and a session
+/// start finishes inside the take of the lock; a handler that ran there and threw would undo things. So the owner only queues a notice, which
+/// never throws and runs no application code, and the notices are raised by the next operation that finishes its own work, once its locks are
+/// given up (see <see cref="RepoOwner.TryDequeueNotice"/>).</para>
+/// <para>
+/// An event raised from a notice is not the raising operation's own: an exception from its handler does not fail that operation.</para>
+/// <para>
+/// The notices are not a log of events. Reports of files are handed out before the notices of session starts whatever happened first, and a
+/// report of a file says "look at this file": it is the first report that was made of the file since the last one was taken, with the failure
+/// of that moment (see <see cref="RepoOwner.TryDequeueNotice"/>).</para>
+/// </remarks>
+internal readonly struct RepoOwnerNotice
+{
+    private RepoOwnerNotice(RepoOwnerNoticeKind kind, Exception? error = null, RepoSessionStart? sessionStart = null)
+    {
+        Kind = kind;
+        Error = error;
+        SessionStart = sessionStart;
+    }
+
+    /// <summary>
+    /// Gets what the notice is about.
+    /// </summary>
+    public RepoOwnerNoticeKind Kind { get; }
+
+    /// <summary>
+    /// Gets the name of the segment or the carry, for <see cref="RepoOwnerNoticeKind.DamagedJournalFile"/>; the default value otherwise.
+    /// </summary>
+    public JournalFileName JournalFile { get; private init; }
+
+    /// <summary>
+    /// Gets the name of the lost file, for the notices about one; the default value otherwise.
+    /// </summary>
+    public JournalLostFileName LostFile { get; private init; }
+
+    /// <summary>
+    /// Gets the name of the waiting file, for the notices about one; the default value otherwise. The folder that holds the file is that of the
+    /// date of the time in its name.
+    /// </summary>
+    public JournalWaitingFileName WaitingFile { get; private init; }
+
+    /// <summary>
+    /// Gets the failure of the read, for the notices about a file that could not be read; <see langword="null"/> otherwise.
+    /// </summary>
+    public Exception? Error { get; }
+
+    /// <summary>
+    /// Gets what the session start found, for <see cref="RepoOwnerNoticeKind.SessionStarted"/>; <see langword="null"/> otherwise.
+    /// </summary>
+    public RepoSessionStart? SessionStart { get; }
+
+    internal static RepoOwnerNotice ForSessionStart(RepoSessionStart sessionStart) => new(RepoOwnerNoticeKind.SessionStarted, null, sessionStart);
+
+    internal static RepoOwnerNotice ForDamagedJournalFile(JournalFileName journalFile)
+    {
+        return new(RepoOwnerNoticeKind.DamagedJournalFile) { JournalFile = journalFile };
+    }
+
+    internal static RepoOwnerNotice ForDamagedLostFile(JournalLostFileName lostFile)
+    {
+        return new(RepoOwnerNoticeKind.DamagedLostFile) { LostFile = lostFile };
+    }
+
+    internal static RepoOwnerNotice ForUnreadableLostFile(JournalLostFileName lostFile, Exception error)
+    {
+        return new(RepoOwnerNoticeKind.UnreadableLostFile, error) { LostFile = lostFile };
+    }
+
+    internal static RepoOwnerNotice ForDamagedWaitingFile(JournalWaitingFileName waitingFile)
+    {
+        return new(RepoOwnerNoticeKind.DamagedWaitingFile) { WaitingFile = waitingFile };
+    }
+
+    internal static RepoOwnerNotice ForUnreadableWaitingFile(JournalWaitingFileName waitingFile, Exception error)
+    {
+        return new(RepoOwnerNoticeKind.UnreadableWaitingFile, error) { WaitingFile = waitingFile };
+    }
+}
+
+/// <summary>
+/// What a session start found, which the owner hands on to the operation that raises the events for it.
+/// </summary>
+/// <remarks>
+/// From this the repository raises, once an operation's own work is done: <c>SessionRestarted</c> with the counts, unless
+/// <see cref="IsFirstSession"/>; the warning about indeterminate files that are unresolved, from
+/// <see cref="JournalSessionStartResult.LostFiles"/> and <see cref="JournalSessionStartResult.OldestLostFileAge"/>; and
+/// <c>HousekeepingOverdue</c>, from the time of the last completed run, which the schedule records. The files of the journal that the start
+/// found damaged are notices of their own, queued before this one.
+/// </remarks>
+internal sealed class RepoSessionStart
+{
+    internal RepoSessionStart(int number, Guid sessionId, JournalSessionStartResult journal, int tempEntriesLeft, bool isCleanupCutShort = false)
+    {
+        Number = number;
+        SessionId = sessionId;
+        Journal = journal;
+        TempEntriesLeft = tempEntriesLeft;
+        IsCleanupCutShort = isCleanupCutShort;
+    }
+
+    /// <summary>
+    /// Gets the number of the session among the sessions that this instance has started, from one.
+    /// </summary>
+    public int Number { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether this is the first session of the instance, for which <c>SessionRestarted</c> is not raised.
+    /// </summary>
+    public bool IsFirstSession => Number is 1;
+
+    /// <summary>
+    /// Gets the session ID that the start wrote.
+    /// </summary>
+    public Guid SessionId { get; }
+
+    /// <summary>
+    /// Gets what the journal's part of the start did: the transactions it ended in memory, those of its input that it decided to roll back and
+    /// to hold as lost, the rollbacks it finished and left, whether its input held damage, the count and the oldest age of the lost files, from
+    /// its listing of their directory, and the day folders of the waiting files.
+    /// </summary>
+    /// <remarks>
+    /// The count of lost files is a count of the names in their directory, under either extension. A transaction that the start itself made
+    /// lost is not in it: it has no lost file until a run writes one.
+    /// </remarks>
+    public JournalSessionStartResult Journal { get; }
+
+    /// <summary>
+    /// Gets the date of the oldest day folder of waiting files, from the listing of their directory that the start made, or
+    /// <see langword="null"/> if there is none.
+    /// </summary>
+    /// <remarks>
+    /// Deletions are filed by day only by a run, so the age of a folder says how long deletions have waited for the removal rule, and not how
+    /// long ago a run was made.
+    /// </remarks>
+    public DateTime? OldestDayFolder => Journal.WaitingDays is { Count: > 0 } days ? days[0] : null;
+
+    /// <summary>
+    /// Gets the number of entries of the working directory that are left: those that could not be deleted, because something in them is open, and
+    /// those that the start did not get to because its time for deleting was up (see <see cref="IsCleanupCutShort"/>). They are deleted by the
+    /// runs, each of which clears the working directory.
+    /// </summary>
+    public int TempEntriesLeft { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether the start stopped deleting because its time for that was up (see
+    /// <see cref="RepoOwnerOptions.SessionStartCleanupWait"/>). Every group that it removed is out of the files directory all the same; what is left
+    /// is in the working directory and takes space until a run clears it.
+    /// </summary>
+    public bool IsCleanupCutShort { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether the start left something that it could not finish and that a run has to try again soon: a rollback that
+    /// it could not finish, or deleting that it cut short.
+    /// </summary>
+    public bool LeftUnfinishedWork => Journal.RollbacksUnfinished > 0 || IsCleanupCutShort;
+}
+
+/// <summary>
+/// Why a housekeeping run is due, as far as the owner and the operations over it know. The schedule reads it (see <see cref="RepoOwner.TakeRunDue"/>).
+/// </summary>
+[Flags]
+internal enum RepoRunDue
+{
+    /// <summary>
+    /// Nothing has been noted.
+    /// </summary>
+    None = 0,
+
+    /// <summary>
+    /// A session start has completed. A run always follows one, because a session start does the reading of a run and none of its acting: what
+    /// its carry holds, the waiting files and the touches are acted on only by a run.
+    /// </summary>
+    SessionStarted = 1,
+
+    /// <summary>
+    /// A session start left something it could not finish, which brings the run forward (see <see cref="RepoSessionStart.LeftUnfinishedWork"/>).
+    /// </summary>
+    SessionStartLeftWork = 2,
+
+    /// <summary>
+    /// An operation left something for a run. Every operation that does so appends a line to the journal, which is what a schedule reads: a
+    /// commit, a rollback or a dispose that left something or ended as lost, an add whose group got the delete marker, a transaction whose
+    /// session ended. Two things that are not lines are noted in the same way: a variant operation, which writes a touch, and a change of policy.
+    /// </summary>
+    LeftByOperation = 4,
+}

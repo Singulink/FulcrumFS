@@ -10,6 +10,13 @@
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <IsPackable>true</IsPackable>
 
+    <!--
+      Temporary, while Directory.Packages.props names a "-local" build of a Singulink library that is not released yet: NuGet warns that a stable package
+      depends on a prerelease one (NU5104), which is an error in Release. Remove this together with the last "-local" version, so that the warning is back
+      before anything is released.
+    -->
+    <NoWarn>$(NoWarn);NU5104</NoWarn>
+
     <Authors>Singulink</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <Copyright>© Singulink. All rights reserved.</Copyright>

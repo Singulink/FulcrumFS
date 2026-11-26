@@ -7,7 +7,7 @@ namespace FulcrumFS;
 /// <summary>
 /// Represents a validated file identifier.
 /// </summary>
-public sealed class FileId : ISpanParsable<FileId>, IEquatable<FileId>
+public sealed class FileId : ISpanParsable<FileId>, ISpanFormattable, IUtf8SpanFormattable, IEquatable<FileId>
 {
     private const int OrderedBytesLength = 16;
 
@@ -310,6 +310,30 @@ public sealed class FileId : ISpanParsable<FileId>, IEquatable<FileId>
     /// </summary>
     public override string ToString() => FileIdString;
 
+    /// <summary>
+    /// Writes the string representation of the file ID, which <see cref="ToString"/> returns, into a span of characters without allocating. It has 36
+    /// characters.
+    /// </summary>
+    /// <param name="destination">The span to write to.</param>
+    /// <param name="charsWritten">The number of characters written, or zero if the span is too short.</param>
+    /// <returns><see langword="true"/> if the ID was written; <see langword="false"/> if the span is too short.</returns>
+    public bool TryFormat(Span<char> destination, out int charsWritten) => Guid.TryFormat(destination, out charsWritten, "D");
+
+    /// <summary>
+    /// Writes the string representation of the file ID, which <see cref="ToString"/> returns, into a span of bytes as UTF-8 without allocating. It has 36
+    /// bytes.
+    /// </summary>
+    /// <param name="utf8Destination">The span to write to.</param>
+    /// <param name="bytesWritten">The number of bytes written, or zero if the span is too short.</param>
+    /// <returns><see langword="true"/> if the ID was written; <see langword="false"/> if the span is too short.</returns>
+    public bool TryFormat(Span<byte> utf8Destination, out int bytesWritten) => Guid.TryFormat(utf8Destination, out bytesWritten, "D");
+
+    /// <summary>
+    /// Returns <see langword="true"/> if the specified GUID can be the value of a file ID: a version 4 or version 7 GUID. A caller that holds file IDs as
+    /// GUIDs can check one with this without creating a <see cref="FileId"/>.
+    /// </summary>
+    public static bool IsValidGuid(Guid guid) => IsValidGuidForFileId(guid);
+
     private static bool IsValidGuidForFileId(Guid guid) => guid.Version is 4 or 7;
 
     private IRelativeDirectoryPath GetRelativeDirectory()
@@ -330,6 +354,21 @@ public sealed class FileId : ISpanParsable<FileId>, IEquatable<FileId>
     static bool IParsable<FileId>.TryParse([NotNullWhen(true)] string? s, IFormatProvider? provider, [MaybeNullWhen(false)] out FileId result)
     {
         return TryParse(s, out result);
+    }
+
+    /// <inheritdoc/>
+    string IFormattable.ToString(string? format, IFormatProvider? formatProvider) => ToString();
+
+    /// <inheritdoc/>
+    bool ISpanFormattable.TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
+    {
+        return TryFormat(destination, out charsWritten);
+    }
+
+    /// <inheritdoc/>
+    bool IUtf8SpanFormattable.TryFormat(Span<byte> utf8Destination, out int bytesWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
+    {
+        return TryFormat(utf8Destination, out bytesWritten);
     }
 
     /// <inheritdoc/>

@@ -9,9 +9,9 @@ The `Singulink.FulcrumFS.Images` package adds an image processor built on ImageS
 <xref:FulcrumFS.Images.ImageProcessor> is a <xref:FulcrumFS.FileProcessor>, so it slots into a pipeline like any other step and can drive variants such as thumbnails. Add `using FulcrumFS.Images;` alongside `using FulcrumFS;`.
 
 > [!NOTE]
-> The image processor is a superset of <xref:FulcrumFS.FileFormatValidationProcessor> for image formats: it validates the source by fully decoding it (rejecting malformed or hostile inputs in the process) before applying any transformation. There is no need (and no benefit) to chaining a <xref:FulcrumFS.FileFormatValidationProcessor> in front of it for image content. See [Validating File Formats](file-formats.md) for when the lightweight validator is the right choice.
+> The image processor is a superset of <xref:FulcrumFS.FileFormatValidationProcessor> for image formats. It validates the source by fully decoding it before it applies any transformation, and rejects malformed or hostile inputs in the process. Chaining a <xref:FulcrumFS.FileFormatValidationProcessor> in front of it for image content is neither needed nor useful. See [Validating File Formats](file-formats.md) for when the lightweight validator is the right choice.
 
-## The Image Processor
+## Image Processor
 
 Construct an <xref:FulcrumFS.Images.ImageProcessor> with an <xref:FulcrumFS.Images.ImageProcessingOptions> instance, then add it to a pipeline. The processor's <xref:FulcrumFS.Images.ImageProcessor.AllowedFileExtensions> is derived from the source formats in the options, so a <xref:FulcrumFS.FileProcessingPipelineSelector> routes only matching images to it.
 
@@ -29,7 +29,7 @@ var added = await txn.AddAsync(source, ".jpg", leaveOpen: true, processor.ToPipe
 
 ## Format Mapping
 
-The required <xref:FulcrumFS.Images.ImageProcessingOptions.Formats> collection lists which source formats are accepted and what each is converted to. Each entry is an <xref:FulcrumFS.Images.ImageFormatMapping> pairing a source <xref:FulcrumFS.Images.ImageFormat> with an optional result format; when the result is omitted, the source format is kept.
+The required <xref:FulcrumFS.Images.ImageProcessingOptions.Formats> collection lists which source formats are accepted and what each is converted to. Each entry is an <xref:FulcrumFS.Images.ImageFormatMapping> that pairs a source <xref:FulcrumFS.Images.ImageFormat> with an optional result format. When the result format is left out, the source format is kept.
 
 A common pattern is to normalize to JPEG so the server only has to serve a single format:
 
@@ -64,9 +64,11 @@ var thumbnailOptions = new ImageProcessingOptions {
 
 The mode is an <xref:FulcrumFS.Images.ImageResizeMode>:
 
-- <xref:FulcrumFS.Images.ImageResizeMode.FitDown> contains the image within the target box, preserving aspect ratio. Best for gallery thumbnails where you do not want to crop.
-- <xref:FulcrumFS.Images.ImageResizeMode.CropDown> covers the box by cropping. Best for fixed-size avatars or tile thumbnails where the slot must be filled.
-- <xref:FulcrumFS.Images.ImageResizeMode.PadDown> letterboxes using the configured pad color. Best when the full image must be visible and the slot has a fixed size.
+| Mode | What it does | Best for |
+|---|---|---|
+| <xref:FulcrumFS.Images.ImageResizeMode.FitDown> | Contains the image within the target box, preserving aspect ratio. | Gallery thumbnails where you do not want to crop. |
+| <xref:FulcrumFS.Images.ImageResizeMode.CropDown> | Covers the box by cropping. | Fixed-size avatars or tile thumbnails where the slot must be filled. |
+| <xref:FulcrumFS.Images.ImageResizeMode.PadDown> | Letterboxes using the configured pad color. | A slot of fixed size where the full image must be visible. |
 
 > [!NOTE]
 > None of the modes upscale. An image smaller than the target box is left at its original size, so the output never exceeds the target dimensions but also never invents pixels.
@@ -77,7 +79,7 @@ A couple of options control orientation and metadata:
 
 #### EXIF reorientation
 
-<xref:FulcrumFS.Images.ImageProcessingOptions.ReorientMode> (an <xref:FulcrumFS.Images.ImageReorientMode>) controls whether the image is rotated to its normal orientation based on EXIF data. The default leaves orientation untouched. Reorient when you want the stored bytes to render correctly in any viewer regardless of whether it honors EXIF orientation, which is the safer default for web delivery.
+<xref:FulcrumFS.Images.ImageProcessingOptions.ReorientMode> (an <xref:FulcrumFS.Images.ImageReorientMode>) controls whether the image is rotated to its normal orientation based on EXIF data. The default leaves orientation untouched. Reorienting is the safer choice for web delivery: the stored bytes then render correctly in any viewer, whether or not the viewer honors EXIF orientation.
 
 #### Metadata stripping
 
@@ -95,6 +97,8 @@ Set <xref:FulcrumFS.Images.ImageProcessingOptions.SourceValidation> to an <xref:
 
 ## Generating a Thumbnail Variant
 
+<!-- TODO(format-v3): the aliasWhenVariantSourceUnchanged parameter goes in v3: a variant whose content equals its source is always an alias -->
+
 Combine a main processor with a resized variant to produce a thumbnail alongside the original at add time. This is the typical photo-upload pipeline for a gallery:
 
 ```csharp
@@ -110,7 +114,7 @@ var added = await txn.AddAsync(uploadStream, ".jpg", leaveOpen: true, pipeline);
 // added.VariantFiles  -> [ thumbnail @ 256x256 ]
 ```
 
-Passing `aliasWhenVariantSourceUnchanged: true` when materializing the variant pipeline means an already-small upload (256x256 or less, in this case) does not store a duplicate copy of the same bytes under the thumbnail ID; the variant is recorded as a zero-byte alias that resolves transparently to the original. See [File Variants](file-variants.md) for the variant model and [Variant Aliasing](../concepts/variant-aliasing.md) for the alias mechanism.
+Passing `aliasWhenVariantSourceUnchanged: true` when materializing the variant pipeline means an already-small upload (256x256 or less, in this case) does not store a duplicate copy of the same bytes under the thumbnail ID; the variant is recorded as a zero-byte alias that resolves transparently to the original. See [Thumbnails and Other Variants](file-variants.md) for the variant model and [Variant Aliasing](../concepts/variant-aliasing.md) for the alias mechanism.
 
 > [!TIP]
 > When you do not need to set pipeline-level switches like `aliasWhenVariantSourceUnchanged`, <xref:FulcrumFS.FileProcessingPipeline.WithVariant*> also accepts a bare <xref:FulcrumFS.FileProcessor> as a shorthand for a single-step variant pipeline.
@@ -118,7 +122,7 @@ Passing `aliasWhenVariantSourceUnchanged: true` when materializing the variant p
 ## Next Steps
 
 - [Video Processing](video-processing.md) - The video and thumbnail processors.
-- [File Variants](file-variants.md) - Attaching variant pipelines.
+- [Thumbnails and Other Variants](file-variants.md) - Attaching variant pipelines.
 - [Processing Pipelines](processing-pipelines.md) - Routing images with a selector.
 
 </div>

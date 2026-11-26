@@ -1,0 +1,115 @@
+namespace FulcrumFS;
+
+/// <summary>
+/// The settings of a <see cref="RepoOwner"/>, which the repository takes from its own options at the change-over of the public types.
+/// </summary>
+internal sealed class RepoOwnerOptions
+{
+    /// <summary>
+    /// Gets the usual access wait: the longest time an operation waits for the take of the repository lock, a session start that the take causes
+    /// included. An open waits as long (see <see cref="RepoOwner.OpenAsync"/>). The repository passes
+    /// <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/>.
+    /// </summary>
+    public TimeSpan AccessWait { get; init; } = TimeSpan.FromSeconds(8);
+
+    /// <summary>
+    /// The part of <see cref="AccessWait"/> that a session start may spend waiting when <see cref="SessionStartWait"/> is not set: one eighth.
+    /// </summary>
+    public const int SessionStartWaitFraction = 8;
+
+    /// <summary>
+    /// Gets the longest time a whole session start goes on waiting for the locks of the files whose groups it removes, as a total and not for
+    /// each file. <see langword="null"/>, the default, is one eighth of <see cref="AccessWait"/>: one second with the default access wait. Zero
+    /// takes a file's lock only if it is free.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The access wait bounds the whole take for the operation that asked for it, a session start included. If the start itself waited that long for
+    /// the lock of one file, the first operation after an open would time out every time. So the start waits a small part of it, and once that is
+    /// spent takes each remaining file's lock only if it is free. What it could not do is left to the runs: a rollback that could not be finished
+    /// stays in memory with the files that are left, the first step of each run tries again, and the start makes a run due sooner for it.</para>
+    /// <para>
+    /// An eighth leaves the rest of the access wait for what a take cannot shorten: opening the lock file, which can itself be tried again within
+    /// the bound, reading the journal and writing its carry, and removing the groups of the transactions that are rolled back.</para>
+    /// </remarks>
+    public TimeSpan? SessionStartWait { get; init; }
+
+    /// <summary>
+    /// The part of <see cref="AccessWait"/>, counted from the beginning of a take, after which a session start stops deleting what it has moved out
+    /// of the way, when <see cref="SessionStartCleanupWait"/> is not set: one half.
+    /// </summary>
+    public const int SessionStartCleanupFraction = 2;
+
+    /// <summary>
+    /// Gets how long after a take began its session start goes on deleting things that are already out of the way: the groups it has moved out of
+    /// the files directory, and what else is in the working directory. <see langword="null"/>, the default, is one half of
+    /// <see cref="AccessWait"/>. Zero means that a session start deletes nothing and leaves it all to the runs.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The access wait bounds the whole take for the operation that asked for it, a session start included. A start that finds the lines of a
+    /// large batch of adds to roll back, or a working directory that a crash left full, could spend far longer than that deleting, and the first
+    /// operation after an open would time out. Deleting is not what makes a file go: a group is gone for every reader once it has been moved out
+    /// of the files directory, which a session start does for every group whatever the time. So the deleting stops at this point, and the next
+    /// run, which a session start makes due and which this brings forward, deletes the rest.</para>
+    /// <para>
+    /// A half leaves the other half of the access wait for the moves themselves, which are not limited, and for the caller to hear of the lock.
+    /// </para>
+    /// </remarks>
+    public TimeSpan? SessionStartCleanupWait { get; init; }
+
+    /// <summary>
+    /// Gets the time between two takes when one has failed because the repository could not be reached or another instance holds the lock.
+    /// </summary>
+    public TimeSpan TakeRetryDelay { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Gets the time between two health checks while the repository is being used. The repository passes
+    /// <see cref="FileRepoOptions.HealthCheckInterval"/>. An instance that has not been used for this long stops checking, and the next operation checks
+    /// before it goes on.
+    /// </summary>
+    public TimeSpan HealthCheckInterval { get; init; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// Gets the settings of the journal, or <see langword="null"/> for the defaults.
+    /// </summary>
+    public JournalEngineOptions? Journal { get; init; }
+
+    /// <summary>
+    /// The floor of free space when none is set: 256 MB.
+    /// </summary>
+    public const long DefaultMinimumFreeSpace = 256L * 1024 * 1024;
+
+    /// <summary>
+    /// Gets the floor of free space: the free space of the repository's volume, in bytes, below which an add is refused with an error of its own,
+    /// before its pipeline writes anything (see <see cref="RepoOwner.EnsureFreeSpaceForAdd"/>). The default is 256 MB. Zero turns the check off.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The floor keeps room for what the journal itself has to write, so that commits, deletions and runs go on when adds have used the volume
+    /// up. 256 MB covers the lines of about two million deletions between two runs.</para>
+    /// <para>
+    /// SEAM (the change-over of the public types): this is the public option <c>MinimumFreeSpace</c> of the plan, which arrives with the public
+    /// options. Whoever builds them passes the option's value here, and validates it there as it is validated here.</para>
+    /// </remarks>
+    public long MinimumFreeSpace { get; init; } = DefaultMinimumFreeSpace;
+
+    /// <summary>
+    /// Throws if a setting is out of range.
+    /// </summary>
+    public void Validate()
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(AccessWait, TimeSpan.Zero);
+
+        if (SessionStartWait is { } sessionStartWait)
+            ArgumentOutOfRangeException.ThrowIfLessThan(sessionStartWait, TimeSpan.Zero, nameof(SessionStartWait));
+
+        if (SessionStartCleanupWait is { } sessionStartCleanupWait)
+            ArgumentOutOfRangeException.ThrowIfLessThan(sessionStartCleanupWait, TimeSpan.Zero, nameof(SessionStartCleanupWait));
+
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(TakeRetryDelay, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(TakeRetryDelay, TimeSpan.FromMilliseconds(int.MaxValue));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(HealthCheckInterval, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfNegative(MinimumFreeSpace);
+    }
+}

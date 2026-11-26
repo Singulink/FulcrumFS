@@ -1,5 +1,14 @@
 # FulcrumFS Version History
 
+## Version 3.0
+
+In development on the `format-v3` branch. This section grows as the work lands.
+
+### New
+
+- New `FileId.TryFormat` overloads, and `ISpanFormattable` and `IUtf8SpanFormattable` on `FileId`, to write an ID into a buffer without allocating
+- New `FileId.IsValidGuid` to check a GUID without creating a `FileId`
+
 ## Version 2.3.1
 
 - The assemblies are built with the Singulink.CodeAnalysis analyzer, so a project that uses the analyzer no longer gets warning SCA1025 for them

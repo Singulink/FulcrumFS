@@ -6,6 +6,8 @@ When a variant pipeline produces output that is byte-identical to its source, st
 
 ### Vocabulary
 
+<!-- TODO(format-v3): in v3 a variant whose content equals its source is always an alias, AliasWhenVariantSourceUnchanged goes, and promotion goes; rewrite this page -->
+
 A *variant* is an additional file in a group, addressed by a variant ID. A *source* is the variant (or the main file) that another variant was produced from. An *alias* is a variant that resolves to its source's data file instead of holding its own copy.
 
 ## How Aliasing Works
@@ -23,7 +25,7 @@ This guarantees:
 
 - **No cycles.** Alias chains cannot loop back on themselves.
 - **O(1) resolution.** Reading a variant is a single direct path construction plus one stat, with no directory scan.
-- **Stable behavior under retirement.** When a source variant is retired, the survivor-promotion rule (see [File Variants](../guides/file-variants.md#retiring-variants)) re-points dependents at the new root in one rebase, not through a multi-hop chain.
+- **Stable behavior under retirement.** When a source variant is retired, the survivor-promotion rule (see [Thumbnails and Other Variants](../guides/file-variants.md#retiring-variants)) re-points dependents at the new root in one rebase, not through a multi-hop chain.
 
 ## Dangling Aliases
 
@@ -43,7 +45,7 @@ The repository surfaces dangling aliases consistently:
 
 ## Further Reading
 
-- [File Variants](../guides/file-variants.md) - Declaring, adding, and retiring variants.
+- [Thumbnails and Other Variants](../guides/file-variants.md) - Declaring, adding, and retiring variants.
 - [Repository Layout](repository-layout.md) - How alias markers and data files are named on disk.
 - [Crash Recovery and Invariants](crash-recovery.md) - How an interrupted retirement converges.
 

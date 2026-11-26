@@ -18,9 +18,9 @@ An extension or a client-supplied MIME type is just a label and can be wrong or 
 - You accept content types that no FulcrumFS processor handles (PDFs, Office documents, ZIPs, plain text, etc.) and just need to confirm the bytes match the declared extension before storing.
 - You want a cheap, dependency-free guard in a project that does not need full ImageSharp or FFmpeg processing.
 
-It is *not* needed alongside <xref:FulcrumFS.Images.ImageProcessor> or <xref:FulcrumFS.Videos.VideoProcessor>: those processors are supersets of the validator for their respective formats. They fully decode the source (which is a much stronger check than a header sanity scan) and reject malformed inputs as part of normal processing.
+It is *not* needed alongside <xref:FulcrumFS.Images.ImageProcessor> or <xref:FulcrumFS.Videos.VideoProcessor>: those processors are supersets of the validator for their respective formats. They fully decode the source, which is a much stronger check than a header sanity scan, and reject malformed inputs as part of normal processing.
 
-## The Validation Processor
+## Validation Processor
 
 Add a <xref:FulcrumFS.FileFormatValidationProcessor> to a pipeline to reject content that does not match an allowed format. Configure it with <xref:FulcrumFS.FileFormatValidationOptions>, passing the formats you accept.
 
@@ -33,24 +33,35 @@ var pipeline = new FileProcessingPipeline(
 var added = await txn.AddAsync(source, ".pdf", leaveOpen: true, pipeline);
 ```
 
-When the content matches none of the allowed formats, the processor fails the add with a <xref:FulcrumFS.FileProcessingException>, which an upload handler can translate into an HTTP 400. See [Exception Handling](exception-handling.md).
+When the content matches none of the allowed formats, the processor fails the add with a <xref:FulcrumFS.FileProcessingException>, which an upload handler can translate into an HTTP 400. See [Handling Errors and Failed Commits](exception-handling.md).
 
 ## Built-In Formats
 
 <xref:FulcrumFS.FileFormat> exposes static singletons for common types:
 
-- **Images:** <xref:FulcrumFS.FileFormat.Jpeg>, <xref:FulcrumFS.FileFormat.Png>, <xref:FulcrumFS.FileFormat.Gif>, <xref:FulcrumFS.FileFormat.WebP>, <xref:FulcrumFS.FileFormat.Bmp>, <xref:FulcrumFS.FileFormat.Tiff>, <xref:FulcrumFS.FileFormat.Heic>, <xref:FulcrumFS.FileFormat.Heif>, <xref:FulcrumFS.FileFormat.Avif>.
-- **Video and audio:** <xref:FulcrumFS.FileFormat.Mp4>, <xref:FulcrumFS.FileFormat.Mov>, <xref:FulcrumFS.FileFormat.Mkv>, <xref:FulcrumFS.FileFormat.WebM>, <xref:FulcrumFS.FileFormat.M4a>, plus the 3GPP family (<xref:FulcrumFS.FileFormat.Tgp>, <xref:FulcrumFS.FileFormat.Tg2>) and <xref:FulcrumFS.FileFormat.Mj2>.
-- **Documents:** <xref:FulcrumFS.FileFormat.Pdf>, the OOXML family (<xref:FulcrumFS.FileFormat.Docx>, <xref:FulcrumFS.FileFormat.Xlsx>, <xref:FulcrumFS.FileFormat.Pptx>), the OpenDocument family (<xref:FulcrumFS.FileFormat.Odt>, <xref:FulcrumFS.FileFormat.Ods>), and the legacy <xref:FulcrumFS.FileFormat.Doc> binary format.
-- **Archives:** <xref:FulcrumFS.FileFormat.Zip>.
-- **CAD:** <xref:FulcrumFS.FileFormat.Step>, <xref:FulcrumFS.FileFormat.Iges>, <xref:FulcrumFS.FileFormat.Dxf>, <xref:FulcrumFS.FileFormat.Dwg>, <xref:FulcrumFS.FileFormat.SolidWorksPart>, <xref:FulcrumFS.FileFormat.SolidWorksAssembly>, <xref:FulcrumFS.FileFormat.SolidWorksDrawing>, <xref:FulcrumFS.FileFormat.EDrawingsAssembly>.
-- **PCB manufacturing:** <xref:FulcrumFS.FileFormat.Gerber>, <xref:FulcrumFS.FileFormat.GerberJob>, <xref:FulcrumFS.FileFormat.ExcellonDrill>.
+| Category | Formats |
+|---|---|
+| Images | <xref:FulcrumFS.FileFormat.Jpeg>, <xref:FulcrumFS.FileFormat.Png>, <xref:FulcrumFS.FileFormat.Gif>, <xref:FulcrumFS.FileFormat.WebP>, <xref:FulcrumFS.FileFormat.Bmp>, <xref:FulcrumFS.FileFormat.Tiff>, <xref:FulcrumFS.FileFormat.Heic>, <xref:FulcrumFS.FileFormat.Heif>, <xref:FulcrumFS.FileFormat.Avif> |
+| Video and audio | <xref:FulcrumFS.FileFormat.Mp4>, <xref:FulcrumFS.FileFormat.Mov>, <xref:FulcrumFS.FileFormat.Mkv>, <xref:FulcrumFS.FileFormat.WebM>, <xref:FulcrumFS.FileFormat.M4a>, plus the 3GPP family (<xref:FulcrumFS.FileFormat.Tgp>, <xref:FulcrumFS.FileFormat.Tg2>) and <xref:FulcrumFS.FileFormat.Mj2> |
+| Documents | <xref:FulcrumFS.FileFormat.Pdf>, the OOXML family (<xref:FulcrumFS.FileFormat.Docx>, <xref:FulcrumFS.FileFormat.Xlsx>, <xref:FulcrumFS.FileFormat.Pptx>), the OpenDocument family (<xref:FulcrumFS.FileFormat.Odt>, <xref:FulcrumFS.FileFormat.Ods>), and the legacy <xref:FulcrumFS.FileFormat.Doc> binary format |
+| Archives | <xref:FulcrumFS.FileFormat.Zip> |
+| CAD | <xref:FulcrumFS.FileFormat.Step>, <xref:FulcrumFS.FileFormat.Iges>, <xref:FulcrumFS.FileFormat.Dxf>, <xref:FulcrumFS.FileFormat.Dwg>, <xref:FulcrumFS.FileFormat.SolidWorksPart>, <xref:FulcrumFS.FileFormat.SolidWorksAssembly>, <xref:FulcrumFS.FileFormat.SolidWorksDrawing>, <xref:FulcrumFS.FileFormat.EDrawingsAssembly> |
+| PCB manufacturing | <xref:FulcrumFS.FileFormat.Gerber>, <xref:FulcrumFS.FileFormat.GerberJob>, <xref:FulcrumFS.FileFormat.ExcellonDrill> |
 
-Each declares its <xref:FulcrumFS.FileFormat.Name>, its <xref:FulcrumFS.FileFormat.Extensions>, and a <xref:FulcrumFS.FileFormat.PrimaryExtension>, which is useful when you want to normalize the stored extension to a canonical form regardless of how the uploader spelled it (for example, accepting both `.jpg` and `.jpeg` and storing as `.jpg`).
+Each declares its <xref:FulcrumFS.FileFormat.Name>, its <xref:FulcrumFS.FileFormat.Extensions> and a <xref:FulcrumFS.FileFormat.PrimaryExtension>. The primary extension is useful when you want to normalize the stored extension to a canonical form, however the uploader spelled it: for example, to accept both `.jpg` and `.jpeg` and store `.jpg`.
 
 #### Text and catch-all factories
 
-For content that is not a binary format, factory methods produce formats on demand: <xref:FulcrumFS.FileFormat.AnyContent*> accepts any bytes, <xref:FulcrumFS.FileFormat.TextAscii*> accepts ASCII text, <xref:FulcrumFS.FileFormat.TextUnicode*> accepts Unicode text, and <xref:FulcrumFS.FileFormat.TextEncoding*> accepts text in a specific <xref:System.Text.Encoding>. Each takes the extensions it should apply to. These are useful for validating uploads that should be plain text, for example a CSV import:
+For content that is not a binary format, factory methods produce formats on demand. Each takes the extensions it should apply to:
+
+| Factory | Accepts |
+|---|---|
+| <xref:FulcrumFS.FileFormat.AnyContent*> | Any bytes |
+| <xref:FulcrumFS.FileFormat.TextAscii*> | ASCII text |
+| <xref:FulcrumFS.FileFormat.TextUnicode*> | Unicode text |
+| <xref:FulcrumFS.FileFormat.TextEncoding*> | Text in a specific <xref:System.Text.Encoding> |
+
+These are useful for validating uploads that should be plain text, for example a CSV import:
 
 ```csharp
 var csvValidator = new FileFormatValidationProcessor(
@@ -82,6 +93,6 @@ This makes it possible to share the same format definitions between client-side 
 
 - [Processing Pipelines](processing-pipelines.md) - Where validation fits in a pipeline.
 - [Image Processing](image-processing.md) - Image-specific validation and transformation.
-- [Exception Handling](exception-handling.md) - Handling validation failures.
+- [Handling Errors and Failed Commits](exception-handling.md) - Handling validation failures.
 
 </div>

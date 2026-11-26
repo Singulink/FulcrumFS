@@ -535,20 +535,13 @@ public sealed class DurabilityTests
     }
 
     [TestMethod]
-    public void FlushDirectory_MissingDirectory_ThrowsOnUnix_IsNoOpOnWindows()
+    public void FlushDirectory_MissingDirectory_Throws()
     {
         var missing = NewRepoDir().CombineDirectory("missing", PathOptions.None);
 
-        if (OperatingSystem.IsWindows())
-        {
-            DurableIO.FlushDirectory(missing);
-        }
-        else
-        {
-            var ex = Should.Throw<IOException>(() => DurableIO.FlushDirectory(missing));
-            ex.Message.ShouldContain(missing.PathDisplay);
-            ex.HResult.ShouldBe(2); // ENOENT
-        }
+        // On Windows nothing is flushed, but the directory is still checked, so a missing one fails there as it does on Unix.
+        var ex = Should.Throw<DirectoryNotFoundException>(() => DurableIO.FlushDirectory(missing));
+        ex.Message.ShouldContain(missing.PathDisplay);
     }
 
     /// <summary>

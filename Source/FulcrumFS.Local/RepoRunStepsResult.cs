@@ -1,0 +1,383 @@
+namespace FulcrumFS;
+
+/// <summary>
+/// How the steps of a housekeeping run in the repository ended (see <see cref="RepoHousekeeping.RunStepsAsync"/>).
+/// </summary>
+internal enum RepoRunStepsOutcome
+{
+    /// <summary>
+    /// Every step that applies to the repository was made.
+    /// </summary>
+    Completed,
+
+    /// <summary>
+    /// A backup policy is attached, which this run cannot report to. It made the first step and stopped there: it made no cut, read nothing and
+    /// consumed nothing.
+    /// </summary>
+    BackupNotConfigured,
+
+    /// <summary>
+    /// The run did not start, because the instance does not hold the repository lock. A run never takes it.
+    /// </summary>
+    NotOwner,
+
+    /// <summary>
+    /// The run did not start, because another run is inside its steps.
+    /// </summary>
+    RunInProgress,
+
+    /// <summary>
+    /// The run did not start, or stopped, because the instance was disposed.
+    /// </summary>
+    Disposed,
+
+    /// <summary>
+    /// The run stopped because an ownership check failed, its own or another operation's, whatever the reason, which ended the session, or
+    /// because the instance started a new session meanwhile. It changed nothing after that and took nothing back.
+    /// </summary>
+    OwnershipLost,
+
+    /// <summary>
+    /// The run stopped because its caller cancelled it.
+    /// </summary>
+    Canceled,
+
+    /// <summary>
+    /// The run stopped on a failure that it could not go on from: a file of its input that could not be read, a carry, a lost file or a
+    /// waiting file that could not be written, a segment that could not be created; or its session ended for a fault other than a failed
+    /// ownership check, which is a failed append, a failed flush, or damage in the run's input. <see cref="RepoRunStepsResult.Error"/> holds
+    /// the failure.
+    /// </summary>
+    Failed,
+}
+
+/// <summary>
+/// What the steps of a housekeeping run did (see <see cref="RepoHousekeeping.RunStepsAsync"/>). The result that the public
+/// call hands out is built from this.
+/// </summary>
+/// <remarks>
+/// A run that stopped part way says how far it got: the counts are of what it had done until then. Whatever it left is handled by the next run,
+/// or by the next session start and the run after it, by the same rules, because every step goes by what the journal holds.
+/// </remarks>
+internal sealed class RepoRunStepsResult
+{
+    internal RepoRunStepsResult(RepoRunStepsOutcome outcome) => Outcome = outcome;
+
+    /// <summary>
+    /// Gets or sets how the steps ended.
+    /// </summary>
+    public RepoRunStepsOutcome Outcome { get; internal set; }
+
+    /// <summary>
+    /// Gets a value indicating whether the run made its steps in the repository to their end: <see cref="RepoRunStepsOutcome.Completed"/> or
+    /// <see cref="RepoRunStepsOutcome.BackupNotConfigured"/>.
+    /// </summary>
+    public bool MadeItsSteps => Outcome is RepoRunStepsOutcome.Completed or RepoRunStepsOutcome.BackupNotConfigured;
+
+    /// <summary>
+    /// Gets or sets the failure that stopped the run, for <see cref="RepoRunStepsOutcome.Failed"/>, or that ended its session;
+    /// <see langword="null"/> otherwise.
+    /// </summary>
+    public Exception? Error { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of transactions that the first step ended as lost because they had been staged for longer than the longest
+    /// database commit.
+    /// </summary>
+    public int EndedOverAge { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of unfinished rollbacks that the first step finished.
+    /// </summary>
+    public int RollbacksFinished { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of rollbacks that are still unfinished after the first step: a group could not be removed.
+    /// </summary>
+    public int RollbacksUnfinished { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of entries of the working directory that the run could not delete, because something in them is open, or did not
+    /// get to.
+    /// </summary>
+    public int TempEntriesLeft { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether a backup policy was attached when the run looked.
+    /// </summary>
+    public bool HasBackupPolicy { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the cut-off the run went by, which it worked out before its cut: the one it was given, with an instant later than the time
+    /// of the run taken as that time.
+    /// </summary>
+    public RepoRunCutOff CutOff { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the run made a cut. A run with nothing to consume makes none, and costs no I/O for the journal.
+    /// </summary>
+    public bool HasCut { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of temporary files that the run found in the journal directory when it listed it, and removed.
+    /// </summary>
+    public int TemporaryFilesRemoved { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lines of the run's input: the carry that counted and the segments that the cut closed.
+    /// </summary>
+    public long InputLines { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of bytes of the run's input.
+    /// </summary>
+    public long InputLength { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of transactions of the input that are committed, late commits not counted.
+    /// </summary>
+    public int Committed { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of transactions of the input that were rolled back after a run had reported them.
+    /// </summary>
+    public int RolledBackAfterReport { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of transactions of the input that have ended, whose lines were dropped.
+    /// </summary>
+    public int Ended { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of transactions of the input that were unfinished in memory at the cut, whose lines were copied into the new
+    /// carry as they are.
+    /// </summary>
+    public int UnfinishedCarried { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lost transactions of the input whose lost file the run wrote and moved into place.
+    /// </summary>
+    public int LostFilesWritten { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lost transactions of the input whose lost file was written already, by a run that was interrupted or by an
+    /// instance that had lost the lock.
+    /// </summary>
+    public int LostFilesAlreadyWritten { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of transactions of the input that were unfinished, staged and not in memory, which the run wrote as lost with
+    /// the current time, or found written already under any time. They are among <see cref="LostFilesWritten"/> and
+    /// <see cref="LostFilesAlreadyWritten"/>.
+    /// </summary>
+    public int AbandonedMadeLost { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of transactions of the input that were unfinished, not staged and not in memory, which the run carried as
+    /// rollbacks and entered in memory for the first step of the next run.
+    /// </summary>
+    public int AbandonedRolledBack { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of late commits of the input: a <c>C</c> line and no other line of its transaction.
+    /// </summary>
+    public int LateCommits { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of late commits whose <c>C</c> line the run carried, because a lost file of the transaction is still there.
+    /// </summary>
+    public int LateCommitsCarried { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lost files that the run read as committed transactions, for late commits.
+    /// </summary>
+    public int LostFilesReadAsCommitted { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lost files of late commits that hold damage. They are not read as committed: they stay lost files, for a
+    /// resolution to put each of their well-formed lines to the database.
+    /// </summary>
+    public int DamagedLostFiles { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lost files of late commits that the run could not read. They are left for the next run.
+    /// </summary>
+    public int UnreadableLostFiles { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lost files of late commits that the run deleted, once it had acted on them and its carry was in place.
+    /// </summary>
+    public int LostFilesDeleted { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lost files of late commits that the run acted on and could not delete. The next run only tries the deletion
+    /// again.
+    /// </summary>
+    public int LostFilesNotDeleted { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of deletions the run read: in the lines of finished transactions, in the carry, in the lost files of late
+    /// commits and in the waiting files that were due.
+    /// </summary>
+    public long DeletionLines { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of deletions that the cut-off did not release, which the run filed in waiting files.
+    /// </summary>
+    public long DeletionsFiled { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of waiting files that the run wrote and moved into place: one for each commit date among the deletions it did
+    /// not release.
+    /// </summary>
+    public int WaitingFilesWritten { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of files whose group the run destroyed: moved out of the files directory and deleted, or deleted from the
+    /// retained directory.
+    /// </summary>
+    public long FilesRemoved { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of deletions whose group was in neither the files directory nor the retained directory.
+    /// </summary>
+    public long FilesAlreadyGone { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of deletions that wait for a transaction that is still adding the file.
+    /// </summary>
+    public long WaitingForAdd { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of carried deletions of files that are still readable and that the run did not carry out because it had no
+    /// cut-off.
+    /// </summary>
+    public long NotReleased { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of groups that could not be moved out of the files directory and have the whole-file delete marker.
+    /// </summary>
+    public long StuckGroups { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of groups that left the files directory and could not be destroyed in the retained directory.
+    /// </summary>
+    public long RetainedNotDestroyed { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of deletions that were not looked at because the file's lock could not be had in time.
+    /// </summary>
+    public long BusyFiles { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of deletions of which nothing could be found out, because the files directory or the retained directory could
+    /// not be read.
+    /// </summary>
+    public long UnknownFiles { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of deletions that the run passed over because an earlier one of the same run had already carried the same file
+    /// forward.
+    /// </summary>
+    public long DuplicateLines { get; internal set; }
+
+    /// <summary>
+    /// Gets the number of deletions that are still to be acted on by a later run: those carried forward as <c>P</c> lines, whatever the
+    /// reason.
+    /// </summary>
+    public long DeletionsLeft => WaitingForAdd + NotReleased + StuckGroups + RetainedNotDestroyed + BusyFiles + UnknownFiles;
+
+    /// <summary>
+    /// Gets or sets the number of day folders of waiting files that the run did not open, because nothing in them can be due by the cut-off.
+    /// </summary>
+    public int DayFoldersNotOpened { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the date of the oldest day folder that the run did not open, or <see langword="null"/> if it opened them all.
+    /// </summary>
+    public DateTime? OldestDayNotOpened { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of waiting files in the day folders the run opened that are not due yet.
+    /// </summary>
+    public int WaitingFilesNotDue { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the earliest time in the name of a waiting file that the run saw and that is not due yet, or <see langword="null"/> if there
+    /// is none.
+    /// </summary>
+    public DateTime? EarliestNotDueTime { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of entries in the day folders the run opened that the repository did not write. They are not acted on, are
+    /// left where they are, and keep their folder from being removed; a folder that holds nothing else holds no work.
+    /// </summary>
+    public int ForeignWaitingEntries { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of waiting files that were in a day folder dated ahead of the clock and were moved to today's folder with the
+    /// current time.
+    /// </summary>
+    public int WaitingFilesMovedFromAhead { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of waiting files that were due and that the run carried out, whole.
+    /// </summary>
+    public int WaitingFilesRead { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of waiting files that the run did not read again, because an earlier run of the session had carried them out
+    /// and could not delete them. The run only tried their deletion again.
+    /// </summary>
+    public int WaitingFilesNotReadAgain { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of waiting files that were due and that the run could not read: those it could not open, and those it could
+    /// not read to their end. They are left for the next run.
+    /// </summary>
+    public int UnreadableWaitingFiles { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of waiting files that were due and hold damage. No line of them was acted on as it stands: their well-formed
+    /// lines were written as a lost file under a new transaction ID and the current time, and the waiting file is deleted with the others.
+    /// </summary>
+    public int DamagedWaitingFiles { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of waiting files that the run deleted, once it had carried them out and its carry was in place.
+    /// </summary>
+    public int WaitingFilesDeleted { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of waiting files that the run carried out and could not delete, because something holds them. The next run only
+    /// tries the deletion again.
+    /// </summary>
+    public int WaitingFilesNotDeleted { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of day folders that the run removed because they were empty.
+    /// </summary>
+    public int DayFoldersRemoved { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of the carry that the run moved into place, which is the highest number of its input, or <see langword="null"/>
+    /// if it did not get that far.
+    /// </summary>
+    public long? CarryNumber { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lines in the new carry.
+    /// </summary>
+    public long CarryLines { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of <c>P</c> lines in the new carry: deletions that were released and are not finished.
+    /// </summary>
+    public long CarriedDeletions { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of files of the input that the run could not delete once its carry was in place. Each is left over by its
+    /// number: it is never read again, and whoever lists the journal directory next deletes it.
+    /// </summary>
+    public int InputFilesLeft { get; internal set; }
+}
