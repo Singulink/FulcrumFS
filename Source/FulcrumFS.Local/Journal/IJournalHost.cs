@@ -1,35 +1,6 @@
 namespace FulcrumFS.Journal;
 
 /// <summary>
-/// What became of the group of a file that the journal asked its host to remove.
-/// </summary>
-internal enum JournalGroupRemoval
-{
-    /// <summary>
-    /// The group was moved out of the files directory. Deleting what was moved is the host's to finish and does not concern the journal.
-    /// </summary>
-    Removed,
-
-    /// <summary>
-    /// There is no group for the file, while the files directory itself could be read. A volume that has stopped answering must not be reported this way,
-    /// because the journal then takes the file for dealt with.
-    /// </summary>
-    NotFound,
-
-    /// <summary>
-    /// The group is still in the files directory: it could not be moved, and the host has written the whole-file delete marker into it, or it could not
-    /// be reached at all. The journal keeps the rollback unfinished and a later run tries again.
-    /// </summary>
-    Stuck,
-
-    /// <summary>
-    /// The file's lock could not be had within the time the journal allowed for it, so nothing was looked at: the group is as it was. The journal keeps
-    /// the rollback unfinished and a later run tries again. Only a call that gives a time limit gets this.
-    /// </summary>
-    Busy,
-}
-
-/// <summary>
 /// What the journal needs from the repository that owns it. The repository implements it; the journal's tests use a fake.
 /// </summary>
 /// <remarks>
@@ -90,4 +61,33 @@ internal interface IJournalHost
     /// that stays damaged is reported each time it is read, so the same name can be reported more than once.
     /// </remarks>
     void ReportDamagedJournalFile(JournalFileName name);
+}
+
+/// <summary>
+/// What became of the group of a file that the journal asked its host to remove.
+/// </summary>
+internal enum JournalGroupRemoval
+{
+    /// <summary>
+    /// The group was moved out of the files directory. Deleting what was moved is the host's to finish and does not concern the journal.
+    /// </summary>
+    Removed,
+
+    /// <summary>
+    /// There is no group for the file, while the files directory itself could be read. A volume that has stopped answering must not be reported this way,
+    /// because the journal then takes the file for dealt with.
+    /// </summary>
+    NotFound,
+
+    /// <summary>
+    /// The group is still in the files directory: it could not be moved, and the host has written the whole-file delete marker into it, or it could not
+    /// be reached at all. The journal keeps the rollback unfinished and a later run tries again.
+    /// </summary>
+    Stuck,
+
+    /// <summary>
+    /// The file's lock could not be had within the time the journal allowed for it, so nothing was looked at: the group is as it was. The journal keeps
+    /// the rollback unfinished and a later run tries again. Only a call that gives a time limit gets this.
+    /// </summary>
+    Busy,
 }

@@ -1,35 +1,6 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// What an operation's request for the repository lock came to.
-/// </summary>
-internal enum RepoLockStatus
-{
-    /// <summary>
-    /// The instance holds the lock and has a session. The operation goes on.
-    /// </summary>
-    Held,
-
-    /// <summary>
-    /// The take was not complete within the caller's bound. <see cref="RepoLockResult.IsTakeInProgress"/> says whether a take that has the lock file
-    /// was under way at that moment: it goes on by itself, to a session. <see cref="RepoLockResult.Error"/> holds the failure of the last take that
-    /// failed, if one did.
-    /// </summary>
-    TimedOut,
-
-    /// <summary>
-    /// The take failed in a way that trying again does not mend: the directory is not a repository that this library can own.
-    /// <see cref="RepoLockResult.Error"/> holds the failure.
-    /// </summary>
-    Failed,
-
-    /// <summary>
-    /// The instance has been disposed.
-    /// </summary>
-    Disposed,
-}
-
-/// <summary>
 /// The outcome of an operation's request for the repository lock (see <see cref="RepoOwner.TryEnsureLockAsync(CancellationToken)"/>).
 /// </summary>
 /// <remarks>
@@ -68,4 +39,33 @@ internal readonly struct RepoLockResult
     /// does not count: it ends by itself if it fails, and the next operation makes another.
     /// </summary>
     public bool IsTakeInProgress { get; }
+}
+
+/// <summary>
+/// What an operation's request for the repository lock came to.
+/// </summary>
+internal enum RepoLockStatus
+{
+    /// <summary>
+    /// The instance holds the lock and has a session. The operation goes on.
+    /// </summary>
+    Held,
+
+    /// <summary>
+    /// The take was not complete within the caller's bound. <see cref="RepoLockResult.IsTakeInProgress"/> says whether a take that has the lock file
+    /// was under way at that moment: it goes on by itself, to a session. <see cref="RepoLockResult.Error"/> holds the failure of the last take that
+    /// failed, if one did.
+    /// </summary>
+    TimedOut,
+
+    /// <summary>
+    /// The take failed in a way that trying again does not mend: the directory is not a repository that this library can own.
+    /// <see cref="RepoLockResult.Error"/> holds the failure.
+    /// </summary>
+    Failed,
+
+    /// <summary>
+    /// The instance has been disposed.
+    /// </summary>
+    Disposed,
 }

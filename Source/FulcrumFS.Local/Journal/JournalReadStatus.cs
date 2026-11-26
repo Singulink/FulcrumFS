@@ -1,53 +1,6 @@
 namespace FulcrumFS.Journal;
 
 /// <summary>
-/// The state of a transaction as its state lines in the journal give it, in the order they appear.
-/// </summary>
-internal enum JournalReadState : byte
-{
-    /// <summary>
-    /// <c>A</c> and <c>D</c> lines and no state line: no database references the files it added, and its deletions are not in force.
-    /// </summary>
-    NotStaged,
-
-    /// <summary>
-    /// <c>S</c>: the database commit may have happened.
-    /// </summary>
-    Staged,
-
-    /// <summary>
-    /// <c>C</c>: its adds are files, and its deletions are in force from the time in the line.
-    /// </summary>
-    Committed,
-
-    /// <summary>
-    /// <c>U</c>: its added groups are being removed.
-    /// </summary>
-    RollingBack,
-
-    /// <summary>
-    /// <c>B</c>: rolled back after a run had reported it. Its adds are deletions recorded at the time of the line, and its deletions are kept.
-    /// </summary>
-    RolledBackAfterReport,
-
-    /// <summary>
-    /// <c>E</c>: nothing of it is left.
-    /// </summary>
-    Ended,
-
-    /// <summary>
-    /// <c>L</c>: nobody knows whether its database commit happened.
-    /// </summary>
-    Lost,
-
-    /// <summary>
-    /// A <c>C</c> and no other line in the input: a commit that arrived late, for a transaction whose lines are in a lost file. It is not a change
-    /// of state.
-    /// </summary>
-    LateCommit,
-}
-
-/// <summary>
 /// What the first pass of a <see cref="JournalReader"/> keeps of one transaction: its state, the time of the line that gave it, and whether it was
 /// lost before it committed. It is the one small entry per transaction that a reading holds in memory.
 /// </summary>
@@ -158,4 +111,51 @@ internal readonly struct JournalReadStatus : IEquatable<JournalReadStatus>
     {
         return _timeTicks is 0 ? State.ToString() : $"{State} at {Time:yyyy-MM-ddTHH:mm:ssZ}{(WasLost ? ", was lost" : string.Empty)}";
     }
+}
+
+/// <summary>
+/// The state of a transaction as its state lines in the journal give it, in the order they appear.
+/// </summary>
+internal enum JournalReadState : byte
+{
+    /// <summary>
+    /// <c>A</c> and <c>D</c> lines and no state line: no database references the files it added, and its deletions are not in force.
+    /// </summary>
+    NotStaged,
+
+    /// <summary>
+    /// <c>S</c>: the database commit may have happened.
+    /// </summary>
+    Staged,
+
+    /// <summary>
+    /// <c>C</c>: its adds are files, and its deletions are in force from the time in the line.
+    /// </summary>
+    Committed,
+
+    /// <summary>
+    /// <c>U</c>: its added groups are being removed.
+    /// </summary>
+    RollingBack,
+
+    /// <summary>
+    /// <c>B</c>: rolled back after a run had reported it. Its adds are deletions recorded at the time of the line, and its deletions are kept.
+    /// </summary>
+    RolledBackAfterReport,
+
+    /// <summary>
+    /// <c>E</c>: nothing of it is left.
+    /// </summary>
+    Ended,
+
+    /// <summary>
+    /// <c>L</c>: nobody knows whether its database commit happened.
+    /// </summary>
+    Lost,
+
+    /// <summary>
+    /// A <c>C</c> and no other line in the input: a commit that arrived late, for a transaction whose lines are in a lost file. It is not a change
+    /// of state.
+    /// </summary>
+    LateCommit,
 }

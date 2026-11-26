@@ -1,6 +1,13 @@
 namespace FulcrumFS.Journal;
 
 /// <summary>
+/// The result of <see cref="JournalEngine.StageAsync"/>.
+/// </summary>
+/// <param name="Outcome">What the staging came to.</param>
+/// <param name="Error">The failure that ended the session, for <see cref="JournalStageOutcome.SessionEnded"/>, if there was one.</param>
+internal readonly record struct JournalStageResult(JournalStageOutcome Outcome, Exception? Error = null);
+
+/// <summary>
 /// What a staging came to. Each outcome says one thing: whether the database commit may run, and whether the transaction is staged or finished.
 /// </summary>
 internal enum JournalStageOutcome
@@ -34,10 +41,3 @@ internal enum JournalStageOutcome
     /// </summary>
     SessionEnded,
 }
-
-/// <summary>
-/// The result of <see cref="JournalEngine.StageAsync"/>.
-/// </summary>
-/// <param name="Outcome">What the staging came to.</param>
-/// <param name="Error">The failure that ended the session, for <see cref="JournalStageOutcome.SessionEnded"/>, if there was one.</param>
-internal readonly record struct JournalStageResult(JournalStageOutcome Outcome, Exception? Error = null);

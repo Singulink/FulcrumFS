@@ -363,10 +363,13 @@ internal sealed partial class RepoHousekeeping
         {
             // A dispose leaves the lock held until the run has returned, so the instance is asked. A session that has ended says why. Whatever
             // else cancels the entry's token has given the lock up.
-            result.Outcome = _owner.IsDisposed ? RepoRunStepsOutcome.Disposed
-                : session is { IsEnded: true } ? GetEndedOutcome(session, result)
-                : run.CancellationToken.IsCancellationRequested ? RepoRunStepsOutcome.OwnershipLost
-                : RepoRunStepsOutcome.Canceled;
+            result.Outcome = _owner.IsDisposed
+                ? RepoRunStepsOutcome.Disposed
+                : session is { IsEnded: true }
+                    ? GetEndedOutcome(session, result)
+                    : run.CancellationToken.IsCancellationRequested
+                        ? RepoRunStepsOutcome.OwnershipLost
+                        : RepoRunStepsOutcome.Canceled;
 
             AbandonTemporaryFiles();
         }

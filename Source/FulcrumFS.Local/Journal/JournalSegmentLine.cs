@@ -1,64 +1,6 @@
 namespace FulcrumFS.Journal;
 
 /// <summary>
-/// The kind of a line in a segment or a carry of the journal, which is the line's first character.
-/// </summary>
-internal enum JournalSegmentLineKind : byte
-{
-    /// <summary>
-    /// <c>A {tx} {file-id}</c>: the transaction added the file.
-    /// </summary>
-    Add = (byte)'A',
-
-    /// <summary>
-    /// <c>D {tx} {file-id}</c>: the transaction deleted the file.
-    /// </summary>
-    Delete = (byte)'D',
-
-    /// <summary>
-    /// <c>S {tx}</c>, a state line: the transaction is staged, so its database commit may have happened.
-    /// </summary>
-    Staged = (byte)'S',
-
-    /// <summary>
-    /// <c>C {tx} {time}</c>, a state line: the transaction committed, at this time by the system clock.
-    /// </summary>
-    Committed = (byte)'C',
-
-    /// <summary>
-    /// <c>U {tx}</c>, a state line: the transaction is being rolled back, and its added groups are being removed.
-    /// </summary>
-    RollingBack = (byte)'U',
-
-    /// <summary>
-    /// <c>B {tx} {time}</c>, a state line: the transaction was rolled back after a run had reported it. Its adds are deletions recorded at this
-    /// time, and its deletions are kept. Written under a backup policy only.
-    /// </summary>
-    RolledBackAfterReport = (byte)'B',
-
-    /// <summary>
-    /// <c>E {tx}</c>, a state line: the transaction has ended, and nothing of it is left.
-    /// </summary>
-    Ended = (byte)'E',
-
-    /// <summary>
-    /// <c>L {tx} {time}</c>, a state line: the transaction is lost, at this time.
-    /// </summary>
-    Lost = (byte)'L',
-
-    /// <summary>
-    /// <c>P {file-id}</c>, in a carry only: a deletion that was released and is not finished. It belongs to no transaction.
-    /// </summary>
-    ReleasedDeletion = (byte)'P',
-
-    /// <summary>
-    /// <c>Q {file-id} {run}</c>, in a carry only and under a backup policy: the deletion was reported in the run whose number the line carries, and
-    /// only the removal is left. It belongs to no transaction.
-    /// </summary>
-    ReportedDeletion = (byte)'Q',
-}
-
-/// <summary>
 /// A line of a segment or a carry of the journal: its kind, and what a line of that kind carries of a transaction, a file, a time and a run
 /// number.
 /// </summary>
@@ -285,4 +227,62 @@ internal readonly struct JournalSegmentLine : IEquatable<JournalSegmentLine>
         if (!FileId.IsValidGuid(fileGuid))
             throw new ArgumentException("The value is not the GUID of a file ID.", nameof(fileGuid));
     }
+}
+
+/// <summary>
+/// The kind of a line in a segment or a carry of the journal, which is the line's first character.
+/// </summary>
+internal enum JournalSegmentLineKind : byte
+{
+    /// <summary>
+    /// <c>A {tx} {file-id}</c>: the transaction added the file.
+    /// </summary>
+    Add = (byte)'A',
+
+    /// <summary>
+    /// <c>D {tx} {file-id}</c>: the transaction deleted the file.
+    /// </summary>
+    Delete = (byte)'D',
+
+    /// <summary>
+    /// <c>S {tx}</c>, a state line: the transaction is staged, so its database commit may have happened.
+    /// </summary>
+    Staged = (byte)'S',
+
+    /// <summary>
+    /// <c>C {tx} {time}</c>, a state line: the transaction committed, at this time by the system clock.
+    /// </summary>
+    Committed = (byte)'C',
+
+    /// <summary>
+    /// <c>U {tx}</c>, a state line: the transaction is being rolled back, and its added groups are being removed.
+    /// </summary>
+    RollingBack = (byte)'U',
+
+    /// <summary>
+    /// <c>B {tx} {time}</c>, a state line: the transaction was rolled back after a run had reported it. Its adds are deletions recorded at this
+    /// time, and its deletions are kept. Written under a backup policy only.
+    /// </summary>
+    RolledBackAfterReport = (byte)'B',
+
+    /// <summary>
+    /// <c>E {tx}</c>, a state line: the transaction has ended, and nothing of it is left.
+    /// </summary>
+    Ended = (byte)'E',
+
+    /// <summary>
+    /// <c>L {tx} {time}</c>, a state line: the transaction is lost, at this time.
+    /// </summary>
+    Lost = (byte)'L',
+
+    /// <summary>
+    /// <c>P {file-id}</c>, in a carry only: a deletion that was released and is not finished. It belongs to no transaction.
+    /// </summary>
+    ReleasedDeletion = (byte)'P',
+
+    /// <summary>
+    /// <c>Q {file-id} {run}</c>, in a carry only and under a backup policy: the deletion was reported in the run whose number the line carries, and
+    /// only the removal is left. It belongs to no transaction.
+    /// </summary>
+    ReportedDeletion = (byte)'Q',
 }

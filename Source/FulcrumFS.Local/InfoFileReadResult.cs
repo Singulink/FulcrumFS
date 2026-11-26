@@ -1,35 +1,6 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// What reading an info file came to (see <see cref="InfoFile.Read(IAbsoluteDirectoryPath)"/>).
-/// </summary>
-internal enum InfoFileReadStatus
-{
-    /// <summary>
-    /// The file is an info file of format version 1, 2 or 3 and every key this library knows has a valid value. <see cref="InfoFileReadResult.File"/>
-    /// holds its content.
-    /// </summary>
-    Valid,
-
-    /// <summary>
-    /// The file is not a FulcrumFS info file: it is empty, larger than any info file, or has no <c>version</c> key.
-    /// </summary>
-    NotAnInfoFile,
-
-    /// <summary>
-    /// The file has a <c>version</c> key, so it is meant to be an info file, but a line in it cannot be read, a known key has a value that cannot be right,
-    /// or the file is not valid UTF-8. <see cref="InfoFileReadResult.Problem"/> says what, with the line number and the text of the line where there is one.
-    /// </summary>
-    Malformed,
-
-    /// <summary>
-    /// The file is a well-formed info file of a format version newer than this library supports. <see cref="InfoFileReadResult.Versions"/> holds its
-    /// versions, so that the caller can tell whether the repository can still be read or cleaned; nothing else in it is interpreted.
-    /// </summary>
-    NewerFormat,
-}
-
-/// <summary>
 /// The outcome of reading an info file: a status, the versions where they could be read, the content where it is valid, and a description of what is
 /// wrong where it is not.
 /// </summary>
@@ -72,4 +43,33 @@ internal readonly struct InfoFileReadResult
     internal static InfoFileReadResult NotAnInfoFile(string problem) => new(InfoFileReadStatus.NotAnInfoFile, default, null, problem);
 
     internal static InfoFileReadResult Malformed(string problem) => new(InfoFileReadStatus.Malformed, default, null, problem);
+}
+
+/// <summary>
+/// What reading an info file came to (see <see cref="InfoFile.Read(IAbsoluteDirectoryPath)"/>).
+/// </summary>
+internal enum InfoFileReadStatus
+{
+    /// <summary>
+    /// The file is an info file of format version 1, 2 or 3 and every key this library knows has a valid value. <see cref="InfoFileReadResult.File"/>
+    /// holds its content.
+    /// </summary>
+    Valid,
+
+    /// <summary>
+    /// The file is not a FulcrumFS info file: it is empty, larger than any info file, or has no <c>version</c> key.
+    /// </summary>
+    NotAnInfoFile,
+
+    /// <summary>
+    /// The file has a <c>version</c> key, so it is meant to be an info file, but a line in it cannot be read, a known key has a value that cannot be right,
+    /// or the file is not valid UTF-8. <see cref="InfoFileReadResult.Problem"/> says what, with the line number and the text of the line where there is one.
+    /// </summary>
+    Malformed,
+
+    /// <summary>
+    /// The file is a well-formed info file of a format version newer than this library supports. <see cref="InfoFileReadResult.Versions"/> holds its
+    /// versions, so that the caller can tell whether the repository can still be read or cleaned; nothing else in it is interpreted.
+    /// </summary>
+    NewerFormat,
 }

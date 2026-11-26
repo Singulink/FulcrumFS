@@ -323,12 +323,14 @@ public sealed class JournalRecordTests
 
     private static JournalLine[] CreateLines(int count)
     {
-        return [.. Enumerable.Range(0, count).Select(i => (i % 3) switch
-        {
-            0 => JournalLine.Add(FileId.CreateSequential()),
-            1 => JournalLine.Delete(FileId.CreateSecure()),
-            _ => JournalLine.Keep(FileId.CreateSecure()),
-        })];
+        return [
+            .. Enumerable.Range(0, count).Select(i => (i % 3) switch
+            {
+                0 => JournalLine.Add(FileId.CreateSequential()),
+                1 => JournalLine.Delete(FileId.CreateSecure()),
+                _ => JournalLine.Keep(FileId.CreateSecure()),
+            }),
+        ];
     }
 
     private static string Lines(params string[] lines) => string.Concat(lines.Select(line => line + "\n"));

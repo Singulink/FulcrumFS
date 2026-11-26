@@ -1,6 +1,32 @@
 namespace FulcrumFS.Journal;
 
 /// <summary>
+/// The result of <see cref="JournalEngine.RollbackAsync"/>.
+/// </summary>
+/// <param name="Outcome">What the rollback came to.</param>
+/// <param name="Error">The first failure the rollback met, if there was one, or the cancellation that cut it short.</param>
+internal readonly record struct JournalRollbackResult(JournalRollbackOutcome Outcome, Exception? Error = null)
+{
+    /// <summary>
+    /// Gets a value indicating whether the rollback was cut short by a cancellation. The transaction is finished all the same, and
+    /// <see cref="Outcome"/> says where the rollback had got to.
+    /// </summary>
+    public bool IsCancelled => Error is OperationCanceledException;
+
+    /// <summary>
+    /// Gets a value indicating whether the files the transaction added are kept as indeterminate.
+    /// </summary>
+    public bool FilesAreIndeterminate => Outcome is JournalRollbackOutcome.BecameLost;
+
+    /// <summary>
+    /// Gets a value indicating whether a run still has something to do for a transaction that is rolled back: remove groups, or carry out as
+    /// deletions the adds of one that was rolled back after a report. A lost transaction waits for a run as well, to be resolved; that is not
+    /// counted here.
+    /// </summary>
+    public bool IsLeftToRun => Outcome is JournalRollbackOutcome.Unfinished or JournalRollbackOutcome.SentThroughRun;
+}
+
+/// <summary>
 /// What a rollback came to. Each outcome says one thing about the transaction, about the files it added and about what is still to be done.
 /// </summary>
 /// <remarks>
@@ -66,30 +92,4 @@ internal enum JournalRollbackOutcome
     /// been accepted.
     /// </summary>
     SessionEnded,
-}
-
-/// <summary>
-/// The result of <see cref="JournalEngine.RollbackAsync"/>.
-/// </summary>
-/// <param name="Outcome">What the rollback came to.</param>
-/// <param name="Error">The first failure the rollback met, if there was one, or the cancellation that cut it short.</param>
-internal readonly record struct JournalRollbackResult(JournalRollbackOutcome Outcome, Exception? Error = null)
-{
-    /// <summary>
-    /// Gets a value indicating whether the rollback was cut short by a cancellation. The transaction is finished all the same, and
-    /// <see cref="Outcome"/> says where the rollback had got to.
-    /// </summary>
-    public bool IsCancelled => Error is OperationCanceledException;
-
-    /// <summary>
-    /// Gets a value indicating whether the files the transaction added are kept as indeterminate.
-    /// </summary>
-    public bool FilesAreIndeterminate => Outcome is JournalRollbackOutcome.BecameLost;
-
-    /// <summary>
-    /// Gets a value indicating whether a run still has something to do for a transaction that is rolled back: remove groups, or carry out as
-    /// deletions the adds of one that was rolled back after a report. A lost transaction waits for a run as well, to be resolved; that is not
-    /// counted here.
-    /// </summary>
-    public bool IsLeftToRun => Outcome is JournalRollbackOutcome.Unfinished or JournalRollbackOutcome.SentThroughRun;
 }

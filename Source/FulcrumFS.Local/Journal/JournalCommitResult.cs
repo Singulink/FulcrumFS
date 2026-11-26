@@ -1,6 +1,25 @@
 namespace FulcrumFS.Journal;
 
 /// <summary>
+/// The result of <see cref="JournalEngine.CommitAsync"/>.
+/// </summary>
+/// <param name="Outcome">What the commit came to.</param>
+/// <param name="Error">The failure of the late commit, for <see cref="JournalCommitOutcome.LateCommitFailed"/>.</param>
+internal readonly record struct JournalCommitResult(JournalCommitOutcome Outcome, Exception? Error = null)
+{
+    /// <summary>
+    /// Gets a value indicating whether the commit stands as far as the caller is concerned, whatever became of its line.
+    /// </summary>
+    public bool IsCommitted => Outcome is not JournalCommitOutcome.TransactionEnded;
+
+    /// <summary>
+    /// Gets a value indicating whether the commit stands and its completion failed: the late commit failed. The caller then raises the event that
+    /// reports a transaction whose completion failed.
+    /// </summary>
+    public bool CompletionFailed => Outcome is JournalCommitOutcome.LateCommitFailed;
+}
+
+/// <summary>
 /// What a commit came to. Each outcome says one thing: whether the commit stands, whether its line is in the journal, and whether the caller has a
 /// failure of completion to report.
 /// </summary>
@@ -33,23 +52,4 @@ internal enum JournalCommitOutcome
     /// did not commit (see <see cref="JournalTransaction.RollbackAccepted"/>); the commit of any other lost transaction is honoured.
     /// </summary>
     TransactionEnded,
-}
-
-/// <summary>
-/// The result of <see cref="JournalEngine.CommitAsync"/>.
-/// </summary>
-/// <param name="Outcome">What the commit came to.</param>
-/// <param name="Error">The failure of the late commit, for <see cref="JournalCommitOutcome.LateCommitFailed"/>.</param>
-internal readonly record struct JournalCommitResult(JournalCommitOutcome Outcome, Exception? Error = null)
-{
-    /// <summary>
-    /// Gets a value indicating whether the commit stands as far as the caller is concerned, whatever became of its line.
-    /// </summary>
-    public bool IsCommitted => Outcome is not JournalCommitOutcome.TransactionEnded;
-
-    /// <summary>
-    /// Gets a value indicating whether the commit stands and its completion failed: the late commit failed. The caller then raises the event that
-    /// reports a transaction whose completion failed.
-    /// </summary>
-    public bool CompletionFailed => Outcome is JournalCommitOutcome.LateCommitFailed;
 }

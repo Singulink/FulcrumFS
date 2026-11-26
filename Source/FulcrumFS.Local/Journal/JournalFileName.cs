@@ -3,22 +3,6 @@ using System.Globalization;
 namespace FulcrumFS.Journal;
 
 /// <summary>
-/// The kind of a numbered file of the journal, which is the extension of its name.
-/// </summary>
-internal enum JournalFileKind : byte
-{
-    /// <summary>
-    /// A segment, <c>{n}.log</c>: lines of many transactions, in the order they were written.
-    /// </summary>
-    Segment,
-
-    /// <summary>
-    /// A carry, <c>{n}.carry</c>: what was still pending in everything numbered up to <c>n</c>.
-    /// </summary>
-    Carry,
-}
-
-/// <summary>
 /// The file name of a segment or a carry of the journal: its number as ten decimal digits and its extension, such as <c>0000000042.log</c>
 /// and <c>0000000041.carry</c>.
 /// </summary>
@@ -167,4 +151,20 @@ internal readonly struct JournalFileName : IEquatable<JournalFileName>, ISpanFor
 
         return new JournalFileName(kind, number);
     }
+}
+
+/// <summary>
+/// The kind of a numbered file of the journal, which is the extension of its name.
+/// </summary>
+internal enum JournalFileKind : byte
+{
+    /// <summary>
+    /// A segment, <c>{n}.log</c>: lines of many transactions, in the order they were written.
+    /// </summary>
+    Segment,
+
+    /// <summary>
+    /// A carry, <c>{n}.carry</c>: what was still pending in everything numbered up to <c>n</c>.
+    /// </summary>
+    Carry,
 }

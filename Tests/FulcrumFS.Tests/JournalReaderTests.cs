@@ -924,8 +924,9 @@ public sealed class JournalReaderTests
 
                     var file = files[(tx + index) % files.Count];
 
-                    var line = isStateLine ? JournalSegmentLine.Staged(Tx(tx)) :
-                        (index % 2 is 0 ? JournalSegmentLine.Add(Tx(tx), file) : JournalSegmentLine.Delete(Tx(tx), file));
+                    var line = isStateLine
+                        ? JournalSegmentLine.Staged(Tx(tx))
+                        : (index % 2 is 0 ? JournalSegmentLine.Add(Tx(tx), file) : JournalSegmentLine.Delete(Tx(tx), file));
 
                     content.Write(buffer[..JournalSegmentFormat.Write(buffer, line)]);
                     expectedHash = Mix(expectedHash, line);

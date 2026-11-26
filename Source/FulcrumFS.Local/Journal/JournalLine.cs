@@ -1,33 +1,6 @@
 namespace FulcrumFS.Journal;
 
 /// <summary>
-/// The kind of a line of a record, which is a lost file or a waiting file. It is the line's first character.
-/// </summary>
-internal enum JournalLineKind : byte
-{
-    /// <summary>
-    /// The transaction added the file.
-    /// </summary>
-    Add = (byte)'A',
-
-    /// <summary>
-    /// The transaction deleted the file, or a resolution answered that it is to be deleted.
-    /// </summary>
-    Delete = (byte)'D',
-
-    /// <summary>
-    /// A resolution answered that the file is kept. Written by a run under a backup policy only.
-    /// </summary>
-    Keep = (byte)'K',
-
-    /// <summary>
-    /// The deletion of the file was reported to the backup in the run whose number the line carries, and its group could not be moved out yet: only the
-    /// removal is left to do. Written by a run under a backup policy only.
-    /// </summary>
-    Stuck = (byte)'S',
-}
-
-/// <summary>
 /// A line of a record, which is a lost file or a waiting file: a kind and a file, and for a <see cref="JournalLineKind.Stuck"/> line the number of the run that reported the deletion.
 /// </summary>
 /// <remarks>
@@ -112,4 +85,31 @@ internal readonly struct JournalLine : IEquatable<JournalLine>
 
         return new JournalLine(kind, fileGuid, run);
     }
+}
+
+/// <summary>
+/// The kind of a line of a record, which is a lost file or a waiting file. It is the line's first character.
+/// </summary>
+internal enum JournalLineKind : byte
+{
+    /// <summary>
+    /// The transaction added the file.
+    /// </summary>
+    Add = (byte)'A',
+
+    /// <summary>
+    /// The transaction deleted the file, or a resolution answered that it is to be deleted.
+    /// </summary>
+    Delete = (byte)'D',
+
+    /// <summary>
+    /// A resolution answered that the file is kept. Written by a run under a backup policy only.
+    /// </summary>
+    Keep = (byte)'K',
+
+    /// <summary>
+    /// The deletion of the file was reported to the backup in the run whose number the line carries, and its group could not be moved out yet: only the
+    /// removal is left to do. Written by a run under a backup policy only.
+    /// </summary>
+    Stuck = (byte)'S',
 }

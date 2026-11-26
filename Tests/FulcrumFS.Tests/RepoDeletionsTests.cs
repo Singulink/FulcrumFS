@@ -86,9 +86,11 @@ public sealed class RepoDeletionsTests
 
         // Once it is back, the deletion comes to what it comes to for any group: the one that is there is removed, or is left to readers if the
         // deletion is not released, and the one that never was is in neither.
-        var expected = !filesDirectoryAway ? RepoDeletionOutcome.NotFound
-            : isReleased ? RepoDeletionOutcome.Removed
-            : RepoDeletionOutcome.NotReleased;
+        var expected = !filesDirectoryAway
+            ? RepoDeletionOutcome.NotFound
+            : isReleased
+                ? RepoDeletionOutcome.Removed
+                : RepoDeletionOutcome.NotReleased;
 
         (await CarryOutAsync(h, missing, isReleased)).ShouldBe(expected);
     }
