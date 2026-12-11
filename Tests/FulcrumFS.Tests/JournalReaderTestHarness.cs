@@ -129,7 +129,7 @@ internal sealed class JournalReaderTestHarness
             carry.Write(line);
 
         carry.Complete();
-        carry.TryMoveIntoPlace().ShouldBe(FileMoveResult.Moved);
+        carry.TryMoveIntoPlace().Status.ShouldBe(FileMoveStatus.Moved);
 
         return carry;
     }

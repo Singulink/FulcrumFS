@@ -77,13 +77,13 @@ public sealed class JournalCarryWriterTests
             h.List().HasCarry.ShouldBeFalse();
             h.List().TemporaryFiles.ShouldBe([temporaryFile.Name]);
 
-            carry.TryMoveIntoPlace().ShouldBe(FileMoveResult.Moved);
+            carry.TryMoveIntoPlace().Status.ShouldBe(FileMoveStatus.Moved);
 
             // The move, and then the directory, which is what makes the move durable on Unix.
             carry.File!.Name.ShouldBe("0000000006.carry");
             flushed.ShouldBe([temporaryFile.PathExport, h.Directory.PathExport]);
             h.FileNames().ShouldBe(["0000000006.carry", "0000000006.log"]);
-            carry.DeleteTemporaryFile().ShouldBe(FileDeleteResult.NotFound);
+            carry.DeleteTemporaryFile().ShouldBe(FileDeleteStatus.NotFound);
         }
         finally
         {
@@ -119,7 +119,7 @@ public sealed class JournalCarryWriterTests
         {
             carry.Length.ShouldBe(JournalSegment.Header.Length);
             carry.Complete();
-            carry.TryMoveIntoPlace().ShouldBe(FileMoveResult.Moved);
+            carry.TryMoveIntoPlace().Status.ShouldBe(FileMoveStatus.Moved);
         }
 
         h.ReadBytes("0000000003.carry").ShouldBe(JournalSegment.Header.ToArray());
@@ -175,7 +175,7 @@ public sealed class JournalCarryWriterTests
         reader.IsCompleted.ShouldBeTrue();
 
         carry.Complete();
-        carry.TryMoveIntoPlace().ShouldBe(FileMoveResult.Moved);
+        carry.TryMoveIntoPlace().Status.ShouldBe(FileMoveStatus.Moved);
         listing.DeleteInput(carry).ShouldBe(0);
 
         h.FileNames().ShouldBe(["0000000004.carry"]);
@@ -209,7 +209,7 @@ public sealed class JournalCarryWriterTests
             Should.Throw<InvalidOperationException>(() => carry.TryMoveIntoPlace());
             Should.Throw<InvalidOperationException>(() => listing.DeleteInput(carry));
 
-            carry.DeleteTemporaryFile().ShouldBe(FileDeleteResult.Deleted);
+            carry.DeleteTemporaryFile().ShouldBe(FileDeleteStatus.Deleted);
         }
 
         h.FileNames().ShouldBe(["0000000002.carry"]);
@@ -226,7 +226,7 @@ public sealed class JournalCarryWriterTests
             abandoned.Dispose();
 
             Should.Throw<InvalidOperationException>(carry.Complete);
-            carry.DeleteTemporaryFile().ShouldBe(FileDeleteResult.Deleted);
+            carry.DeleteTemporaryFile().ShouldBe(FileDeleteStatus.Deleted);
         }
 
         // No carry is begun from a reader that has not made its first pass, or from one whose reading did not finish, and nothing is created.
@@ -258,7 +258,7 @@ public sealed class JournalCarryWriterTests
         // Another instance put its carry in place under the number first.
         h.WriteCarry(9, theirs);
 
-        carry.TryMoveIntoPlace().ShouldBe(FileMoveResult.DestinationExists);
+        carry.TryMoveIntoPlace().Status.ShouldBe(FileMoveStatus.DestinationExists);
 
         carry.File.ShouldBeNull();
         h.ReadBytes("0000000009.carry").ShouldBe(Content(theirs));
@@ -269,9 +269,9 @@ public sealed class JournalCarryWriterTests
         h.FileNames().ShouldBe(["0000000009.carry", "0000000009.log", carry.TemporaryFile.Name], ignoreOrder: true);
 
         // While it is the owner it removes what it wrote, and otherwise the next start or run does.
-        carry.DeleteTemporaryFile().ShouldBe(FileDeleteResult.Deleted);
+        carry.DeleteTemporaryFile().ShouldBe(FileDeleteStatus.Deleted);
         h.FileNames().ShouldBe(["0000000009.carry", "0000000009.log"]);
-        carry.DeleteTemporaryFile().ShouldBe(FileDeleteResult.NotFound);
+        carry.DeleteTemporaryFile().ShouldBe(FileDeleteStatus.NotFound);
     }
 
     [TestMethod]
@@ -291,7 +291,7 @@ public sealed class JournalCarryWriterTests
         // The session start of an instance that took the lock meanwhile removes the temporary files it finds.
         h.List().DeleteTemporaryFiles().ShouldBe(0);
 
-        carry.TryMoveIntoPlace().ShouldBe(FileMoveResult.SourceNotFound);
+        carry.TryMoveIntoPlace().Status.ShouldBe(FileMoveStatus.SourceNotFound);
         carry.File.ShouldBeNull();
 
         Should.Throw<InvalidOperationException>(() => listing.DeleteInput(carry));
@@ -354,7 +354,7 @@ public sealed class JournalCarryWriterTests
         Should.Throw<InvalidOperationException>(() => carry.Write(line));
         Should.Throw<InvalidOperationException>(carry.Complete);
 
-        carry.TryMoveIntoPlace().ShouldBe(FileMoveResult.Moved);
+        carry.TryMoveIntoPlace().Status.ShouldBe(FileMoveStatus.Moved);
         Should.Throw<InvalidOperationException>(() => carry.TryMoveIntoPlace());
 
         carry.Dispose();
@@ -372,7 +372,7 @@ public sealed class JournalCarryWriterTests
         Should.Throw<InvalidOperationException>(() => abandoned.Write(line));
         Should.Throw<InvalidOperationException>(abandoned.Complete);
         Should.Throw<InvalidOperationException>(() => abandoned.TryMoveIntoPlace());
-        abandoned.DeleteTemporaryFile().ShouldBe(FileDeleteResult.Deleted);
+        abandoned.DeleteTemporaryFile().ShouldBe(FileDeleteStatus.Deleted);
 
         // No carry is begun from a listing that holds nothing, or from a reading that failed because the journal directory has gone.
         var nowhere = new JournalReaderTestHarness().Directory.CombineDirectory("nowhere", PathOptions.None);
@@ -421,7 +421,7 @@ public sealed class JournalCarryWriterTests
 
             carry.Length.ShouldBe(expected.Length);
             carry.Complete();
-            carry.TryMoveIntoPlace().ShouldBe(FileMoveResult.Moved);
+            carry.TryMoveIntoPlace().Status.ShouldBe(FileMoveStatus.Moved);
 
             h.ReadBytes("0000000002.carry").ShouldBe(expected, $"buffer of {bufferSize} bytes");
         }
@@ -487,7 +487,7 @@ public sealed class JournalCarryWriterTests
             h.List().Input.ShouldBe(listing.Input);
 
             // Steps 5.3 to 5.5: the carry under the highest number of the listing, the input deleted, and the next segment.
-            carry.TryMoveIntoPlace().ShouldBe(FileMoveResult.Moved);
+            carry.TryMoveIntoPlace().Status.ShouldBe(FileMoveStatus.Moved);
             listing.DeleteInput(carry).ShouldBe(0);
             listing.DeleteLeftovers().ShouldBe(0);
         }
@@ -612,7 +612,7 @@ public sealed class JournalCarryWriterTests
             s.Session.ConfirmOwnership().ShouldBeTrue();
 
             carryNumber = carry.Number;
-            carry.TryMoveIntoPlace().ShouldBe(FileMoveResult.Moved);
+            carry.TryMoveIntoPlace().Status.ShouldBe(FileMoveStatus.Moved);
 
             s.Session.ConfirmOwnership().ShouldBeTrue();
             listing.DeleteInput(carry).ShouldBe(0);

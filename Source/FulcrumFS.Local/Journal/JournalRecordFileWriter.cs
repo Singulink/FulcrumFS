@@ -106,19 +106,19 @@ internal sealed class JournalRecordFileWriter
     /// into.
     /// </summary>
     /// <param name="destination">The path that the file gets.</param>
-    /// <returns><see cref="FileMoveResult.Moved"/> if the file is in place. <see cref="FileMoveResult.DestinationExists"/> if the name is taken,
-    /// in which case nothing was replaced and the temporary file is still there. Any other result means that the file could not be moved.
-    /// </returns>
+    /// <returns>The outcome of the move. Its status is <see cref="FileMoveStatus.Moved"/> if the file is in place, and <see
+    /// cref="FileMoveStatus.DestinationExists"/> if the name is taken, in which case nothing was replaced and the temporary file is still there.
+    /// Any other status means that the file could not be moved.</returns>
     /// <remarks>
     /// This changes the repository by path, and the ownership check that covers it is the caller's.
     /// </remarks>
-    /// <exception cref="IOException">The move failed in a way that none of the results stands for, or the folder could not be flushed after the
+    /// <exception cref="IOException">The move failed in a way that none of the statuses stands for, or the folder could not be flushed after the
     /// move.</exception>
     public FileMoveResult TryMoveTo(IAbsoluteFilePath destination)
     {
         var result = TemporaryFile.TryMoveToExclusive(destination);
 
-        if (result is FileMoveResult.Moved)
+        if (result.Status is FileMoveStatus.Moved)
         {
             _isMoved = true;
             DurableIO.FlushDirectory(destination.ParentDirectory);

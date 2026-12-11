@@ -846,7 +846,7 @@ public sealed class JournalReaderTests
         // The reader has the segment open here, in the middle of its second pass.
         RandomAccess.Write(segment.Handle, Bytes(line), segment.Length + JournalSegmentFormat.FileLineLength);
         DurableIO.FlushFile(segment.Handle, segment.File);
-        segment.File.TryDelete().ShouldBeOneOf(FileDeleteResult.Deleted, FileDeleteResult.DeletePending);
+        segment.File.TryDelete().Status.ShouldBeOneOf(FileDeleteStatus.Deleted, FileDeleteStatus.DeletePending);
 
         reader.TryReadLine(out _, out _).ShouldBeFalse();
     }

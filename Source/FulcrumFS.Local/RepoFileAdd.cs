@@ -110,9 +110,10 @@ internal sealed class RepoFileAdd : IAsyncDisposable
     /// <para>
     /// <b>The moves say what was there,</b> and nothing is looked at first. The main file is moved before the group is created. For a new file
     /// that move finds no directory to move into, and only then is the group created, with the directories above it that are missing, and the
-    /// move made again. A move that succeeds at once, or that finds its name taken, has found a group that this add did not create: the ID is
-    /// taken by another file, although the caller's look before the line found none, which takes another process in the repository. The add
-    /// then takes back the one file it may have moved, says so in <see cref="FoundForeignGroup"/> and throws.</para>
+    /// move made again. A move that succeeds at once, that finds its name taken, or that could only be made by copying, has found a group that
+    /// this add did not create: the ID is taken by another file, although the caller's look before the line found none, which takes another
+    /// process in the repository. The add then takes back the one file it may have moved, says so in <see cref="FoundForeignGroup"/> and
+    /// throws.</para>
     /// <para>
     /// If this throws for any other reason, the group may be there in part. The caller removes it, under the same hold of the file's lock.</para>
     /// </remarks>
@@ -136,30 +137,34 @@ internal sealed class RepoFileAdd : IAsyncDisposable
 
             if (!isGroupCreated)
             {
-                if (result is FileMoveResult.Moved)
+                if (result.Status is FileMoveStatus.Moved)
                 {
                     // Into a directory that this add did not create. The file is taken back, so that nothing of this add is left in the group.
                     destination.TryDelete();
                     FoundForeignGroup = true;
                 }
-                else if (result is FileMoveResult.DestinationDirectoryNotFound)
+                else if (result.Status is FileMoveStatus.DestinationDirectoryNotFound)
                 {
                     // What a new file finds: there is no group yet. Creating it creates the directories above it that are missing.
                     group.Create();
                     isGroupCreated = true;
                     result = source.TryMoveToExclusive(destination);
                 }
+                else if (result.Status is FileMoveStatus.RequiresCopy)
+                {
+                    // A move is only refused for that into a directory that is there, and this add did not create it.
+                    FoundForeignGroup = true;
+                }
             }
 
             // A name that is taken in a group that this add has just created is another file's too: nothing of this add has that name.
-            if (FoundForeignGroup || result is FileMoveResult.DestinationExists)
+            if (FoundForeignGroup || result.Status is FileMoveStatus.DestinationExists)
             {
                 FoundForeignGroup = true;
                 throw CreateIdTakenException(_fileId);
             }
 
-            if (result is not FileMoveResult.Moved)
-                throw result.GetException(source, destination)!;
+            result.ThrowIfFailed();
 
             node.Path = destination;
         }
@@ -303,8 +308,7 @@ internal sealed class RepoFileAdd : IAsyncDisposable
 
             var alias = workingDirectory.CombineFile(GetGroupEntryName(node), PathOptions.None);
 
-            if (alias.TryCreateNew() is var created and not FileCreateResult.Created)
-                throw created.GetException(alias)!;
+            alias.TryCreateNew().ThrowIfFailed();
 
             // A processor may have left the source open as a stream on the parent's file, which would keep that file from being flushed on Windows.
             await context.ReleaseSourceAsync().ConfigureAwait(false);

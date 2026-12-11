@@ -262,12 +262,12 @@ public sealed class JournalRecordTests
         second.Append(lines.AsSpan(0, 1));
         second.Flush();
 
-        first.TryMoveTo(destination).ShouldBe(FileMoveResult.Moved);
+        first.TryMoveTo(destination).Status.ShouldBe(FileMoveStatus.Moved);
         first.TemporaryFile.Exists.ShouldBeFalse();
         Read(destination).Lines.ShouldBe(lines);
 
         // A name that is taken is refused, and the temporary file stays for its caller to delete. One that was moved is not deleted.
-        second.TryMoveTo(destination).ShouldBe(FileMoveResult.DestinationExists);
+        second.TryMoveTo(destination).Status.ShouldBe(FileMoveStatus.DestinationExists);
         Read(destination).Lines.ShouldBe(lines);
         second.TemporaryFile.Exists.ShouldBeTrue();
 

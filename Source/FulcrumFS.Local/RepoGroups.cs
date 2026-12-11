@@ -290,9 +290,9 @@ internal sealed class RepoGroups
     /// </description></item>
     /// <item><term>Something is at the destination</term><description><see cref="RepoGroupMove.DestinationExists"/>, with nothing written.
     /// </description></item>
-    /// <item><term>Anything else: a file of the group is in use or the directory's deletion is pending, which only Windows reports, or the
-    /// destination could not be moved into even after its directory was created</term><description>The marker is written, and the answer is
-    /// <see cref="RepoGroupMove.Stuck"/>. Nothing is decided from which of them it was.</description></item>
+    /// <item><term>Anything else: a file of the group is in use or the directory's deletion is pending, which only Windows reports, the move
+    /// could only be made by copying, or the destination could not be moved into even after its directory was created</term><description>The
+    /// marker is written, and the answer is <see cref="RepoGroupMove.Stuck"/>. Nothing is decided from which of them it was.</description></item>
     /// <item><term>A failure that is no outcome of a move, such as access that is denied</term><description>What a look at the group says: stuck,
     /// with the marker, if the group is there; as above if it is not; and <see cref="RepoGroupMove.Unreachable"/> if the look fails too, because
     /// a group that could not be looked at is not thereby gone.</description></item>
@@ -314,7 +314,7 @@ internal sealed class RepoGroups
                 MovingHook?.Invoke(fileGuid);
                 result = group.TryMoveToExclusive(destination);
 
-                if (result is DirectoryMoveResult.DestinationParentNotFound)
+                if (result.Status is DirectoryMoveStatus.DestinationParentNotFound)
                 {
                     // The group is there and the directory it was to go into is missing.
                     destination.ParentDirectory!.Create();
@@ -343,27 +343,27 @@ internal sealed class RepoGroups
                 }
             }
 
-            switch (result)
+            switch (result.Status)
             {
-                case DirectoryMoveResult.Moved:
+                case DirectoryMoveStatus.Moved:
                     return RepoGroupMove.Moved;
 
-                case DirectoryMoveResult.SourceNotFound:
+                case DirectoryMoveStatus.SourceNotFound:
                     // The directory that would hold the group is there, and the group is not in it.
                     return RepoGroupMove.NotFound;
 
-                case DirectoryMoveResult.SourceParentNotFound:
+                case DirectoryMoveStatus.SourceParentNotFound:
                     // The directory that would hold the group is not there. That is one of the directories that groups are spread over, which is
                     // created with the first group in it, so for a group that was never created it is the usual answer.
                     return NotFoundIfFilesDirectoryIsThere();
 
-                case DirectoryMoveResult.DestinationExists:
+                case DirectoryMoveStatus.DestinationExists:
                     return RepoGroupMove.DestinationExists;
 
                 default:
                     // The group is there and was not moved: something has a file of it open or its deletion is pending, which only Windows
-                    // reports (SourceInUse, SourceDeletePending), or the destination could not be moved into even after its directory was
-                    // created.
+                    // reports (SourceInUse, SourceDeletePending), the move could only be made by copying, as to a destination on another
+                    // volume (RequiresCopy), or the destination could not be moved into even after its directory was created.
                     TryWriteDeletedMarker(group);
                     return RepoGroupMove.Stuck;
             }
@@ -389,21 +389,22 @@ internal sealed class RepoGroups
 
         try
         {
-            return marker.TryCreateNew() switch
+            return marker.TryCreateNew().Status switch
             {
-                FileCreateResult.Created => true,
+                FileCreateStatus.Created => true,
 
                 // Something has the name, and the result does not say what. Only a file is a marker to a reader (see GetState and List), so a
                 // directory that something else put there under the name is not one.
-                FileCreateResult.AlreadyExists => marker.Exists,
+                FileCreateStatus.AlreadyExists => marker.Exists,
 
-                // The group has gone, or a marker that was deleted still has the name on Windows and goes by itself.
+                // The group has gone, which includes one whose deletion is pending on Windows, or a marker that was deleted still has the name
+                // there and goes by itself.
                 _ => false,
             };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Not an outcome of a creation: access that is denied, or a group that is being deleted. No marker was written.
+            // Not an outcome of a creation, such as access that is denied. No marker was written.
             return false;
         }
     }

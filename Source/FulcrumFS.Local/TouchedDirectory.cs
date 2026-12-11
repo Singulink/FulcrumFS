@@ -95,19 +95,13 @@ internal sealed class TouchedDirectory
         var file = GetMarkerFile(marker);
         var result = file.TryCreateNew();
 
-        switch (result)
-        {
-            case FileCreateResult.Created:
-                return true;
+        // Something has the name, and the result does not say what. Only a file is a marker to whatever lists the directory (see List and HasAny),
+        // so anything else in its place is a marker that could not be created.
+        if (result.Status is FileCreateStatus.AlreadyExists && file.Exists)
+            return false;
 
-            // Something has the name, and the result does not say what. Only a file is a marker to whatever lists the directory (see List and
-            // HasAny), so anything else in its place is a marker that could not be created.
-            case FileCreateResult.AlreadyExists when file.Exists:
-                return false;
-
-            default:
-                throw result.GetException(file)!;
-        }
+        result.ThrowIfFailed();
+        return true;
     }
 
     /// <summary>

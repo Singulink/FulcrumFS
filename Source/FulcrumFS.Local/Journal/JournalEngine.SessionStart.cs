@@ -175,14 +175,7 @@ internal sealed partial class JournalEngine
 
                     if (carry is not null)
                     {
-                        var moved = carry.TryMoveIntoPlace();
-
-                        if (moved is not FileMoveResult.Moved)
-                        {
-                            throw moved.GetException(carry.TemporaryFile, JournalFileName.Carry(carry.Number).GetFile(_directory.Directory)) ??
-                                new IOException("The carry of the session start could not be moved into place.");
-                        }
-
+                        carry.TryMoveIntoPlace().ThrowIfFailed();
                         StepHook?.Invoke(JournalStep.SessionCarryMoved, default);
 
                         // The input is left over by its number from here on. A file that cannot be deleted stays so, and is deleted by whoever

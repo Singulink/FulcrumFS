@@ -183,22 +183,22 @@ internal sealed class JournalCarryWriter : IDisposable
     /// Moves the completed carry into place under its <see cref="Number"/>, with a move that does not overwrite, and then flushes the journal
     /// directory, which is what makes the move durable on Unix.
     /// </summary>
-    /// <returns><see cref="FileMoveResult.Moved"/> if the carry is in place. Any other result means that it is not, that nothing was replaced and
-    /// that the caller's take or run has failed:
+    /// <returns>The outcome of the move. Its status is <see cref="FileMoveStatus.Moved"/> if the carry is in place. Any other status means that it
+    /// is not, that nothing was replaced and that the caller's take or run has failed:
     /// <list type="bullet">
-    /// <item><see cref="FileMoveResult.DestinationExists"/>: a carry of that number is there already, which another instance wrote. It is left as
+    /// <item><see cref="FileMoveStatus.DestinationExists"/>: a carry of that number is there already, which another instance wrote. It is left as
     /// it is.</item>
-    /// <item><see cref="FileMoveResult.SourceNotFound"/> or <see cref="FileMoveResult.SourceDeletePending"/>: the temporary file is gone, which
+    /// <item><see cref="FileMoveStatus.SourceNotFound"/> or <see cref="FileMoveStatus.SourceDeletePending"/>: the temporary file is gone, which
     /// means that the session start or the run of another instance removed it.</item>
-    /// <item>Any other result: the journal directory cannot be reached, or something holds the temporary file.</item>
+    /// <item>Any other status: the journal directory cannot be reached, or something holds the temporary file.</item>
     /// </list>
-    /// <see cref="FileResultExtensions.GetException(FileMoveResult, IAbsoluteFilePath, IAbsoluteFilePath)"/> gets the exception for a result.
+    /// <see cref="FileMoveResult.ThrowIfFailed"/> throws the exception for a status other than <see cref="FileMoveStatus.Moved"/>.
     /// </returns>
     /// <remarks>
     /// <b>This changes the repository by path, and the ownership check that covers it is the caller's:</b> a check that began after the input of
     /// the carry was read. The move also arbitrates by itself, since it replaces nothing.
     /// </remarks>
-    /// <exception cref="IOException">The move failed in a way that none of the results stands for, or the journal directory could not be flushed
+    /// <exception cref="IOException">The move failed in a way that none of the statuses stands for, or the journal directory could not be flushed
     /// after the move, in which case the carry is in place and may not be durable.</exception>
     /// <exception cref="InvalidOperationException">The carry has not been completed, or has been moved already.</exception>
     public FileMoveResult TryMoveIntoPlace()
@@ -212,7 +212,7 @@ internal sealed class JournalCarryWriter : IDisposable
         var file = JournalFileName.Carry(Number).GetFile(_directory);
         var result = TemporaryFile.TryMoveToExclusive(file);
 
-        if (result is FileMoveResult.Moved)
+        if (result.Status is FileMoveStatus.Moved)
         {
             File = file;
             DurableIO.FlushDirectory(_directory);
@@ -225,13 +225,13 @@ internal sealed class JournalCarryWriter : IDisposable
     /// Deletes the temporary file of a carry that is not going to be moved into place, which a caller that gives up while it is the owner does. A
     /// temporary file that is left is removed by the next session start or run.
     /// </summary>
-    /// <returns>What the deletion came to. Does nothing, and returns <see cref="FileDeleteResult.NotFound"/>, once the carry has been moved into
+    /// <returns>What the deletion came to. Does nothing, and returns <see cref="FileDeleteStatus.NotFound"/>, once the carry has been moved into
     /// place.</returns>
-    /// <exception cref="IOException">The deletion failed in a way that none of the results stands for.</exception>
-    public FileDeleteResult DeleteTemporaryFile()
+    /// <exception cref="IOException">The deletion failed in a way that none of the statuses stands for.</exception>
+    public FileDeleteStatus DeleteTemporaryFile()
     {
         Close();
-        return File is null ? TemporaryFile.TryDelete() : FileDeleteResult.NotFound;
+        return File is null ? TemporaryFile.TryDelete().Status : FileDeleteStatus.NotFound;
     }
 
     /// <summary>

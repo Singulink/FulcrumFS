@@ -272,8 +272,8 @@ public sealed class JournalRecordLineReaderTests
         using (var handle = file.OpenHandle(FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
             RandomAccess.Write(handle, "x"u8, RandomAccess.GetLength(handle));
 
-        file.TryMoveToExclusive(renamed).ShouldBe(FileMoveResult.Moved);
-        renamed.TryDelete().ShouldBeOneOf(FileDeleteResult.Deleted, FileDeleteResult.DeletePending);
+        file.TryMoveToExclusive(renamed).Status.ShouldBe(FileMoveStatus.Moved);
+        renamed.TryDelete().Status.ShouldBeOneOf(FileDeleteStatus.Deleted, FileDeleteStatus.DeletePending);
 
         // The record is read as it was when it was opened.
         ReadAll(reader).Count.ShouldBe(3);

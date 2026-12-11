@@ -362,13 +362,7 @@ internal sealed partial class RepoHousekeeping
         // 6.4. ACTS BY PATH: the carry is moved to {n}.carry, where n is the highest number of the input, and the journal directory is flushed.
         //      The check that covers it is the one above. The move arbitrates by itself as well, since it replaces nothing: a carry of that
         //      number that is there already was written by another instance, and the run fails.
-        var moved = carry.TryMoveIntoPlace();
-
-        if (moved is not FileMoveResult.Moved)
-        {
-            throw moved.GetException(carry.TemporaryFile, JournalFileName.Carry(carry.Number).GetFile(listing.Directory)) ??
-                new IOException("The carry of the run could not be moved into place.");
-        }
+        carry.TryMoveIntoPlace().ThrowIfFailed();
 
         result.CarryNumber = carry.Number;
         result.CarryLines = carry.LineCount;
@@ -469,11 +463,7 @@ internal sealed partial class RepoHousekeeping
             var destination = lost.Name.GetFile(_directory.LostDirectory);
             var move = writer.TryMoveTo(destination);
 
-            if (move is FileMoveResult.Moved)
-            {
-                result.LostFilesWritten++;
-            }
-            else if (move is FileMoveResult.DestinationExists)
+            if (move.Status is FileMoveStatus.DestinationExists)
             {
                 // Written already, by a run whose listing this one's did not hold.
                 writer.DeleteTemporaryFile();
@@ -481,7 +471,8 @@ internal sealed partial class RepoHousekeeping
             }
             else
             {
-                throw move.GetException(writer.TemporaryFile, destination) ?? new IOException("A lost file could not be moved into place.");
+                move.ThrowIfFailed();
+                result.LostFilesWritten++;
             }
         }
 
@@ -495,14 +486,7 @@ internal sealed partial class RepoHousekeeping
             var name = JournalWaitingFileName.ForRun(waiting.LatestTime, carryNumber);
             StepHook?.Invoke(RepoHousekeepingStep.WaitingFileMoving, name.ToString());
 
-            var move = PlaceWaitingFile(name, null, writer, out var placed);
-
-            if (move is not FileMoveResult.Moved)
-            {
-                throw move.GetException(writer.TemporaryFile, placed.GetFile(_directory.GetWaitingDayFolder(placed.Time))) ??
-                    new IOException("A waiting file could not be moved into place.");
-            }
-
+            PlaceWaitingFile(name, null, writer).ThrowIfFailed();
             result.WaitingFilesWritten++;
         }
     }
@@ -583,7 +567,7 @@ internal sealed partial class RepoHousekeeping
         try
         {
             StepHook?.Invoke(step, name);
-            return file.TryDelete() is FileDeleteResult.Deleted or FileDeleteResult.NotFound or FileDeleteResult.DeletePending;
+            return file.TryDelete().Status is FileDeleteStatus.Deleted or FileDeleteStatus.NotFound or FileDeleteStatus.DeletePending;
         }
         catch (Exception ex) when (IsFileSystemFailure(ex))
         {

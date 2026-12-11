@@ -263,7 +263,7 @@ internal sealed partial class RepoHousekeeping
                 try
                 {
                     StepHook?.Invoke(RepoHousekeepingStep.WaitingFileMovingFromAhead, name.ToString());
-                    isMoved = PlaceWaitingFile(name.WithTime(_utcNow), name.GetFile(folder), null, out _) is FileMoveResult.Moved;
+                    isMoved = PlaceWaitingFile(name.WithTime(_utcNow), name.GetFile(folder), null).Status is FileMoveStatus.Moved;
                 }
                 catch (Exception ex) when (IsFileSystemFailure(ex))
                 {
@@ -293,28 +293,27 @@ internal sealed partial class RepoHousekeeping
     // Gives a waiting file its place: in the folder of the date of the time in its name, under that name, by a move that does not overwrite. A
     // name that is taken gets the next second, which can be in the folder of the next day. The file is one that the run wrote, which is
     // flushed and whose folder is flushed after the move, or one that is there already and is moved from another folder.
-    private FileMoveResult PlaceWaitingFile(
-        JournalWaitingFileName name, IAbsoluteFilePath? source, JournalRecordFileWriter? writer, out JournalWaitingFileName placed)
+    private FileMoveResult PlaceWaitingFile(JournalWaitingFileName name, IAbsoluteFilePath? source, JournalRecordFileWriter? writer)
     {
-        var move = FileMoveResult.DestinationExists;
+        FileMoveResult move;
+        int attempt = 0;
 
-        for (int attempt = 0; attempt < MaxNameAttempts; attempt++)
+        do
         {
             var destination = name.GetFile(GetOrCreateDayFolder(name.Time.Date));
             move = writer is not null ? writer.TryMoveTo(destination) : source!.TryMoveToExclusive(destination);
 
-            if (move is not FileMoveResult.DestinationExists)
+            if (move.Status is not FileMoveStatus.DestinationExists)
                 break;
 
             name = name.WithTime(name.Time.AddSeconds(1));
         }
-
-        placed = name;
+        while (++attempt < MaxNameAttempts);
 
         // A file that the run wrote is put in place in the consume step, after the day folders were opened, so the listing of its folder does
         // not hold it, and what is known of the folder has to take its time in. A file that is moved from a folder dated ahead of the clock
         // is in place before the folders are opened: the listing of its folder holds it, if the run opens that folder.
-        if (move is FileMoveResult.Moved && writer is not null)
+        if (move.Status is FileMoveStatus.Moved && writer is not null)
         {
             ref var earliest = ref CollectionsMarshal.GetValueRefOrAddDefault(_filedInto, name.Time.Date, out bool exists);
 

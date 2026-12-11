@@ -184,7 +184,7 @@ internal sealed class JournalListing
     /// that counted and the segments that were read are then numbered at or below the new carry, and left over.
     /// </summary>
     /// <param name="carry">The writer of the carry that was written from this listing's input and has been moved into place
-    /// (<see cref="JournalCarryWriter.TryMoveIntoPlace"/> returned <see cref="FileMoveResult.Moved"/>). It is what shows that the input is no
+    /// (<see cref="JournalCarryWriter.TryMoveIntoPlace"/> returned <see cref="FileMoveStatus.Moved"/>). It is what shows that the input is no
     /// longer what counts: without a carry in place above it, deleting the input would delete everything that is pending.</param>
     /// <returns>The number of files that could not be deleted. Each is left over by its number: it is never read again, and whoever lists the
     /// directory next finds it among the <see cref="Leftovers"/> and deletes it when it can be. Nothing has to be done about it.</returns>
@@ -255,7 +255,7 @@ internal sealed class JournalListing
     {
         try
         {
-            return file.TryDelete() is FileDeleteResult.Deleted or FileDeleteResult.NotFound or FileDeleteResult.DeletePending;
+            return file.TryDelete().Status is FileDeleteStatus.Deleted or FileDeleteStatus.NotFound or FileDeleteStatus.DeletePending;
         }
         catch (IOException)
         {

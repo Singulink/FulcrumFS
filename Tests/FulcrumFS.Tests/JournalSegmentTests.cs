@@ -119,6 +119,6 @@ public sealed class JournalSegmentTests
             Should.Throw<IOException>(() => file.OpenStream(FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete).Dispose());
 
         // A later session, of this process or another, removes a segment that is still open here.
-        file.TryDelete().ShouldBeOneOf(FileDeleteResult.Deleted, FileDeleteResult.DeletePending);
+        file.TryDelete().Status.ShouldBeOneOf(FileDeleteStatus.Deleted, FileDeleteStatus.DeletePending);
     }
 }

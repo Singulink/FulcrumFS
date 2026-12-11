@@ -376,7 +376,7 @@ public sealed class JournalListingTests
 
         // After a move that found the name taken: the carry of another instance is there, and this one is not in place.
         h.WriteCarry(5, _empty);
-        carry.TryMoveIntoPlace().ShouldBe(FileMoveResult.DestinationExists);
+        carry.TryMoveIntoPlace().Status.ShouldBe(FileMoveStatus.DestinationExists);
         Should.Throw<InvalidOperationException>(() => listing.DeleteInput(carry));
 
         // With the carry of another listing, though that one is in place.
