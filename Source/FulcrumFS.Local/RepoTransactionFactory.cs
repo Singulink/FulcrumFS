@@ -24,7 +24,8 @@ internal enum RepoTransactionStep
     AddFilesMoved,
 
     /// <summary>
-    /// A commit has staged the transaction and has not made the check that precedes its database commit yet.
+    /// A commit, or <see cref="RepoTransaction.StageAsync"/>, has staged the transaction or found it staged by an earlier call, and has not looked
+    /// at its token again or made the check that precedes a later database commit attempt yet.
     /// </summary>
     Staged,
 
@@ -40,8 +41,8 @@ internal enum RepoTransactionStep
     DatabaseCommitReturned,
 
     /// <summary>
-    /// The journal has made the commit, in the transaction's own session or as a late commit, or the late commit has failed, and the transaction
-    /// has not been freed for its next batch yet.
+    /// The journal has made the commit, in the transaction's own session or as a late commit, or the late commit has failed, or it has refused
+    /// the commit of a stage, and the transaction has not been freed for its next batch yet.
     /// </summary>
     JournalCommitReturned,
 

@@ -206,21 +206,32 @@ internal sealed partial class JournalEngine
     }
 
     /// <summary>
-    /// Records how a database commit attempt that <see cref="TryBeginAttempt"/> started has failed.
+    /// Records how a database commit attempt that <see cref="TryBeginAttempt"/> or the staging started has failed, if the transaction is still
+    /// staged in a session that goes on. For a staging that has ended it does nothing.
     /// </summary>
     /// <param name="transaction">The transaction.</param>
     /// <param name="isDefinite"><see langword="true"/> if the failure proves that the database did not commit: the classifier said so.
     /// <see langword="false"/> for anything else: an exception the classifier does not call definite, a cancellation once the database commit had
     /// been called, no classifier, or a classifier that threw.</param>
     /// <remarks>
+    /// <para>
     /// "Unknown" is never taken back. A staging starts as certainly not committed and stays so while every attempt ends in a definite failure.
     /// One attempt that ends any other way makes it unknown for the rest of the staging, whatever later attempts do: the first attempt can commit
     /// on the server while the client times out, and the retry then fails on a duplicate key precisely because the first one landed. A rollback
-    /// on the strength of that last exception would remove files a committed row references.
+    /// on the strength of that last exception would remove files a committed row references.</para>
+    /// <para>
+    /// The report is made in a hold of the journal lock, which orders it against the check before an attempt and against a rollback: with the
+    /// stage form of the public API it comes from a failure hook on any thread, without the lock of the transaction. A staging that has become
+    /// lost or whose session has ended keeps what it had, so a report that comes after that cannot make it look certainly not committed.
+    /// </para>
     /// </remarks>
     public void ReportAttemptFailed(JournalTransaction transaction, bool isDefinite)
     {
-        // The transaction's own fields: only the caller that drives the transaction reads them, when it rolls back.
+        using var journal = transaction.Session.EnterLock();
+
+        if (transaction.State is not JournalTransactionState.Staged || journal.IsEnded)
+            return;
+
         transaction.AttemptInFlight = false;
 
         if (!isDefinite)

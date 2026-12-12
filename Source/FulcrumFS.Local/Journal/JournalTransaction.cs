@@ -74,9 +74,9 @@ internal enum JournalTransactionState
 /// It holds no list of the files the transaction added: those are in the owner's one set (see <see cref="JournalRegistry"/>), which a rollback
 /// takes them from.</para>
 /// <para>
-/// Threading. <see cref="State"/>, the mark and the note of when an attempt started change only under the journal lock, in
-/// <see cref="JournalEngine"/>. Everything else belongs to the caller that drives the transaction, which serializes its calls: the public
-/// transaction does that with its own lock. Ending a transaction never waits for that lock, so a session start is not held up by a pipeline or by
+/// Threading. <see cref="State"/>, the mark, the note of an attempt and of how it ended, and the acceptance of a rollback change only under the
+/// journal lock, in <see cref="JournalEngine"/>: the report of how an attempt ended can come from a failure hook on any thread. Everything else
+/// belongs to the caller that drives the transaction, which serializes its calls: the public transaction does that with its own lock. Ending a transaction never waits for that lock, so a session start is not held up by a pipeline or by
 /// a database commit that hangs.</para>
 /// </remarks>
 internal sealed class JournalTransaction
@@ -212,28 +212,35 @@ internal sealed class JournalTransaction
     internal long AttemptTimestamp { get; set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether a database commit attempt was started and has not been reported as failed.
+    /// Gets or sets a value indicating whether a database commit attempt was started and has not been reported as failed. Read and set under the
+    /// journal lock.
     /// </summary>
     internal bool AttemptInFlight { get; set; }
 
     /// <summary>
     /// Gets or sets a value indicating whether an attempt since the staging ended in a way that does not prove the database did not commit. It is never
-    /// taken back: an attempt that fails definitely after one whose outcome is unknown may have failed because the first one landed.
+    /// taken back: an attempt that fails definitely after one whose outcome is unknown may have failed because the first one landed. Read and set
+    /// under the journal lock.
     /// </summary>
     internal bool OutcomeUnknown { get; set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether a rollback of the transaction was accepted while it was staged, on the grounds that its database commit
-    /// did not happen: every attempt was known not to have committed, or the caller of the stage object said so. It is set in the hold of the journal
-    /// lock in which the rollback finds the transaction still staged, and is never taken back.
+    /// Gets or sets a value indicating whether a rollback of the staged transaction was accepted on the grounds that its database commit did not
+    /// happen: every attempt was known not to have committed, or the caller of the stage object said so. It is set in the first hold of the
+    /// rollback, before anything else is looked at, and is never taken back.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// From then on no commit is honoured for the transaction, whatever the rollback comes to. That matters when the rollback does not get to
-    /// remove anything, because its line could not be appended or was not confirmed, which ends the session: the next session start then holds
-    /// the transaction as lost if it does not read that line. A commit of a lost transaction is otherwise honoured, because its database commit
-    /// may have been in flight. Here none can have been, so such a commit is a caller that contradicts itself, and honoured it would carry out
-    /// the deletions of a transaction that was rolled back. A transaction that became lost without such a rollback (it was over age, it was
-    /// disposed of with an outcome that is unknown, or its session ended) keeps the right. Read and set under the journal lock.
+    /// remove anything, because its line could not be appended or was not confirmed, which ends the session, or because the session had ended
+    /// before it: the next session start then holds the transaction as lost if it does not read a line of the rollback. A commit of a lost
+    /// transaction is otherwise honoured, because its database commit may have been in flight. Here none can have been, so such a commit is a
+    /// caller that contradicts itself, and honoured it would carry out the deletions of a transaction whose database commit did not happen.</para>
+    /// <para>
+    /// It is set also by a rollback on those grounds that finds the staging lost already, by the end of its session or by a run: the rollback
+    /// then does nothing else. Only the stage form of the public API can commit a staging after a rollback of the transaction, and the grounds
+    /// are what the caller knew, not how far the journal had got. A transaction that became lost and was given no such rollback (it was over age,
+    /// it was disposed of with an outcome that is unknown, or its session ended) keeps the right. Read and set under the journal lock.</para>
     /// </remarks>
     internal bool RollbackAccepted { get; set; }
 

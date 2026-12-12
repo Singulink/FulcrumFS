@@ -10,8 +10,9 @@ namespace FulcrumFS;
 /// <see cref="CommitAsync(Func{CancellationToken, Task}, CancellationToken)"/>, so the library always knows whether a database commit was attempted,
 /// and a rollback or a dispose never has to guess: a transaction that is not staged is rolled back; a staged one is rolled back if every database
 /// commit attempt since its staging is known not to have committed; a staged one of which that is not known becomes lost, and its files are
-/// indeterminate until a housekeeping run resolves them. <see cref="CommitWithoutDatabaseAsync"/> is for a caller that has no database commit at
-/// all.</para>
+/// indeterminate until a housekeeping run resolves them. <see cref="StageAsync"/> is for a framework that owns the database commit and offers
+/// only hooks around it: the stage it hands out says what became of the database commit. <see cref="CommitWithoutDatabaseAsync"/> is for a
+/// caller that has no database commit at all.</para>
 /// <para>
 /// <b>It enters the journal lazily.</b> Beginning a transaction does no I/O. The first add, deletion or staging of each batch makes sure of the
 /// repository lock and only then begins the journal transaction of the batch: a session start, which every take of the lock makes, ends every
@@ -47,8 +48,8 @@ namespace FulcrumFS;
 /// confirmed flush of its line), the removal of the group of an add that failed or was discarded (none, and why none is needed), and the working
 /// directories of an add (none: see <see cref="RepoFileAdd"/>).</para>
 /// <para>
-/// <b>What is not built here</b> and has its seam marked: the stage object, the events, and removal at commit with the lock between commits and
-/// an attach. Internal until the change-over of the public types.</para>
+/// <b>What is not built here</b> and has its seam marked: the events, and removal at commit with the lock between commits and an attach.
+/// Internal until the change-over of the public types.</para>
 /// </remarks>
 internal sealed partial class RepoTransaction : IAsyncDisposable
 {
@@ -65,6 +66,11 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
     // The journal transaction of the current batch, or null while the transaction has not entered the journal: before its first add or deletion, and
     // after each commit that succeeded. Read and written under the transaction's lock.
     private JournalTransaction? _journal;
+
+    // The stage that StageAsync handed out for the current staging, while it is open, or null. It is cleared when the staging ends through a call
+    // on the transaction or the stage; a staging that ended by the end of its session or by a run keeps it, and the transaction is finished then.
+    // Read and written under the transaction's lock.
+    private RepoTransactionStage? _stage;
 
     // Why the transaction is finished, where a call on it finished it or found it finished, or NotEnded. A transaction whose session ended, or that
     // a run ended as lost, has no reason here until a call on it has met that: the state of its journal transaction says how it ended. Written
@@ -171,7 +177,8 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
     /// <item><b>Not staged:</b> rolled back, since no database commit can have referenced its files.</item>
     /// <item><b>Staged, and no attempt can have committed</b> (the database commit was never called, or every attempt since the staging ended in
     /// an exception that the classifier called definite): rolled back. No group is removed before the line that begins the rollback has had its
-    /// confirmed flush, which the call waits for whatever the token says.</item>
+    /// confirmed flush, which the call waits for whatever the token says. With the stage form an attempt is noted each time the stage is asked
+    /// for, and it ends with a failure reported through the stage; one that is given no report counts as unknown.</item>
     /// <item><b>Staged, anything else:</b> lost. A line says so, and its files are indeterminate until a run resolves them.</item>
     /// <item><b>Committed,</b> with nothing added or deleted since: nothing to do. The commit stands.</item>
     /// <item><b>Its session has ended:</b> nothing is done and nothing is written. The journal decides at the next session start: a transaction
@@ -181,6 +188,10 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
     /// <b>In every case the transaction object is finished:</b> it can be used again only after a commit that succeeded, and a rollback ends
     /// that, whatever it found to undo. So a catch block that rolls back, or no catch block at all, is safe in every case. On a transaction that
     /// is finished already the call does nothing and does not throw.</para>
+    /// <para>
+    /// <b>A stage that is open ends with the rollback.</b> A rollback of a staging that was known not to have committed is accepted on those
+    /// grounds whatever it comes to, also when the session or the staging had ended before it: the stage commits nothing after it. A staging
+    /// that the rollback finds may have committed keeps its right to a late commit through its stage.</para>
     /// <para>
     /// <b>No take of the repository lock is made, and none is waited for.</b> A take starts a session, and all that a new session does for this
     /// transaction is end it.</para>
@@ -195,7 +206,7 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
 
         try
         {
-            return await EndCoreAsync(RepoTransactionEndReason.RolledBack, cancellationToken).ConfigureAwait(false);
+            return await EndCoreAsync(RepoTransactionEndReason.RolledBack, callerKnowsNotCommitted: false, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -237,7 +248,7 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
 
         try
         {
-            await EndCoreAsync(RepoTransactionEndReason.Disposed, CancellationToken.None).ConfigureAwait(false);
+            await EndCoreAsync(RepoTransactionEndReason.Disposed, callerKnowsNotCommitted: false, CancellationToken.None).ConfigureAwait(false);
         }
         catch
         {
@@ -250,15 +261,20 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
         }
     }
 
-    // MUST BE CALLED WITHIN THE TRANSACTION'S LOCK. Ends the transaction as a rollback and a dispose do.
+    // MUST BE CALLED WITHIN THE TRANSACTION'S LOCK. Ends the transaction as a rollback and a dispose do, and as the rollback of a stage does,
+    // which rolls a staged transaction back on the caller's word that the database did not commit (callerKnowsNotCommitted).
     //
     // ACTS BY PATH, inside the journal: the groups of the files that the transaction added are removed. What covers that is the journal's to see
     // to, and it does (see JournalEngine.RollbackAsync): nothing, for a transaction that was never staged, whose files nothing references and which
     // another owner rolls back as well; and the confirmed flush of the line that begins the rollback, for a staged one. No take of the lock is
     // made here, and of a transaction whose session has ended nothing is removed at all.
-    private async ValueTask<JournalRollbackResult> EndCoreAsync(RepoTransactionEndReason reason, CancellationToken cancellationToken)
+    private async ValueTask<JournalRollbackResult> EndCoreAsync(
+        RepoTransactionEndReason reason, bool callerKnowsNotCommitted, CancellationToken cancellationToken)
     {
         var journal = _journal;
+
+        // A stage that is open ends with the staging: the transaction is finished whatever the rollback comes to.
+        _stage = null;
 
         if (journal is null)
         {
@@ -272,16 +288,22 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
             return new(JournalRollbackOutcome.RolledBack);
         }
 
-        // A transaction that is finished already, because its session has ended or a run ended it as lost, keeps the reason that says so.
         bool wasFinished = EndedBy is not null || journal.IsFinished;
 
         // Before the journal is called: a rollback finishes the transaction for its caller whatever it comes to, and also if it throws. And a
         // look from outside the transaction's lock never finds the journal's state ahead of the reason.
+        //
+        // A transaction that is finished already, because its session has ended or a run ended it as lost, keeps the reason that says so. That
+        // reason is noted here, as for every call that finds the transaction finished: the object stays finished after this call, also if a
+        // stage then commits the staging late, which frees only a transaction that no call has ended.
         if (!wasFinished)
             EndedBy = reason;
+        else
+            EndedBy ??= GetEndReason(journal) ?? reason;
 
-        // The journal does nothing for a transaction that is finished or whose session has ended, and says how it ended.
-        var result = await _engine.RollbackAsync(journal, callerKnowsNotCommitted: false, cancellationToken).ConfigureAwait(false);
+        // The journal does nothing for a transaction that is finished or whose session has ended, and says how it ended. A rollback of a staged
+        // transaction on the grounds that it did not commit is accepted all the same, so that no commit is honoured for it after this call.
+        var result = await _engine.RollbackAsync(journal, callerKnowsNotCommitted, cancellationToken).ConfigureAwait(false);
 
         if (!wasFinished && (result.IsLeftToRun || result.FilesAreIndeterminate))
             _owner.NoteRunDue(RepoRunDue.LeftByOperation);
@@ -442,9 +464,10 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
             throw new RepoTransactionFinishedException(reason);
     }
 
+    // A transaction with an open stage is staged, also one whose batch has nothing in it and is therefore not in the journal.
     private void ThrowIfStaged()
     {
-        if (_journal is { State: JournalTransactionState.Staged })
+        if (_stage is not null || _journal is { State: JournalTransactionState.Staged })
         {
             throw new InvalidOperationException(
                 "Nothing can be added to or deleted through a transaction while it is staged. Commit it again or roll it back.");

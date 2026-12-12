@@ -49,6 +49,12 @@ internal sealed partial class JournalEngine
     /// the next session start: a transaction that was not staged is rolled back, and a staged one is lost.</item>
     /// </list>
     /// <para>
+    /// <b>A rollback that is asked for on the grounds that the database commit did not happen is accepted whatever it comes to</b> (see
+    /// <see cref="JournalTransaction.RollbackAccepted"/>): every attempt since the staging is known not to have committed, or the caller says
+    /// so. That holds also when the session had ended, or the staging had become lost, before the rollback: it then does nothing else, and no
+    /// commit is honoured for the transaction after it. A rollback that finds that a database commit may have happened accepts nothing, and the
+    /// transaction keeps its right to a late commit.</para>
+    /// <para>
     /// <b>ACTS BY PATH: the groups of the files that the transaction added are removed,</b> each by the host under the file's lock, which is
     /// what orders the removal against an add of the same transaction that is still in flight. The rollback takes its files from the set, and
     /// reads nothing from disk.</para>
@@ -89,7 +95,7 @@ internal sealed partial class JournalEngine
         _ => JournalRollbackOutcome.AlreadyRolledBack,
     };
 
-    // The first hold of a rollback, on the transaction's own session: the mark is read, the rollback is accepted, and U, B or L is appended in
+    // The first hold of a rollback, on the transaction's own session: the rollback is accepted, the mark is read, and U, B or L is appended in
     // it, with the change in memory that belongs to the line. So a run cannot mark a transaction whose groups are already being removed
     // directly, and no database commit attempt starts between the decision that a transaction is lost and its L.
     private RollbackRoute TryBeginRollback(
@@ -104,6 +110,17 @@ internal sealed partial class JournalEngine
         using var journal = transaction.Session.EnterLock();
 
         var state = transaction.State;
+        bool isStaged = state is JournalTransactionState.Staged;
+        bool isKnownNotCommitted = callerKnowsNotCommitted || transaction.IsKnownNotCommitted;
+
+        // The rollback of a staging that is known not to have committed is accepted here, before anything else is looked at, so that no commit
+        // is honoured for the transaction after it, whatever it comes to: also when the session has ended, which leaves the rest to the next
+        // session start, and also when the staging has become lost meanwhile, by the end of its session or by a run, in which case the rollback
+        // does nothing else. No attempt can be in flight for it, so a commit that still comes is a caller that contradicts itself, and honoured
+        // it could carry out the deletions of a transaction whose database commit did not happen. A staging that is lost and never returned as
+        // staged had no database commit, and none is honoured for it anyway.
+        if (isKnownNotCommitted && (isStaged || (state is JournalTransactionState.Lost && transaction.IsStagingConfirmed)))
+            transaction.RollbackAccepted = true;
 
         if (state > JournalTransactionState.Staged)
         {
@@ -119,19 +136,12 @@ internal sealed partial class JournalEngine
             return RollbackRoute.Done;
         }
 
-        bool isStaged = state is JournalTransactionState.Staged;
-
-        if (isStaged && !callerKnowsNotCommitted && !transaction.IsKnownNotCommitted)
+        if (isStaged && !isKnownNotCommitted)
         {
             // A database commit may have happened, and one may still be in flight: lost, never rolled back.
             result = new(TryMakeLostLocked(transaction.Session, transaction) ? JournalRollbackOutcome.BecameLost : JournalRollbackOutcome.SessionEnded);
             return RollbackRoute.Done;
         }
-
-        // The rollback of a staged transaction is accepted here, before anything of it can fail. No attempt can still be in flight, so from this
-        // hold on a commit for the transaction is a caller that contradicts itself, and none is honoured.
-        if (isStaged)
-            transaction.RollbackAccepted = true;
 
         if (!transaction.HasLines)
         {

@@ -1,7 +1,8 @@
 namespace FulcrumFS;
 
 /// <content>
-/// Staging, the commit around the application's database commit, the commit with no database commit, and the classifier.
+/// Staging, the commit around the application's database commit, the commit with no database commit, and the classifier. The stage form is in
+/// RepoTransaction.Stage.cs.
 /// </content>
 internal sealed partial class RepoTransaction
 {
@@ -65,7 +66,9 @@ internal sealed partial class RepoTransaction
     /// being staged, or a run ended it as lost. The database commit was not run.</exception>
     /// <exception cref="RepoTransactionStagingException">The repository lock could not be had within the usual access wait. The database commit
     /// was not run, and the transaction is as it was before the call: open, or staged if an earlier call had staged it.</exception>
-    /// <exception cref="InvalidOperationException">The database commit of the transaction is running already.</exception>
+    /// <exception cref="InvalidOperationException">The database commit of the transaction is running already, or the transaction has a stage
+    /// open (see <see cref="StageAsync"/>), whose staging is committed or rolled back through the stage. The database commit was not run.
+    /// </exception>
     public ValueTask<JournalCommitResult> CommitAsync(Func<CancellationToken, Task> databaseCommit, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(databaseCommit);
@@ -108,7 +111,7 @@ internal sealed partial class RepoTransaction
     /// <exception cref="RepoTransactionStagingException">The repository lock could not be had within the usual access wait. The transaction is as
     /// it was before the call.</exception>
     /// <exception cref="InvalidOperationException">The transaction is staged: a database commit was attempted for it. It stays staged, and can be
-    /// committed through <see cref="CommitAsync(Func{CancellationToken, Task}, CancellationToken)"/> or rolled back.</exception>
+    /// committed through <see cref="CommitAsync(Func{CancellationToken, Task}, CancellationToken)"/> or its stage, or rolled back.</exception>
     public ValueTask<JournalCommitResult> CommitWithoutDatabaseAsync(CancellationToken cancellationToken = default)
     {
         return CommitCoreAsync<object?>(null, null, cancellationToken);
@@ -123,6 +126,14 @@ internal sealed partial class RepoTransaction
         try
         {
             ThrowIfFinished();
+
+            // While a stage is open, the staging is ended through the stage: a database commit run here would be one more attempt that the
+            // framework which holds the stage knows nothing of.
+            if (_stage is not null)
+            {
+                throw new InvalidOperationException(
+                    "The transaction has a stage open: its staging is committed or rolled back through the stage, not by a commit of the transaction.");
+            }
 
             var journal = _journal;
 
@@ -160,7 +171,7 @@ internal sealed partial class RepoTransaction
             if (journal.State is JournalTransactionState.Open)
             {
                 isAttemptBegun = databaseCommit is not null;
-                await StageAsync(journal, isAttemptBegun, cancellationToken).ConfigureAwait(false);
+                await StageJournalAsync(journal, isAttemptBegun, cancellationToken).ConfigureAwait(false);
             }
 
             _factory.StepHook?.Invoke(RepoTransactionStep.Staged, this);
@@ -207,15 +218,7 @@ internal sealed partial class RepoTransaction
                 return result;
             }
 
-            // What the commit leaves for a run: its lines, which only a run consumes. A commit whose late commit failed has left a lost
-            // transaction, which a run resolves.
-            if (journal.HasLines)
-                _owner.NoteRunDue(RepoRunDue.LeftByOperation);
-
-            // SEAM (removal at commit, slice B7): made here, for a commit whose line is confirmed, from the deletions that the journal
-            // transaction still holds in memory.
-
-            return Committed(result);
+            return Committed(journal, result);
         }
         finally
         {
@@ -223,10 +226,27 @@ internal sealed partial class RepoTransaction
         }
     }
 
-    // A commit that succeeded leaves the transaction empty and free for its next batch, unless a dispose came while the database commit ran.
+    // What a commit that stands does next, in either form, before the transaction is freed for its next batch.
+    private JournalCommitResult Committed(JournalTransaction journal, JournalCommitResult result)
+    {
+        // What the commit leaves for a run: its lines, which only a run consumes. A commit whose late commit failed has left a lost transaction,
+        // which a run resolves.
+        if (journal.HasLines)
+            _owner.NoteRunDue(RepoRunDue.LeftByOperation);
+
+        // SEAM (removal at commit, slice B7): made here, for a commit whose line is confirmed, from the deletions that the journal transaction
+        // still holds in memory.
+
+        return Committed(result);
+    }
+
+    // A commit that succeeded leaves the transaction empty and free for its next batch, unless a call on it has finished it, as a rollback or a
+    // dispose of a staged transaction does, after which a stage can still commit the staging late; or a dispose came while the database commit
+    // ran, which finishes it now.
     private JournalCommitResult Committed(JournalCommitResult result)
     {
-        _journal = null;
+        if (EndedBy is null)
+            _journal = null;
 
         if (_disposeRequested.IsSet)
             EndedBy = RepoTransactionEndReason.Disposed;
@@ -250,12 +270,10 @@ internal sealed partial class RepoTransaction
     //
     // With a database commit to follow, the staging begins the first database commit attempt itself, in the hold of the journal lock in which
     // it is confirmed: its confirmed flush is the ownership check of that one attempt. The journal keeps nothing of it beyond that hold, so a
-    // call that staged and did not run its database commit leaves no cover for the next call.
-    //
-    // SEAM (the stage object): this is the staging that StageAsync of the public transaction makes before it hands the stage object out,
-    // with the first attempt begun. Each time the stage is asked for again, the attempt is begun through BeginAttempt, which makes its own
-    // ownership check.
-    private async ValueTask StageAsync(JournalTransaction journal, bool beginsAttempt, CancellationToken cancellationToken)
+    // call that staged and did not run its database commit leaves no cover for the next call. The stage form stages in the same way before it
+    // hands its stage out, and each later call for the same staging begins its attempt through BeginAttempt, which makes its own ownership
+    // check.
+    private async ValueTask StageJournalAsync(JournalTransaction journal, bool beginsAttempt, CancellationToken cancellationToken)
     {
         var result = beginsAttempt
             ? await _engine.StageAndBeginAttemptAsync(journal, cancellationToken).ConfigureAwait(false)
@@ -301,7 +319,8 @@ internal sealed partial class RepoTransaction
     // when the attempt started: the transaction is still staged, its session has not ended, and the instance is still the owner by a check
     // made now. Only the attempt that a staging begins itself has the confirmed flush of that staging for its ownership check. Once a
     // transaction is lost, or its session has ended, no further database commit is started for it, which is what bounds the wait before a
-    // lost transaction is put to the database.
+    // lost transaction is put to the database. With the stage form it is made each time the stage is asked for again, for an attempt that
+    // the library does not see.
     private void BeginAttempt(JournalTransaction journal)
     {
         if (_engine.TryBeginAttempt(journal) is not JournalAttemptResult.Started)
@@ -335,7 +354,7 @@ internal sealed partial class RepoTransaction
                 // A dispose came while the delegate ran. It is made here, and must not replace the exception of the database.
                 try
                 {
-                    await EndCoreAsync(RepoTransactionEndReason.Disposed, CancellationToken.None).ConfigureAwait(false);
+                    await EndCoreAsync(RepoTransactionEndReason.Disposed, callerKnowsNotCommitted: false, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch
                 {

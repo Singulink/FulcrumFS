@@ -345,7 +345,9 @@ public sealed class JournalEngineRollbackTests
 
         // The journal decides at the next session start. A take here would start a session whose only effect on this transaction is to end it.
         (result.Outcome, takes, h.Host.Removals.Count).ShouldBe((JournalRollbackOutcome.SessionEnded, 0, 0));
-        (h.Kinds(transaction), transaction.State, transaction.RollbackAccepted).ShouldBe((before, staged ? JournalTransactionState.Staged : JournalTransactionState.Open, false));
+
+        // A staged transaction with no attempt noted is known not to have committed, so its rollback is accepted even though it did nothing.
+        (h.Kinds(transaction), transaction.State, transaction.RollbackAccepted).ShouldBe((before, staged ? JournalTransactionState.Staged : JournalTransactionState.Open, staged));
         h.Main.FilesOf(transaction).ShouldBe(files, ignoreOrder: true);
         files.ShouldAllBe(f => h.HasGroup(f));
 
@@ -355,6 +357,10 @@ public sealed class JournalEngineRollbackTests
         // Not staged is rolled back, and staged is lost.
         h.StateOf(transaction).ShouldBe(staged ? JournalReadState.Lost : JournalReadState.Ended);
         files.ShouldAllBe(f => h.HasGroup(f) == staged);
+
+        // A commit that still arrives is refused when the rollback was accepted.
+        if (staged)
+            (await h.Engine.CommitAsync(transaction)).Outcome.ShouldBe(JournalCommitOutcome.TransactionEnded);
     }
 
     [TestMethod]

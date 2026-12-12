@@ -56,9 +56,10 @@ internal enum JournalRollbackOutcome
 
     /// <summary>
     /// The transaction was staged and is lost: its files are kept and are indeterminate until a run resolves them. That is what a rollback comes to
-    /// when a database commit attempt may have committed, and when a run had ended the transaction as lost before the rollback could act. The
-    /// transaction is <see cref="JournalTransactionState.Lost"/>, and a commit that still arrives for it is honoured, because a database commit
-    /// may have been in flight.
+    /// when a database commit attempt may have committed, and when a run or the end of its session had ended the transaction as lost before the
+    /// rollback could act. The transaction is <see cref="JournalTransactionState.Lost"/>, and a commit that still arrives for it is honoured,
+    /// because a database commit may have been in flight; not if the rollback was asked for on the grounds that it did not commit (see
+    /// <see cref="JournalTransaction.RollbackAccepted"/>).
     /// </summary>
     BecameLost,
 
