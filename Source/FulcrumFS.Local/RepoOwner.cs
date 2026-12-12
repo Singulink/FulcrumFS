@@ -77,7 +77,8 @@ internal enum RepoOwnerStep
 /// <b>What it is made of.</b> A <see cref="RepoLayout"/> (the paths, and the creation of a new repository), the lock file and the session file while
 /// the lock is held, the journal (<see cref="JournalEngine"/>), the groups with their whole-file delete marker (<see cref="RepoGroups"/>), the working directory
 /// (<see cref="RepoTempDirectory"/>) and the in-process lock of each file (<see cref="FileLocks"/>). It implements <see cref="IJournalHost"/>. It runs no
-/// pipeline and raises no event: transactions, runs and the public repository are built over it.</para>
+/// pipeline: transactions, runs and the public repository are built over it. It holds the events of the instance (<see cref="Events"/>), which the
+/// operations over it raise, and raises none from inside its own work.</para>
 /// <para>
 /// <b>The take.</b> A take is everything from opening the lock file to a session that has started. It belongs to the instance and not to a caller:
 /// there is one at a time, it runs by itself, and every operation that needs the lock waits for the one that is under way, with a bound of its own
@@ -99,9 +100,10 @@ internal enum RepoOwnerStep
 /// operation take it again.</para>
 /// <para>
 /// <b>What it hands on.</b> What a session start found, and each report of a file of the journal that holds damage or cannot be read, is queued
-/// as a <see cref="RepoOwnerNotice"/> and never raised from where it was found. A file is queued once for each kind of report however often it
-/// is reported, and the notice of a session start has a place that no number of reports can take. That something is left for a housekeeping
-/// run is noted with <see cref="NoteRunDue"/>.</para>
+/// as a <see cref="RepoOwnerNotice"/> and never raised from where it was found: the next operation that finishes its own work raises it (see
+/// <see cref="RepoEvents.RaiseQueued"/>). A file is queued once for each kind of report however often it is reported, and the notice of a session
+/// start has a place that no number of reports can take. That something is left for a housekeeping run is noted with <see cref="NoteRunDue"/>.
+/// </para>
 /// <para>
 /// <b>The floor of free space.</b> An add is refused while the volume of the repository is short of space (see
 /// <see cref="EnsureFreeSpaceForAdd"/>). The owner holds the reading, which adds share.</para>
@@ -214,7 +216,14 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
         Temp = new RepoTempDirectory(Layout.TempDirectory);
         Groups = new RepoGroups(Layout, Temp);
         Journal = new JournalEngine(Layout.Journal, this, timeProvider, options.Journal ?? new JournalEngineOptions());
+        Events = new RepoEvents(this);
     }
+
+    /// <summary>
+    /// Gets the events of the instance, which the operations over the owner raise once their own work is done: what the owner has queued, and their
+    /// own (the plan's 15.1).
+    /// </summary>
+    public RepoEvents Events { get; }
 
     /// <summary>
     /// Gets the layout of the repository.
@@ -360,8 +369,8 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     internal JournalSession? JournalSession => _hold?.Journal;
 
     /// <summary>
-    /// Takes the next notice that is queued, if there is one. An operation calls this once its own work is done and its locks are given up, and raises
-    /// the event that belongs to each notice.
+    /// Takes the next notice that is queued, if there is one. The events of the instance take the notices once an operation's own work is done and its
+    /// locks are given up, and raise the event that belongs to each (see <see cref="RepoEvents.RaiseQueued"/>).
     /// </summary>
     /// <remarks>
     /// <para>
@@ -501,6 +510,11 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     /// <para>
     /// <b>A dispose of an instance that is disposed already</b> waits for the dispose that is under way to give the lock up, so that the lock is
     /// free when any dispose made from outside a callback has returned.</para>
+    /// <para>
+    /// <b>Once the lock is given up, what is still queued is raised</b> (see <see cref="RepoEvents.RaiseQueued"/>). A dispose never throws a
+    /// handler's exception (the plan's 15.1 rule 5): it is caught and waits for the next run's result, which an instance that has been disposed
+    /// never makes. A dispose that waits for another returns once the lock is given up, which can be before those handlers have returned, so
+    /// a handler that disposes the instance again does not wait for itself.</para>
     /// </remarks>
     public async ValueTask DisposeAsync()
     {
@@ -586,6 +600,10 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
         hold?.Release();
 
         _disposed!.TrySetResult();
+
+        // The dispose's work is done and nothing of the instance is held. Raised after the disposes that wait for this one are let go, so that
+        // a handler that disposes the instance again does not wait for itself. Never throws.
+        Events.RaiseQueued();
     }
 
     /// <summary>

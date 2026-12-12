@@ -113,7 +113,8 @@ internal enum RepoResolutionSkipReason
 
 /// <summary>
 /// What one housekeeping run did and what state it left the repository in (the plan's 7.8). Every run that started has one: it is kept as the last
-/// run (see <see cref="RepoHousekeeping.LastRun"/>) and handed to the event that reports the run (see <see cref="RepoHousekeeping.RunCompleted"/>).
+/// run (see <see cref="RepoHousekeeping.LastRun"/>) and handed to the event that reports the run (see
+/// <see cref="RepoEvents.HousekeepingRunCompleted"/>).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -127,7 +128,7 @@ internal enum RepoResolutionSkipReason
 /// also for a run that did not get to its steps.</para>
 /// <para>
 /// The result is filled before it is kept as the last run and does not change afterwards, except for <see cref="EventHandlerExceptions"/>, which
-/// is filled before the event that reports the run is raised.</para>
+/// is filled once the run has raised what was queued, before the event that reports the run is raised.</para>
 /// </remarks>
 internal sealed class RepoRunResult
 {
@@ -387,10 +388,19 @@ internal sealed class RepoRunResult
     // Handlers.
 
     /// <summary>
-    /// Gets or sets the exceptions that event handlers threw during the run, and outside a run since the previous one (the plan's 15.1).
+    /// Gets or sets the exceptions that event handlers threw during the run, and outside a run since the previous one (the plan's 15.1): those that
+    /// waited, and then those of the handlers of what the run raised as queued.
     /// </summary>
     /// <remarks>
-    /// SEAM (events, slice A3): whoever raises the events fills it, before the event that reports the run is raised.
+    /// <para>
+    /// <b>During the run</b> means while the run raised what was queued, once it had passed its turn on. <b>Outside a run</b> means a handler of an
+    /// event that an operation or a dispose raised as queued, and of the event that reports a run. Such an exception waits, and the first run that
+    /// fills this list after it was caught takes it, with every other that waits: each is listed in exactly one result. The list is filled before
+    /// the event that reports the run is raised, so an exception from a handler of that event is listed in a later result.</para>
+    /// <para>
+    /// <b>"The next run" is the next to fill its list,</b> which is not always the next in the order of the runs: the reports of two runs can
+    /// overlap (see <see cref="RepoEvents.HousekeepingRunCompleted"/>). At most <see cref="RepoEvents.MaxWaitingExceptions"/> wait. An instance
+    /// that has been disposed makes no run, so what waits after its last run is not listed.</para>
     /// </remarks>
     public IReadOnlyList<Exception> EventHandlerExceptions { get; internal set; } = [];
 }

@@ -101,8 +101,8 @@ internal sealed class RepoTransactionFactory
     /// Gets the last exception that the classifier threw instead of answering, or <see langword="null"/> if it never did.
     /// </summary>
     /// <remarks>
-    /// SEAM (events): the commit that asked the classifier throws the database's own exception, so it cannot carry this one. Whoever builds the
-    /// events reports it from here.
+    /// The commit that asked the classifier throws the database's own exception, so it cannot carry this one. Each run's result reports it from
+    /// here, with the count (the plan's 7.8); it is not an event.
     /// </remarks>
     public Exception? LastClassifierFailure => Volatile.Read(ref _lastClassifierFailure);
 

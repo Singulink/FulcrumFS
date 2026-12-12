@@ -123,6 +123,9 @@ public sealed class RepoStressTests
         // The unit of work of each transaction that a worker has under way, for the hook of the factories.
         private readonly ConcurrentDictionary<RepoTransaction, Unit> _unitsByTransaction = new();
 
+        // What the operations of the two instances raised as queued: an operation takes the reports of damage off the queue as it raises them.
+        private readonly ConcurrentQueue<RepoOwnerNotice> _raised = new();
+
         private RepoOwner _first = null!;
         private RepoOwner _second = null!;
         private RepoHousekeeping _firstRun = null!;
@@ -186,6 +189,9 @@ public sealed class RepoStressTests
             _firstRun = new RepoHousekeeping(_first, TimeProvider.System, RepoRemovalRule.Manual);
             _secondRun = new RepoHousekeeping(_second, TimeProvider.System, RepoRemovalRule.Manual);
 
+            _first.Events.CorruptionDetected = _raised.Enqueue;
+            _second.Events.CorruptionDetected = _raised.Enqueue;
+
             var options = new RepoTransactionOptions { IsDefiniteDatabaseCommitFailure = RepoTransactionTestHarness.DatabaseFailure.IsDefinite };
 
             _firstFactory = new RepoTransactionFactory(_first, options) { StepHook = OnTransactionStep };
@@ -213,11 +219,11 @@ public sealed class RepoStressTests
             _violations.ShouldBeEmpty();
             HasDoneEnough().ShouldBeTrue("the test did too little to show anything: " + Counts());
 
-            var notices = RepoOwnerTestHarness.DrainNotices(_first);
-            notices.AddRange(RepoOwnerTestHarness.DrainNotices(_second));
-
+            // A dispose raises what is still queued.
             await _first.DisposeAsync();
             await _second.DisposeAsync();
+
+            var notices = _raised.ToList();
 
             // Whoever opens the repository next, and its first run, finish everything that was left.
             await using var next = _h.NewRealTimeOwner(RepoOwnerTestHarness.Timeout);

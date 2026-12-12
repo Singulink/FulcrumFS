@@ -17,7 +17,7 @@ public sealed class RepoHousekeepingContractTests
     public async Task Call_MakesARun_WhoseResultIsHandedToTheEvent_KeptAsTheLastRun_AndReturned()
     {
         await using var h = await CreateAsync();
-        var reports = new Reports(h.Run);
+        var reports = new Reports(h.Owner);
         var deleted = h.CreateFile();
 
         h.Run.LastRun.ShouldBeNull();
@@ -57,7 +57,7 @@ public sealed class RepoHousekeepingContractTests
         await using var h = await CreateAsync();
         await using var other = h.Owners.NewOwner(accessWait: TimeSpan.FromSeconds(1));
         var run = new RepoHousekeeping(other, h.Time, RepoRemovalRule.Manual);
-        var reports = new Reports(run);
+        var reports = new Reports(other);
 
         // The first owner holds the lock: an unreachable repository is an outcome, not an exception.
         var first = await run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
@@ -163,7 +163,7 @@ public sealed class RepoHousekeepingContractTests
     public async Task Call_WhileARunHasTheTurn_WaitsForIt_AndThenMakesItsOwn()
     {
         await using var h = await CreateAsync();
-        var reports = new Reports(h.Run);
+        var reports = new Reports(h.Owner);
         var gate = h.HoldAt(RepoHousekeepingStep.CheckedAndFinished);
 
         var first = h.Run.RunAsync(RepoRunCutOff.None);
@@ -187,7 +187,7 @@ public sealed class RepoHousekeepingContractTests
     public async Task Calls_ThatComeWhileARunHasTheTurn_JoinAWaitingCallWithTheSameCutOff_AndTakeTurnsInTheOrderTheyWereCalled()
     {
         await using var h = await CreateAsync();
-        var reports = new Reports(h.Run);
+        var reports = new Reports(h.Owner);
         var steps = h.RecordSteps();
         var gate = h.HoldAt(RepoHousekeepingStep.CheckedAndFinished);
 
@@ -235,7 +235,7 @@ public sealed class RepoHousekeepingContractTests
     public async Task ScheduledRun_StartsNothingWhileARunHasTheTurn_AndACallWaitsForAScheduledRunThatHasIt()
     {
         await using var h = await CreateAsync();
-        var reports = new Reports(h.Run);
+        var reports = new Reports(h.Owner);
         var gate = h.HoldAt(RepoHousekeepingStep.CheckedAndFinished);
 
         var call = h.Run.RunAsync(RepoRunCutOff.None);
@@ -270,7 +270,7 @@ public sealed class RepoHousekeepingContractTests
     public async Task ScheduledRun_OnAnInstanceThatDoesNotHoldTheLock_EndsAsNotOwner_TakesNothing_AndIsKeptAsTheLastRun()
     {
         await using var h = await CreateAsync();
-        var reports = new Reports(h.Run);
+        var reports = new Reports(h.Owner);
 
         RepoOwnerTestHarness.FailHealthCheck(h.Owner);
 
@@ -293,7 +293,7 @@ public sealed class RepoHousekeepingContractTests
     public async Task ScheduledRun_OnADisposedInstance_HasNoResult_AndLeavesTheLastRunAsItWas()
     {
         var h = await CreateAsync();
-        var reports = new Reports(h.Run);
+        var reports = new Reports(h.Owner);
 
         var last = await CallAsync(h, RepoRunCutOff.None);
 
@@ -311,7 +311,7 @@ public sealed class RepoHousekeepingContractTests
     public async Task Run_WhoseOnlyCallerLeavesBetweenTwoSteps_EndsAsCanceled_WithAResult_TheEvent_AndTheLastRun()
     {
         await using var h = await CreateAsync();
-        var reports = new Reports(h.Run);
+        var reports = new Reports(h.Owner);
         var deleted = h.CreateFile();
         using var cancellation = new CancellationTokenSource();
         Task<RepoRunResult>? call = null;
@@ -356,7 +356,7 @@ public sealed class RepoHousekeepingContractTests
     public async Task Call_ThatLeavesBeforeItsRunsTurn_DropsTheRun_WhichHasNoResult()
     {
         await using var h = await CreateAsync();
-        var reports = new Reports(h.Run);
+        var reports = new Reports(h.Owner);
         var steps = h.RecordSteps();
         var gate = h.HoldAt(RepoHousekeepingStep.CheckedAndFinished);
         using var cancellation = new CancellationTokenSource();
@@ -385,7 +385,7 @@ public sealed class RepoHousekeepingContractTests
     public async Task JoinedCalls_OfWhichOneLeavesWhileTheirRunIsInsideItsSteps_TheRunGoesOnForTheOther()
     {
         await using var h = await CreateAsync();
-        var reports = new Reports(h.Run);
+        var reports = new Reports(h.Owner);
         var deleted = h.CreateFile();
         using var cancellation = new CancellationTokenSource();
         var (firstGate, secondGate) = (new RepoOwnerTestHarness.Gate(), new RepoOwnerTestHarness.Gate());
@@ -428,7 +428,7 @@ public sealed class RepoHousekeepingContractTests
     public async Task JoinedCalls_ThatAllLeaveWhileTheirRunIsInsideItsSteps_CancelTheRun()
     {
         await using var h = await CreateAsync();
-        var reports = new Reports(h.Run);
+        var reports = new Reports(h.Owner);
         var deleted = h.CreateFile();
         var gate = new RepoOwnerTestHarness.Gate();
         using var firstLeaves = new CancellationTokenSource();
@@ -480,7 +480,7 @@ public sealed class RepoHousekeepingContractTests
     public async Task Dispose_WhileARunIsInsideItsSteps_GivesItsCallersTheDisposedResult_AndACallThatWaitsForItsTurnTheException()
     {
         var h = await CreateAsync();
-        var reports = new Reports(h.Run);
+        var reports = new Reports(h.Owner);
         var deleted = h.CreateFile();
 
         await h.CommittedAsync(adds: 0, deleted);
@@ -519,7 +519,7 @@ public sealed class RepoHousekeepingContractTests
         RepoRunResult? nested = null;
         int handled = 0;
 
-        h.Run.RunCompleted = result =>
+        h.Owner.Events.HousekeepingRunCompleted = result =>
         {
             var entry = h.Owner.TryEnterRun(out var run);
             run?.Dispose();
@@ -545,7 +545,7 @@ public sealed class RepoHousekeepingContractTests
     {
         await using var h = await CreateAsync();
 
-        h.Run.RunCompleted = _ => h.Owner.DisposeAsync().AsTask().Wait(Timeout).ShouldBeTrue();
+        h.Owner.Events.HousekeepingRunCompleted = _ => h.Owner.DisposeAsync().AsTask().Wait(Timeout).ShouldBeTrue();
 
         var result = await CallAsync(h, RepoRunCutOff.None);
 
@@ -778,7 +778,7 @@ public sealed class RepoHousekeepingContractTests
     {
         private readonly List<RepoRunResult> _results = [];
 
-        public Reports(RepoHousekeeping run) => run.RunCompleted = Add;
+        public Reports(RepoOwner owner) => owner.Events.HousekeepingRunCompleted = Add;
 
         public List<RepoRunResult> Results
         {

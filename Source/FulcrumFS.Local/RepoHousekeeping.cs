@@ -200,7 +200,7 @@ internal enum RepoHousekeepingStep
 /// <b>The contract</b> of a run is built over the steps (the plan's 7.8): a called run (<see cref="RunAsync(RepoRunCutOff?, CancellationToken)"/>)
 /// and a scheduled one (<see cref="TryRunScheduledAsync"/>) take turns, a call joins a waiting call with the same cut-off, a run is cancelled only
 /// when no caller is left, every run that started has a result (<see cref="RepoRunResult"/>), which is kept as the last run
-/// (<see cref="LastRun"/>) and handed to the event that reports it (<see cref="RunCompleted"/>).
+/// (<see cref="LastRun"/>) and handed to the event that reports it (<see cref="RepoEvents.HousekeepingRunCompleted"/>).
 /// <see cref="RunStepsAsync(RepoRunCutOff?, CancellationToken)"/> is the steps alone, without turns or a result of the run, for what tests the
 /// steps.</para>
 /// <para>

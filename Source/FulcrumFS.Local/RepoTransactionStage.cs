@@ -79,8 +79,8 @@ internal sealed class RepoTransactionStage
     /// <summary>
     /// Commits the staging: the database commit has happened.
     /// </summary>
-    /// <returns>What the journal's commit came to. The commit stands whatever the outcome (see <see cref="JournalCommitOutcome"/>); SEAM (events):
-    /// whoever builds the events raises the completion-failed event from it once this call has released the transaction's lock.</returns>
+    /// <returns>What the journal's commit came to. The commit stands whatever the outcome (see <see cref="JournalCommitOutcome"/>). For
+    /// <see cref="JournalCommitOutcome.LateCommitFailed"/> the call has raised the completion-failed event.</returns>
     /// <remarks>
     /// <para>
     /// <b>Once called, the commit does not fail loudly:</b> it observes no cancellation, and makes no take of the lock in the transaction's own
@@ -93,6 +93,9 @@ internal sealed class RepoTransactionStage
     /// that the database commit did not happen</b>: <see cref="RollbackAsync"/>, also one that found the staging ended already, or a rollback
     /// or a dispose of the transaction while every attempt was known not to have committed, whatever that rollback came to. No attempt can have
     /// been in flight then, and honoured, the commit could carry out the deletions of a transaction whose database commit did not happen.</para>
+    /// <para>
+    /// <b>Events</b> as for the commit around a database commit: what is queued once the transaction's lock is released, and then the
+    /// completion that failed, whose handler's exception comes out of this call and undoes nothing.</para>
     /// </remarks>
     /// <exception cref="RepoTransactionFinishedException">The staging ended through a rollback that was asked for on the grounds that the database
     /// commit did not happen, or it was a staging of a batch with nothing in it that a rollback or a dispose ended. Nothing was committed.
@@ -119,7 +122,9 @@ internal sealed class RepoTransactionStage
     /// that is about to commit.</para>
     /// <para>
     /// <b>It never throws for the state of the staging,</b> since a failure hook must not throw over the database's own exception. On a staging
-    /// that has ended it does nothing. It waits for nothing: it does not wait for another call on the transaction.</para>
+    /// that has ended it does nothing. It waits for nothing: it does not wait for another call on the transaction. It raises no event either,
+    /// since a handler is the application's code and a failure hook may run inside the framework's own locks: what is queued waits for the next
+    /// call.</para>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="exception"/> is <see langword="null"/>.</exception>
     public void ReportFailure(Exception exception)

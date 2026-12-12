@@ -45,54 +45,69 @@ internal sealed partial class RepoTransaction
     public async ValueTask<RepoTransactionStage> StageAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfInDatabaseCommit();
-        await EnterAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
-            ThrowIfFinished();
+            await EnterAsync(cancellationToken).ConfigureAwait(false);
 
-            var journal = _journal;
-
-            if (journal is null)
+            try
             {
-                // Nothing added and nothing deleted since the last commit: as a commit with nothing in it, the staging never reaches the journal
-                // or the owner, so it works while the volume is away. Nothing can be added while its stage is open.
-                cancellationToken.ThrowIfCancellationRequested();
-                return _stage ??= new RepoTransactionStage(this, null);
+                return await StageEnteredAsync(cancellationToken).ConfigureAwait(false);
             }
-
-            // The lock first. A take that is made here starts a session, and the transaction, which is of the session before, has ended.
-            await EnsureLockBeforeDatabaseCommitAsync(cancellationToken).ConfigureAwait(false);
-
-            if (journal.State is JournalTransactionState.Open)
+            finally
             {
-                // The staging begins the first attempt itself: its confirmed flush is the ownership check of that attempt.
-                await StageJournalAsync(journal, beginsAttempt: true, cancellationToken).ConfigureAwait(false);
-                _factory.StepHook?.Invoke(RepoTransactionStep.Staged, this);
-
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    // Not an attempt: the stage is not handed out, so no database commit runs for it, and the staging is still certainly not
-                    // committed. The next call notes an attempt of its own, with its own ownership check.
-                    _engine.ReportAttemptFailed(journal, isDefinite: true);
-                    cancellationToken.ThrowIfCancellationRequested();
-                }
+                _sync.Release();
             }
-            else
-            {
-                // Staged already: by an earlier call, whose stage is open, or by a commit around a database commit that threw or was never
-                // reached. Another attempt is noted, with an ownership check made now.
-                _factory.StepHook?.Invoke(RepoTransactionStep.Staged, this);
-                cancellationToken.ThrowIfCancellationRequested();
-                BeginAttempt(journal);
-            }
-
-            return _stage ??= new RepoTransactionStage(this, journal);
         }
         finally
         {
-            _sync.Release();
+            // The plan's 15.1 rules 1 and 3: raised once the lock is given up, whatever the call came to.
+            _owner.Events.RaiseQueued();
         }
+    }
+
+    // MUST BE CALLED WITHIN THE TRANSACTION'S LOCK.
+    private async ValueTask<RepoTransactionStage> StageEnteredAsync(CancellationToken cancellationToken)
+    {
+        ThrowIfFinished();
+
+        var journal = _journal;
+
+        if (journal is null)
+        {
+            // Nothing added and nothing deleted since the last commit: as a commit with nothing in it, the staging never reaches the journal
+            // or the owner, so it works while the volume is away. Nothing can be added while its stage is open.
+            cancellationToken.ThrowIfCancellationRequested();
+            return _stage ??= new RepoTransactionStage(this, null);
+        }
+
+        // The lock first. A take that is made here starts a session, and the transaction, which is of the session before, has ended.
+        await EnsureLockBeforeDatabaseCommitAsync(cancellationToken).ConfigureAwait(false);
+
+        if (journal.State is JournalTransactionState.Open)
+        {
+            // The staging begins the first attempt itself: its confirmed flush is the ownership check of that attempt.
+            await StageJournalAsync(journal, beginsAttempt: true, cancellationToken).ConfigureAwait(false);
+            _factory.StepHook?.Invoke(RepoTransactionStep.Staged, this);
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                // Not an attempt: the stage is not handed out, so no database commit runs for it, and the staging is still certainly not
+                // committed. The next call notes an attempt of its own, with its own ownership check.
+                _engine.ReportAttemptFailed(journal, isDefinite: true);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+        }
+        else
+        {
+            // Staged already: by an earlier call, whose stage is open, or by a commit around a database commit that threw or was never
+            // reached. Another attempt is noted, with an ownership check made now.
+            _factory.StepHook?.Invoke(RepoTransactionStep.Staged, this);
+            cancellationToken.ThrowIfCancellationRequested();
+            BeginAttempt(journal);
+        }
+
+        return _stage ??= new RepoTransactionStage(this, journal);
     }
 
     // The commit of a stage, which says that the database commit has happened (see RepoTransactionStage.CommitAsync). It waits for the
@@ -100,81 +115,118 @@ internal sealed partial class RepoTransaction
     internal async ValueTask<JournalCommitResult> CommitStageAsync(RepoTransactionStage stage)
     {
         ThrowIfInDatabaseCommit();
-        await EnterAsync(CancellationToken.None).ConfigureAwait(false);
+
+        JournalCommitResult result;
 
         try
         {
-            ThrowIfStageCommitted(stage);
+            await EnterAsync(CancellationToken.None).ConfigureAwait(false);
 
-            var journal = stage.Journal;
-
-            if (journal is null)
+            try
             {
-                // A batch with nothing in it: nothing to write. A rollback or a dispose of the transaction has ended its staging if it is not open.
-                ThrowIfStageNotOpen(stage);
-
-                _stage = null;
-                stage.IsCommitted = true;
-
-                return Committed(new JournalCommitResult(JournalCommitOutcome.Committed));
+                result = await CommitStageEnteredAsync(stage).ConfigureAwait(false);
             }
-
-            // No take is made here, and nothing is checked first: the journal decides. In the transaction's own session it appends the line, and
-            // confirms it if the transaction holds a deletion. A staging that ended as lost, by the end of its session, a run, or a rollback or a
-            // dispose of the transaction while a database commit may have happened, is committed late, with the take that that needs. And a
-            // staging whose rollback was asked for on the grounds that its database commit did not happen is refused.
-            var result = await _engine.CommitAsync(journal).ConfigureAwait(false);
-
-            _factory.StepHook?.Invoke(RepoTransactionStep.JournalCommitReturned, this);
-
-            if (!result.IsCommitted)
+            finally
             {
-                // Refused: the staging was rolled back, by this stage or by the transaction, on those grounds, so the transaction is finished and
-                // says why.
-                throw CreateEndedException(journal);
+                _sync.Release();
             }
-
-            if (_stage == stage)
-                _stage = null;
-
-            stage.IsCommitted = true;
-
-            return Committed(journal, result);
         }
         finally
         {
-            _sync.Release();
+            // As for the other commit forms (see CommitCoreAsync): what is queued first, whatever the call came to, then the call's own event.
+            _owner.Events.RaiseQueued();
         }
+
+        if (result.CompletionFailed)
+            _owner.Events.RaiseTransactionCompletionFailed(stage.Journal!.TransactionId, result.Error!);
+
+        return result;
+    }
+
+    // MUST BE CALLED WITHIN THE TRANSACTION'S LOCK.
+    private async ValueTask<JournalCommitResult> CommitStageEnteredAsync(RepoTransactionStage stage)
+    {
+        ThrowIfStageCommitted(stage);
+
+        var journal = stage.Journal;
+
+        if (journal is null)
+        {
+            // A batch with nothing in it: nothing to write. A rollback or a dispose of the transaction has ended its staging if it is not open.
+            ThrowIfStageNotOpen(stage);
+
+            _stage = null;
+            stage.IsCommitted = true;
+
+            return Committed(new JournalCommitResult(JournalCommitOutcome.Committed));
+        }
+
+        // No take is made here, and nothing is checked first: the journal decides. In the transaction's own session it appends the line, and
+        // confirms it if the transaction holds a deletion. A staging that ended as lost, by the end of its session, a run, or a rollback or a
+        // dispose of the transaction while a database commit may have happened, is committed late, with the take that that needs. And a
+        // staging whose rollback was asked for on the grounds that its database commit did not happen is refused.
+        var result = await _engine.CommitAsync(journal).ConfigureAwait(false);
+
+        _factory.StepHook?.Invoke(RepoTransactionStep.JournalCommitReturned, this);
+
+        if (!result.IsCommitted)
+        {
+            // Refused: the staging was rolled back, by this stage or by the transaction, on those grounds, so the transaction is finished and
+            // says why.
+            throw CreateEndedException(journal);
+        }
+
+        if (_stage == stage)
+            _stage = null;
+
+        stage.IsCommitted = true;
+
+        return Committed(journal, result);
     }
 
     // The rollback of a stage, on the caller's word that the database did not commit (see RepoTransactionStage.RollbackAsync).
     internal async ValueTask<JournalRollbackResult> RollbackStageAsync(RepoTransactionStage stage, CancellationToken cancellationToken)
     {
         ThrowIfInDatabaseCommit();
-        await EnterAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
-            ThrowIfStageCommitted(stage);
+            await EnterAsync(cancellationToken).ConfigureAwait(false);
 
-            // A stage that is neither the open one nor that of the batch a finished transaction ended with belongs to a staging that was
-            // committed, which is said above. This covers what cannot otherwise be told apart: such a stage never ends a later batch.
-            if (stage.Journal != _journal || (_stage != stage && !TryGetEndReason(out _)))
-                throw new InvalidOperationException("The staging of the stage has ended, and the stage cannot be used again.");
-
-            // The journal accepts the rollback in its first hold, whatever it comes to: also when the session has ended by then, which leaves
-            // the rest to the next session start. No commit is honoured for the staging after it.
-            //
-            // A staging that had ended before this call is not thrown for, like any rollback of a finished transaction, and is not passed over
-            // either: the caller's word that nothing committed is accepted for it in the same way, where the staging is lost or its session has
-            // ended, and nothing else is done. Left out, a commit that the same stage makes afterwards would be honoured as a late commit, and
-            // would carry out the deletions of a transaction whose database commit did not happen. The transaction stays lost, for a resolver.
-            return await EndCoreAsync(RepoTransactionEndReason.RolledBack, callerKnowsNotCommitted: true, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return await RollbackStageEnteredAsync(stage, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _sync.Release();
+            }
         }
         finally
         {
-            _sync.Release();
+            // SEAM (the change-over of the public types): corruption that the rollback found itself is the call's own event, raised after this.
+            _owner.Events.RaiseQueued();
         }
+    }
+
+    // MUST BE CALLED WITHIN THE TRANSACTION'S LOCK.
+    private async ValueTask<JournalRollbackResult> RollbackStageEnteredAsync(RepoTransactionStage stage, CancellationToken cancellationToken)
+    {
+        ThrowIfStageCommitted(stage);
+
+        // A stage that is neither the open one nor that of the batch a finished transaction ended with belongs to a staging that was
+        // committed, which is said above. This covers what cannot otherwise be told apart: such a stage never ends a later batch.
+        if (stage.Journal != _journal || (_stage != stage && !TryGetEndReason(out _)))
+            throw new InvalidOperationException("The staging of the stage has ended, and the stage cannot be used again.");
+
+        // The journal accepts the rollback in its first hold, whatever it comes to: also when the session has ended by then, which leaves
+        // the rest to the next session start. No commit is honoured for the staging after it.
+        //
+        // A staging that had ended before this call is not thrown for, like any rollback of a finished transaction, and is not passed over
+        // either: the caller's word that nothing committed is accepted for it in the same way, where the staging is lost or its session has
+        // ended, and nothing else is done. Left out, a commit that the same stage makes afterwards would be honoured as a late commit, and
+        // would carry out the deletions of a transaction whose database commit did not happen. The transaction stays lost, for a resolver.
+        return await EndCoreAsync(RepoTransactionEndReason.RolledBack, callerKnowsNotCommitted: true, cancellationToken).ConfigureAwait(false);
     }
 
     // The report of a failed database commit through a stage (see RepoTransactionStage.ReportFailure).

@@ -82,6 +82,10 @@ internal sealed partial class RepoTransaction
         // The add looks at the token itself, first, so that every failure goes through the catch below.
         return new(CancellationToken.None, async (_, progressCallback) =>
         {
+            // Whether the add raises what is queued when it is done: not if it was refused before it did anything, which a call from inside the
+            // delegate of the database commit is, where the commit holds the transaction's lock.
+            bool raisesEvents = false;
+
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -90,6 +94,7 @@ internal sealed partial class RepoTransaction
                 extension ??= FilePath.ParseAbsolute(((FileStream)stream).Name, PathOptions.None).Extension;
 
                 ThrowIfInDatabaseCommit();
+                raisesEvents = true;
                 await EnterAsync(cancellationToken).ConfigureAwait(false);
 
                 try
@@ -106,6 +111,11 @@ internal sealed partial class RepoTransaction
                 // Until the processing context of the main file has taken the stream over, the add closes it.
                 await source.CloseIfNotTakenOverAsync().ConfigureAwait(false);
                 throw;
+            }
+            finally
+            {
+                if (raisesEvents)
+                    _owner.Events.RaiseQueued();
             }
         });
     }

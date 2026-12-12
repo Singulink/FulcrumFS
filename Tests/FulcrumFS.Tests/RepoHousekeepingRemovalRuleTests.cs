@@ -615,6 +615,40 @@ public sealed class RepoHousekeepingRemovalRuleTests
     }
 
     [TestMethod]
+    public async Task Events_ThatAnOperationInsideTheCallbackWouldRaise_AreNotRaisedThere_AndTheRunRaisesThemOnceItIsOver()
+    {
+        var backup = new Backup();
+        await using var h = await CreateAsync(removalRule: backup.Rule());
+        var name = new Journal.JournalLostFileName(Journal.JournalTransactionId.Create(), h.Time.GetUtcNow().UtcDateTime);
+        int raised = 0;
+        int raisedInside = -1;
+        bool? insideInHandler = null;
+
+        await h.CommittedAsync(adds: 1);
+
+        h.Owner.Events.CorruptionDetected = _ =>
+        {
+            insideInHandler = h.Owner.IsInsideRunCallback;
+            Interlocked.Increment(ref raised);
+        };
+
+        backup.Inside = _ =>
+        {
+            // What an operation of the application does at its end, such as a commit of another transaction that the callback makes.
+            h.Owner.ReportDamagedLostFile(name);
+            h.Owner.Events.RaiseQueued();
+            raisedInside = Volatile.Read(ref raised);
+
+            return Task.CompletedTask;
+        };
+
+        var result = await CallAsync(h);
+
+        // No handler runs inside a run: what was queued waited for the run's own raising.
+        (result.Outcome, backup.Asks, raisedInside, raised, insideInHandler).ShouldBe((RepoRunOutcome.Completed, 1, 0, 1, false));
+    }
+
+    [TestMethod]
     public async Task Call_FromAHandlerOfTheEvent_AndFromWorkTheCallbackStartedThatGoesOnAfterIt_IsAnOrdinaryOne()
     {
         var backup = new Backup();
@@ -638,7 +672,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
             return Task.CompletedTask;
         };
 
-        h.Run.RunCompleted = result =>
+        h.Owner.Events.HousekeepingRunCompleted = result =>
         {
             if (Interlocked.Increment(ref handled) is not 1)
                 return;

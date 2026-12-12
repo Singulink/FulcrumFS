@@ -4,7 +4,7 @@ namespace FulcrumFS;
 
 /// <content>
 /// The contract of a run (the plan's 7.8): the call and the scheduled run, what overlaps, cancellation, the result of each run, the last run, and
-/// the hand-off to the event that reports a run.
+/// the hand-off to the events, which the run raises once it has passed its turn on.
 /// </content>
 internal sealed partial class RepoHousekeeping
 {
@@ -28,35 +28,15 @@ internal sealed partial class RepoHousekeeping
     /// cancelled after its turn had come is one, and so is a scheduled run that did not start for want of the lock.
     /// </summary>
     /// <remarks>
-    /// It is set before the result is handed to <see cref="RunCompleted"/>, so a handler of the event that reports a run finds it there. A run
-    /// that is called once that run has passed its turn on can have set a newer one by the time the handler reads it.
+    /// <para>
+    /// It is set before the run raises its events (see <see cref="RepoEvents.RaiseRunCompleted"/>), so a handler of the event that reports a run
+    /// finds it there. A run that is called once that run has passed its turn on can have set a newer one by the time the handler reads it.</para>
+    /// <para>
+    /// Its <see cref="RepoRunResult.EventHandlerExceptions"/> is filled a moment after it is set here, once the handlers of what the run raised as
+    /// queued have returned, and does not change after that: a reader that looks at the last run while those handlers run finds the list empty.
+    /// The callers of the run and the handler of its report always get it filled.</para>
     /// </remarks>
     public RepoRunResult? LastRun => _lastRun;
-
-    /// <summary>
-    /// Gets or sets what the result of each run is handed to, once the run has given up its exclusion and passed its turn on: the one place from
-    /// which the event that reports a run is raised. It is called for every run that has a result, on the thread that made the run, before the
-    /// callers of the run are given the result. It must not throw.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// SEAM (events, slice A3): whoever raises the events sets this. The plan's 15.1 has it raise first what the owner has queued, which holds
-    /// the reports of files that this run made, with their handlers' exceptions caught into <see cref="RepoRunResult.EventHandlerExceptions"/>,
-    /// and then <c>HousekeepingRunCompleted</c> with the result; an exception from a handler of that event is listed in the next run's result.
-    /// </para>
-    /// <para>
-    /// No handler runs inside a run: by the time this is called the run has returned from its steps, so a session start and a dispose do not wait
-    /// for it, and no run has the turn on its account. A housekeeping call or a dispose made from here is an ordinary one: a call made from a
-    /// handler waits for a run of its own, which does not wait for the handler.</para>
-    /// <para>
-    /// <b>The callers of the run that is reported do wait for it.</b> They get the result once this has returned, because the result lists what
-    /// the handlers of the queued events threw. A handler that waits for something that a caller does with the result waits for ever.</para>
-    /// <para>
-    /// <b>The reports of two runs can overlap and can come out of the order of the runs.</b> The turn is passed on before this is called, so the
-    /// next run can be over, and reported from its own thread, while the handlers of this one still run. <see cref="LastRun"/> is always set in
-    /// the order of the runs.</para>
-    /// </remarks>
-    public Action<RepoRunResult>? RunCompleted { get; set; }
 
     /// <summary>
     /// Makes a called housekeeping run with the cut-off that the removal rule gives, as the public housekeeping call without a cut-off does (the
@@ -204,8 +184,8 @@ internal sealed partial class RepoHousekeeping
     // The turn of a called run runs by itself on the thread pool: no caller is inside it, so every caller can leave at any moment.
     private void StartTurn(RunCall call) => _ = Task.Run(() => TakeTurnAsync(call));
 
-    // The turn of a run: the run before it has passed the turn on. Makes the run, records its result and passes the turn on, and only then hands
-    // the result to the event and to the callers, so that neither a handler nor a caller's continuation runs while the turn is held.
+    // The turn of a run: the run before it has passed the turn on. Makes the run, records its result and passes the turn on, and only then raises
+    // the events and hands the result to the callers, so that neither a handler nor a caller's continuation runs while the turn is held.
     private async Task<RepoRunResult?> TakeTurnAsync(RunCall call)
     {
         bool isDropped;
@@ -267,11 +247,13 @@ internal sealed partial class RepoHousekeeping
 
         try
         {
-            RunCompleted?.Invoke(result);
+            // The plan's 15.1 rule 6: the run has given up its exclusion and passed its turn on. What is queued is raised, with what its handlers
+            // throw caught into the result, and then the event that reports the run. No handler's exception comes out of here, where nothing would
+            // observe it. The callers are given the result only once the handlers have returned, since it lists what they threw.
+            _owner.Events.RaiseRunCompleted(result);
         }
         finally
         {
-            // A handler that throws, which it must not, still leaves no caller waiting.
             call.Completion.TrySetResult(result);
         }
 

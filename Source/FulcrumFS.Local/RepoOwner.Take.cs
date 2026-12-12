@@ -530,6 +530,9 @@ internal sealed partial class RepoOwner
         int number = _sessionCount + 1;
         var sessionStart = new RepoSessionStart(number, hold.SessionId, journal, tempEntriesLeft, isCleanupCutShort);
 
+        // The count of the lost files is judged here, where it is made, and not where the notice is raised: takes are made one after the other.
+        Events.NoteLostFiles(journal.LostFiles, journal.OldestLostFileAge);
+
         EnqueueSessionStart(sessionStart);
         NoteRunDue(sessionStart.LeftUnfinishedWork ? RepoRunDue.SessionStarted | RepoRunDue.SessionStartLeftWork : RepoRunDue.SessionStarted);
 

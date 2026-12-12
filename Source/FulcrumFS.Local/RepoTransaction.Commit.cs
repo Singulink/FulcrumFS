@@ -14,8 +14,8 @@ internal sealed partial class RepoTransaction
     /// staged. It must not call this transaction.</param>
     /// <param name="cancellationToken">A token that cancels the call until the database commit is called, and that is passed to the database
     /// commit. Once the database commit has returned it is not observed.</param>
-    /// <returns>What the journal's commit came to. The commit stands whatever the outcome (see <see cref="JournalCommitOutcome"/>); SEAM (events):
-    /// whoever builds the events raises the completion-failed event from it once this call has released the transaction's lock.</returns>
+    /// <returns>What the journal's commit came to. The commit stands whatever the outcome (see <see cref="JournalCommitOutcome"/>). For
+    /// <see cref="JournalCommitOutcome.LateCommitFailed"/> the call has raised the completion-failed event.</returns>
     /// <remarks>
     /// <para>
     /// <b>The rule for applications.</b> Every database commit that adds a reference to a file the transaction added, or removes the last
@@ -55,8 +55,12 @@ internal sealed partial class RepoTransaction
     /// its files are indeterminate until they are resolved against the database, which holds the commit, and the result says so. The call
     /// returns all the same, and the transaction object is free for its next batch.</para>
     /// <para>
-    /// SEAM (events): <see cref="JournalCommitResult.CompletionFailed"/> is what the completion-failed event is raised from, with the ID of the
-    /// transaction and <see cref="JournalCommitResult.Error"/>, once this call has released the transaction's lock.</para>
+    /// <b>Events</b> (the plan's 15.1). Once the transaction's lock is released the call raises what the owner has queued, whatever it came to,
+    /// with every handler's exception caught. If the late commit failed it then raises its own event, the completion that failed
+    /// (<see cref="RepoEvents.TransactionCompletionFailed"/>), once, with the ID of the transaction and the failure. <b>An exception from that
+    /// handler comes out of this call</b> and undoes nothing: the transaction is committed all the same and free for its next batch, and the
+    /// library itself has thrown nothing (decision 14). A call site must not take an exception from a commit to mean that nothing was committed.
+    /// </para>
     /// <para>
     /// SEAM (removal at commit, and the lock between commits and an attach): a commit that removes holds that lock, shared, from the moment it
     /// reads whether a policy is attached until it has stopped removing. The commit itself no longer reads whether a policy is attached. The
@@ -104,7 +108,7 @@ internal sealed partial class RepoTransaction
     /// <see cref="CommitAsync(Func{CancellationToken, Task}, CancellationToken)"/> with a delegate that only returns, which also makes the check
     /// that the transaction has not become lost.</para>
     /// <para>
-    /// Once the transaction is staged the call runs to its end as the commit after a database commit does.</para>
+    /// Once the transaction is staged the call runs to its end as the commit after a database commit does, and raises the same events.</para>
     /// </remarks>
     /// <exception cref="RepoTransactionFinishedException">The transaction is finished: it was before the call, or its session ended while it was
     /// being staged.</exception>
@@ -121,109 +125,136 @@ internal sealed partial class RepoTransaction
         TState state, Func<TState, CancellationToken, Task>? databaseCommit, CancellationToken cancellationToken)
     {
         ThrowIfInDatabaseCommit();
-        await EnterAsync(cancellationToken).ConfigureAwait(false);
+
+        JournalTransaction? journal = null;
+        JournalCommitResult result;
 
         try
         {
-            ThrowIfFinished();
+            await EnterAsync(cancellationToken).ConfigureAwait(false);
 
-            // While a stage is open, the staging is ended through the stage: a database commit run here would be one more attempt that the
-            // framework which holds the stage knows nothing of.
-            if (_stage is not null)
+            try
             {
-                throw new InvalidOperationException(
-                    "The transaction has a stage open: its staging is committed or rolled back through the stage, not by a commit of the transaction.");
+                // Only this transaction's own calls, which hold its lock, set the journal transaction, so the one the commit works on is this.
+                journal = _journal;
+                result = await CommitEnteredAsync(journal, state, databaseCommit, cancellationToken).ConfigureAwait(false);
             }
-
-            var journal = _journal;
-
-            if (journal is null)
+            finally
             {
-                // Nothing added and nothing deleted since the last commit: the commit never reaches the journal or the owner, so it works while
-                // the volume is away. The delegate runs and nothing is written.
-                if (databaseCommit is not null)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    await RunDatabaseCommitAsync(null, state, databaseCommit, cancellationToken).ConfigureAwait(false);
-                }
-
-                return Committed(new JournalCommitResult(JournalCommitOutcome.Committed));
+                _sync.Release();
             }
-
-            // The commit with no database commit is for a transaction that never had one. A staged transaction has been through a commit with a
-            // database commit, which threw or was never reached, and the library may know that the database did not commit: committing it here
-            // would carry out its deletions while their rows are still there. Only this transaction's own calls stage it, so the look is steady.
-            if (databaseCommit is null && journal.State is JournalTransactionState.Staged)
-            {
-                throw new InvalidOperationException(
-                    "The transaction is staged: a database commit was attempted for it, so it cannot be committed as a transaction that has none. " +
-                    "Confirm its database commit through CommitAsync, or roll the transaction back.");
-            }
-
-            // The lock first. A take that is made here starts a session, and the transaction, which is of the session before, has ended.
-            await EnsureLockBeforeDatabaseCommitAsync(cancellationToken).ConfigureAwait(false);
-
-            // A transaction that is staged already is one whose database commit threw in an earlier call, or was never reached. A staging
-            // that a database commit follows begins the first attempt itself: the confirmed flush of the staging is the ownership check of
-            // that attempt, and of no later one.
-            bool isAttemptBegun = false;
-
-            if (journal.State is JournalTransactionState.Open)
-            {
-                isAttemptBegun = databaseCommit is not null;
-                await StageJournalAsync(journal, isAttemptBegun, cancellationToken).ConfigureAwait(false);
-            }
-
-            _factory.StepHook?.Invoke(RepoTransactionStep.Staged, this);
-
-            if (databaseCommit is not null)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    // A cancellation seen before the delegate is called is not an attempt: the database commit did not run, and the staging
-                    // is still certainly not committed, which is what the journal is told about the attempt that the staging began. The
-                    // transaction stays staged. A commit that is asked for again begins an attempt of its own, with its own ownership
-                    // check: nothing of this call's confirmed flush covers it.
-                    if (isAttemptBegun)
-                        _engine.ReportAttemptFailed(journal, isDefinite: true);
-
-                    cancellationToken.ThrowIfCancellationRequested();
-                }
-
-                if (!isAttemptBegun)
-                    BeginAttempt(journal);
-
-                await RunDatabaseCommitAsync(journal, state, databaseCommit, cancellationToken).ConfigureAwait(false);
-            }
-
-            // From here the commit does not throw and observes no cancellation: the database commit has returned.
-            _factory.StepHook?.Invoke(RepoTransactionStep.DatabaseCommitReturned, this);
-
-            // No take is made here. In the transaction's own session the journal appends the line, and confirms it if the transaction holds a
-            // deletion. If the line cannot be written in that session, the journal makes the one late commit, with the take that it needs,
-            // which is tried once. Nothing is kept to be written later, and no run writes a line on behalf of a commit.
-            var result = await _engine.CommitAsync(journal).ConfigureAwait(false);
-
-            _factory.StepHook?.Invoke(RepoTransactionStep.JournalCommitReturned, this);
-
-            if (!result.IsCommitted)
-            {
-                // The journal refuses the commit of a transaction that is not committed for its caller: one that was rolled back, or that a
-                // session start found not staged. Nothing of that kind can have happened while a database commit ran, and a staged transaction
-                // whose session ended keeps its right to a late commit. So this is not expected of either commit; the commit with no database
-                // commit says so, and the commit after a database commit, which never throws, hands the result on.
-                if (databaseCommit is null)
-                    throw CreateEndedException(journal);
-
-                return result;
-            }
-
-            return Committed(journal, result);
         }
         finally
         {
-            _sync.Release();
+            // The plan's 15.1 rules 1 and 3: the commit's work is done and its lock given up, whatever the call came to.
+            _owner.Events.RaiseQueued();
         }
+
+        // The plan's 15.1 rules 4 and 7: the call's own event, raised once and by this call only. An exception of its handler comes out of
+        // the call and undoes nothing: the commit stands, and the transaction is freed for its next batch already.
+        if (result.CompletionFailed)
+            _owner.Events.RaiseTransactionCompletionFailed(journal!.TransactionId, result.Error!);
+
+        return result;
+    }
+
+    // MUST BE CALLED WITHIN THE TRANSACTION'S LOCK. The journal transaction is the one that the lock was entered with; there is none if nothing
+    // was added and nothing deleted since the last commit.
+    private async ValueTask<JournalCommitResult> CommitEnteredAsync<TState>(
+        JournalTransaction? journal, TState state, Func<TState, CancellationToken, Task>? databaseCommit, CancellationToken cancellationToken)
+    {
+        ThrowIfFinished();
+
+        // While a stage is open, the staging is ended through the stage: a database commit run here would be one more attempt that the
+        // framework which holds the stage knows nothing of.
+        if (_stage is not null)
+        {
+            throw new InvalidOperationException(
+                "The transaction has a stage open: its staging is committed or rolled back through the stage, not by a commit of the transaction.");
+        }
+
+        if (journal is null)
+        {
+            // Nothing added and nothing deleted since the last commit: the commit never reaches the journal or the owner, so it works while
+            // the volume is away. The delegate runs and nothing is written.
+            if (databaseCommit is not null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await RunDatabaseCommitAsync(null, state, databaseCommit, cancellationToken).ConfigureAwait(false);
+            }
+
+            return Committed(new JournalCommitResult(JournalCommitOutcome.Committed));
+        }
+
+        // The commit with no database commit is for a transaction that never had one. A staged transaction has been through a commit with a
+        // database commit, which threw or was never reached, and the library may know that the database did not commit: committing it here
+        // would carry out its deletions while their rows are still there. Only this transaction's own calls stage it, so the look is steady.
+        if (databaseCommit is null && journal.State is JournalTransactionState.Staged)
+        {
+            throw new InvalidOperationException(
+                "The transaction is staged: a database commit was attempted for it, so it cannot be committed as a transaction that has none. " +
+                "Confirm its database commit through CommitAsync, or roll the transaction back.");
+        }
+
+        // The lock first. A take that is made here starts a session, and the transaction, which is of the session before, has ended.
+        await EnsureLockBeforeDatabaseCommitAsync(cancellationToken).ConfigureAwait(false);
+
+        // A transaction that is staged already is one whose database commit threw in an earlier call, or was never reached. A staging
+        // that a database commit follows begins the first attempt itself: the confirmed flush of the staging is the ownership check of
+        // that attempt, and of no later one.
+        bool isAttemptBegun = false;
+
+        if (journal.State is JournalTransactionState.Open)
+        {
+            isAttemptBegun = databaseCommit is not null;
+            await StageJournalAsync(journal, isAttemptBegun, cancellationToken).ConfigureAwait(false);
+        }
+
+        _factory.StepHook?.Invoke(RepoTransactionStep.Staged, this);
+
+        if (databaseCommit is not null)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                // A cancellation seen before the delegate is called is not an attempt: the database commit did not run, and the staging
+                // is still certainly not committed, which is what the journal is told about the attempt that the staging began. The
+                // transaction stays staged. A commit that is asked for again begins an attempt of its own, with its own ownership
+                // check: nothing of this call's confirmed flush covers it.
+                if (isAttemptBegun)
+                    _engine.ReportAttemptFailed(journal, isDefinite: true);
+
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            if (!isAttemptBegun)
+                BeginAttempt(journal);
+
+            await RunDatabaseCommitAsync(journal, state, databaseCommit, cancellationToken).ConfigureAwait(false);
+        }
+
+        // From here the commit does not throw and observes no cancellation: the database commit has returned.
+        _factory.StepHook?.Invoke(RepoTransactionStep.DatabaseCommitReturned, this);
+
+        // No take is made here. In the transaction's own session the journal appends the line, and confirms it if the transaction holds a
+        // deletion. If the line cannot be written in that session, the journal makes the one late commit, with the take that it needs,
+        // which is tried once. Nothing is kept to be written later, and no run writes a line on behalf of a commit.
+        var result = await _engine.CommitAsync(journal).ConfigureAwait(false);
+
+        _factory.StepHook?.Invoke(RepoTransactionStep.JournalCommitReturned, this);
+
+        if (!result.IsCommitted)
+        {
+            // The journal refuses the commit of a transaction that is not committed for its caller: one that was rolled back, or that a
+            // session start found not staged. Nothing of that kind can have happened while a database commit ran, and a staged transaction
+            // whose session ended keeps its right to a late commit. So this is not expected of either commit; the commit with no database
+            // commit says so, and the commit after a database commit, which never throws, hands the result on.
+            if (databaseCommit is null)
+                throw CreateEndedException(journal);
+
+            return result;
+        }
+
+        return Committed(journal, result);
     }
 
     // What a commit that stands does next, in either form, before the transaction is freed for its next batch.
@@ -235,7 +266,8 @@ internal sealed partial class RepoTransaction
             _owner.NoteRunDue(RepoRunDue.LeftByOperation);
 
         // SEAM (removal at commit, slice B7): made here, for a commit whose line is confirmed, from the deletions that the journal transaction
-        // still holds in memory.
+        // still holds in memory. Damage it finds is queued on the owner, as a run's is, and the commit's call raises it once it has released
+        // the transaction's lock (see CommitCoreAsync).
 
         return Committed(result);
     }

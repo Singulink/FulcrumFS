@@ -53,9 +53,10 @@ internal enum RepoOwnerNoticeKind
 /// Nothing is raised where it is found. The journal reports a file from inside a session start, and a run from inside its steps, and a session
 /// start finishes inside the take of the lock; a handler that ran there and threw would undo things. So the owner only queues a notice, which
 /// never throws and runs no application code, and the notices are raised by the next operation that finishes its own work, once its locks are
-/// given up (see <see cref="RepoOwner.TryDequeueNotice"/>).</para>
+/// given up (see <see cref="RepoEvents.RaiseQueued"/>).</para>
 /// <para>
-/// An event raised from a notice is not the raising operation's own: an exception from its handler does not fail that operation.</para>
+/// An event raised from a notice is not the raising operation's own: an exception from its handler does not fail that operation, and is listed in
+/// the next run's result.</para>
 /// <para>
 /// The notices are not a log of events. Reports of files are handed out before the notices of session starts whatever happened first, and a
 /// report of a file says "look at this file": it is the first report that was made of the file since the last one was taken, with the failure
@@ -133,11 +134,11 @@ internal readonly struct RepoOwnerNotice
 /// What a session start found, which the owner hands on to the operation that raises the events for it.
 /// </summary>
 /// <remarks>
-/// From this the repository raises, once an operation's own work is done: <c>SessionRestarted</c> with the counts, unless
-/// <see cref="IsFirstSession"/>; the warning about indeterminate files that are unresolved, from
-/// <see cref="JournalSessionStartResult.LostFiles"/> and <see cref="JournalSessionStartResult.OldestLostFileAge"/>; and
-/// <c>HousekeepingOverdue</c>, from the time of the last completed run, which the schedule records. The files of the journal that the start
-/// found damaged are notices of their own, queued before this one.
+/// From this the events of the instance raise, once an operation's own work is done (see <see cref="RepoEvents"/>): <c>SessionRestarted</c>, unless
+/// <see cref="IsFirstSession"/>; and the warning about indeterminate files that are unresolved, from
+/// <see cref="JournalSessionStartResult.LostFiles"/> and <see cref="JournalSessionStartResult.OldestLostFileAge"/>, when the count crosses the
+/// threshold. SEAM (the plan's 7.7, slice B5): <c>HousekeepingOverdue</c>, from the time of the last completed run, which the schedule records. The
+/// files of the journal that the start found damaged are notices of their own, queued before this one.
 /// </remarks>
 internal sealed class RepoSessionStart
 {

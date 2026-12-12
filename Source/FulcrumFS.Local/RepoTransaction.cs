@@ -48,8 +48,17 @@ namespace FulcrumFS;
 /// confirmed flush of its line), the removal of the group of an add that failed or was discarded (none, and why none is needed), and the working
 /// directories of an add (none: see <see cref="RepoFileAdd"/>).</para>
 /// <para>
-/// <b>What is not built here</b> and has its seam marked: the events, and removal at commit with the lock between commits and an attach.
-/// Internal until the change-over of the public types.</para>
+/// <b>Events</b> (the plan's 15.1; see <see cref="RepoEvents"/>). Every call raises what the owner has queued once its work is done and the
+/// transaction's lock is released, whatever the call came to, such as what the session start of a take that it made found. An exception from
+/// those handlers never comes out of the call: it is listed in the next run's result. A commit, in each of its forms, then raises its own event
+/// if its late commit failed, and an exception from that handler comes out of the commit, which stands all the same. Two calls raise nothing: a
+/// call that is refused because the database commit is running, which did nothing and may be made from inside the delegate, where the commit
+/// holds the transaction's lock; and <see cref="RepoTransactionStage.ReportFailure"/>, a failure hook that returns at once. A call on another
+/// transaction and a dispose of the owner are not refused there, and a delegate that makes one has what is queued raised inside it, while the
+/// commit holds this transaction's lock.</para>
+/// <para>
+/// <b>What is not built here</b> and has its seam marked: removal at commit with the lock between commits and an attach. Internal until the
+/// change-over of the public types.</para>
 /// </remarks>
 internal sealed partial class RepoTransaction : IAsyncDisposable
 {
@@ -202,15 +211,24 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
     public async ValueTask<JournalRollbackResult> RollbackAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfInDatabaseCommit();
-        await EnterAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
-            return await EndCoreAsync(RepoTransactionEndReason.RolledBack, callerKnowsNotCommitted: false, cancellationToken).ConfigureAwait(false);
+            await EnterAsync(cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                return await EndCoreAsync(RepoTransactionEndReason.RolledBack, callerKnowsNotCommitted: false, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _sync.Release();
+            }
         }
         finally
         {
-            _sync.Release();
+            // SEAM (the change-over of the public types): corruption that a rollback found itself would be its own event, raised after this.
+            _owner.Events.RaiseQueued();
         }
     }
 
@@ -226,7 +244,9 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
     /// It is carried out by the commit once the delegate has ended: if the delegate returned, the database commit happened and the commit is made
     /// first; if it threw, the transaction is ended as any dispose of a staged transaction ends it.</para>
     /// <para>
-    /// SEAM (events): an exception from a handler never comes out of a dispose; whoever builds the events lists it in the next run's result.</para>
+    /// <b>Events.</b> Once the transaction's lock is released it raises what the owner has queued, and never throws a handler's exception (the
+    /// plan's 15.1 rule 5): it is listed in the next run's result. A dispose that leaves its request to the commit raises nothing: it may be made
+    /// from inside the delegate, where the commit holds the transaction's lock, and the commit raises once it is done.</para>
     /// </remarks>
     public async ValueTask DisposeAsync()
     {
@@ -259,6 +279,9 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
         {
             _sync.Release();
         }
+
+        // Never throws. SEAM (the change-over of the public types): corruption that the rollback of a dispose found itself is caught here too.
+        _owner.Events.RaiseQueued();
     }
 
     // MUST BE CALLED WITHIN THE TRANSACTION'S LOCK. Ends the transaction as a rollback and a dispose do, and as the rollback of a stage does,
@@ -314,40 +337,54 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
     private async ValueTask<bool> DeleteCoreAsync(FileId fileId, CancellationToken cancellationToken)
     {
         ThrowIfInDatabaseCommit();
-        await EnterAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
-            ThrowIfFinished();
-            ThrowIfStaged();
+            await EnterAsync(cancellationToken).ConfigureAwait(false);
 
-            await _owner.EnsureLockAsync(cancellationToken).ConfigureAwait(false);
-
-            // The take, if one was made, has started a session, which ended the transaction.
-            ThrowIfFinished();
-
-            var fileGuid = fileId.Guid;
-
-            if (_journal is { } own && _engine.IsOwnUnstagedAdd(own, fileGuid))
+            try
             {
-                await DiscardOwnAddAsync(own, fileGuid, cancellationToken).ConfigureAwait(false);
-                return true;
+                return await DeleteEnteredAsync(fileId, cancellationToken).ConfigureAwait(false);
             }
-
-            if (!FileExists(fileGuid))
-                return false;
-
-            var journal = EnterJournal();
-
-            if (_engine.Delete(journal, fileGuid) is not JournalDeleteResult.Recorded)
-                throw CreateEndedException(journal);
-
-            return true;
+            finally
+            {
+                _sync.Release();
+            }
         }
         finally
         {
-            _sync.Release();
+            _owner.Events.RaiseQueued();
         }
+    }
+
+    // MUST BE CALLED WITHIN THE TRANSACTION'S LOCK.
+    private async ValueTask<bool> DeleteEnteredAsync(FileId fileId, CancellationToken cancellationToken)
+    {
+        ThrowIfFinished();
+        ThrowIfStaged();
+
+        await _owner.EnsureLockAsync(cancellationToken).ConfigureAwait(false);
+
+        // The take, if one was made, has started a session, which ended the transaction.
+        ThrowIfFinished();
+
+        var fileGuid = fileId.Guid;
+
+        if (_journal is { } own && _engine.IsOwnUnstagedAdd(own, fileGuid))
+        {
+            await DiscardOwnAddAsync(own, fileGuid, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        if (!FileExists(fileGuid))
+            return false;
+
+        var journal = EnterJournal();
+
+        if (_engine.Delete(journal, fileGuid) is not JournalDeleteResult.Recorded)
+            throw CreateEndedException(journal);
+
+        return true;
     }
 
     // Discards an add of the current, unstaged batch: the group is removed at once by a rename into the working directory, under the file's lock.
