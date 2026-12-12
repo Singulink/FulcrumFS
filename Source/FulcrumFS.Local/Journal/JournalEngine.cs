@@ -275,7 +275,7 @@ internal sealed partial class JournalEngine
     public JournalTransaction Begin()
     {
         var session = _session ?? throw new InvalidOperationException("No session of the journal has been started. Make sure of the repository lock first.");
-        var transaction = new JournalTransaction(JournalTransactionId.Create(), session, JournalTransactionState.Open);
+        var transaction = new JournalTransaction(JournalTransactionId.Create(), session, JournalTransactionState.Open, _time.GetTimestamp());
 
         using (var journal = session.EnterLock())
         {

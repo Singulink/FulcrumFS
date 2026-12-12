@@ -1,0 +1,459 @@
+using System.Runtime.ExceptionServices;
+
+namespace FulcrumFS;
+
+/// <content>
+/// The contract of a run (the plan's 7.8): the call and the scheduled run, what overlaps, cancellation, the result of each run, the last run, and
+/// the hand-off to the event that reports a run.
+/// </content>
+internal sealed partial class RepoHousekeeping
+{
+    private const string AccessTimeoutMessage = "The repository lock could not be taken within the usual access wait.";
+
+    // Guards the turns: the run whose turn it is, and the called runs that wait for theirs, in the order they were called. Held for a few
+    // instructions, never across I/O, a wait or a call out. While no run has the turn, none waits.
+    private readonly Lock _turnSync = new();
+    private readonly List<RunCall> _waitingCalls = [];
+    private RunCall? _turn;
+
+    // What the instance keeps between results: the last one, the count of runs in a row that did not complete, and how many failures of the
+    // classifier the results have counted so far. Written by the run that has the turn only, of which there is one at a time.
+    private volatile RepoRunResult? _lastRun;
+    private int _consecutiveFailures;
+    private int _classifierFailuresCounted;
+    private readonly List<JournalWaitingDay> _resultDays = [];
+
+    /// <summary>
+    /// Gets the result of the last run that started, called or scheduled, or <see langword="null"/> if none has. A run that every caller
+    /// cancelled after its turn had come is one, and so is a scheduled run that did not start for want of the lock.
+    /// </summary>
+    /// <remarks>
+    /// It is set before the result is handed to <see cref="RunCompleted"/>, so a handler of the event that reports a run finds it there. A run
+    /// that is called once that run has passed its turn on can have set a newer one by the time the handler reads it.
+    /// </remarks>
+    public RepoRunResult? LastRun => _lastRun;
+
+    /// <summary>
+    /// Gets or sets what the result of each run is handed to, once the run has given up its exclusion and passed its turn on: the one place from
+    /// which the event that reports a run is raised. It is called for every run that has a result, on the thread that made the run, before the
+    /// callers of the run are given the result. It must not throw.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// SEAM (events, slice A3): whoever raises the events sets this. The plan's 15.1 has it raise first what the owner has queued, which holds
+    /// the reports of files that this run made, with their handlers' exceptions caught into <see cref="RepoRunResult.EventHandlerExceptions"/>,
+    /// and then <c>HousekeepingRunCompleted</c> with the result; an exception from a handler of that event is listed in the next run's result.
+    /// </para>
+    /// <para>
+    /// No handler runs inside a run: by the time this is called the run has returned from its steps, so a session start and a dispose do not wait
+    /// for it, and no run has the turn on its account. A housekeeping call or a dispose made from here is an ordinary one: a call made from a
+    /// handler waits for a run of its own, which does not wait for the handler.</para>
+    /// <para>
+    /// <b>The callers of the run that is reported do wait for it.</b> They get the result once this has returned, because the result lists what
+    /// the handlers of the queued events threw. A handler that waits for something that a caller does with the result waits for ever.</para>
+    /// <para>
+    /// <b>The reports of two runs can overlap and can come out of the order of the runs.</b> The turn is passed on before this is called, so the
+    /// next run can be over, and reported from its own thread, while the handlers of this one still run. <see cref="LastRun"/> is always set in
+    /// the order of the runs.</para>
+    /// </remarks>
+    public Action<RepoRunResult>? RunCompleted { get; set; }
+
+    /// <summary>
+    /// Makes a called housekeeping run, as the public housekeeping call does (the plan's 7.8).
+    /// </summary>
+    /// <param name="cutOff">What the removal rule gives the run: which deletions are due. The default value releases no deletion; the run then
+    /// does everything else. An instant later than now is taken as now.</param>
+    /// <param name="cancellationToken">A token that ends this caller's wait. The run itself is cancelled only when no caller that waits for it is
+    /// left.</param>
+    /// <returns>The result of the run that this call made or joined.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>The order at the start.</b> When the run's turn comes it makes sure that the instance holds the lock and has a session, as any
+    /// operation of the application does, and only then enters its steps. In the other order a session start, whose first step is to stop the
+    /// run in progress and wait for it, would wait for the very run that caused it. Nothing inside the steps asks for the lock.</para>
+    /// <para>
+    /// <b>What overlaps.</b> Nothing throws for overlap. A call made while a run has its turn, which is from the moment it makes sure of the
+    /// lock until its result is recorded, waits for that run and then makes its own. A call that comes while a call with the same cut-off waits
+    /// for its turn joins that call's run, so calls that come faster than runs complete build no queue. Runs take their turns in the order
+    /// they were called, and a scheduled run starts only when no run has the turn.</para>
+    /// <para>
+    /// <b>Cancellation.</b> A caller's token ends that caller's wait, and the caller gets the cancellation. A run whose callers have all left
+    /// before its turn came is dropped: it never started and has no result. One whose callers have all left after its turn came is cancelled,
+    /// and ends as <see cref="RepoRunOutcome.Canceled"/> where its steps observe it. A caller who joined is never cancelled by another's token.
+    /// </para>
+    /// <para>
+    /// <b>A repository that cannot be reached is an outcome,</b> <see cref="RepoRunOutcome.Unavailable"/>, and so is every other way a run
+    /// ends. A run that is inside its steps when the instance is disposed ends as <see cref="RepoRunOutcome.Disposed"/>, and its callers get
+    /// that result.</para>
+    /// <para>
+    /// SEAM (the plan's 7.8, slices B2 and B3): a call made from inside one of a run's own callbacks, the resolver and the callback of the
+    /// removal rule for an external backup, throws <see cref="InvalidOperationException"/>, since it would wait for itself. A call from a handler
+    /// of an event is an ordinary one.</para>
+    /// <para>
+    /// SEAM (the plan's 7.4, slice B3): the removal rule gives the cut-off. A call that names one where the rule is not the manual one throws
+    /// <see cref="InvalidOperationException"/>, and names the setting.</para>
+    /// </remarks>
+    /// <exception cref="ObjectDisposedException">The instance has been disposed, also when it was disposed while the call waited for its run's
+    /// turn or while the run made sure of the lock.</exception>
+    /// <exception cref="OperationCanceledException">The caller's token was cancelled.</exception>
+    public async Task<RepoRunResult> RunAsync(RepoRunCutOff cutOff, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(_owner.IsDisposed, _owner);
+
+        RunCall? call = null;
+        bool hasTurn = false;
+
+        lock (_turnSync)
+        {
+            foreach (var waiting in _waitingCalls)
+            {
+                if (waiting.CutOff == cutOff)
+                {
+                    call = waiting;
+                    call.Callers++;
+
+                    break;
+                }
+            }
+
+            if (call is null)
+            {
+                call = new RunCall(cutOff, RepoRunTrigger.Called);
+
+                if (_turn is null)
+                {
+                    _turn = call;
+                    hasTurn = true;
+                }
+                else
+                {
+                    _waitingCalls.Add(call);
+                }
+            }
+        }
+
+        if (hasTurn)
+            StartTurn(call);
+
+        try
+        {
+            return await call.Completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            Leave(call);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Makes a scheduled housekeeping run, unless a run has the turn: a called run that is under way sets the next due time, and nothing is
+    /// started (the plan's 7.7).
+    /// </summary>
+    /// <param name="cutOff">What the removal rule gives a scheduled run.</param>
+    /// <returns>The result of the run, or <see langword="null"/> if a run had the turn or the instance was disposed before the run entered its
+    /// steps: no run started then, and nothing is kept or reported. A run that did not start because the instance does not hold the lock has a
+    /// result, <see cref="RepoRunOutcome.NotOwner"/>.</returns>
+    /// <remarks>
+    /// A scheduled run never takes the lock and never starts a session: at its start, where it ends as <see cref="RepoRunOutcome.NotOwner"/>, and
+    /// when one of its own ownership checks fails, where it ends as <see cref="RepoRunOutcome.OwnershipLost"/>. It is cancelled only by a dispose
+    /// and by the end of its session. Calls that come while it has the turn wait for it.
+    /// </remarks>
+    public async Task<RepoRunResult?> TryRunScheduledAsync(RepoRunCutOff cutOff)
+    {
+        var call = new RunCall(cutOff, RepoRunTrigger.Scheduled);
+
+        lock (_turnSync)
+        {
+            if (_turn is not null)
+                return null;
+
+            _turn = call;
+        }
+
+        return await TakeTurnAsync(call).ConfigureAwait(false);
+    }
+
+    // The turn of a called run runs by itself on the thread pool: no caller is inside it, so every caller can leave at any moment.
+    private void StartTurn(RunCall call) => _ = Task.Run(() => TakeTurnAsync(call));
+
+    // The turn of a run: the run before it has passed the turn on. Makes the run, records its result and passes the turn on, and only then hands
+    // the result to the event and to the callers, so that neither a handler nor a caller's continuation runs while the turn is held.
+    private async Task<RepoRunResult?> TakeTurnAsync(RunCall call)
+    {
+        bool isDropped;
+
+        lock (_turnSync)
+        {
+            // Every caller left before the turn came. The run never started.
+            isDropped = call.Callers is 0;
+
+            call.IsStarted = !isDropped;
+            call.IsDone = isDropped;
+        }
+
+        if (isDropped)
+        {
+            PassTurn(call);
+            return null;
+        }
+
+        RepoRunResult? result = null;
+        Exception? error = null;
+
+        try
+        {
+            result = await MakeRunAsync(call).ConfigureAwait(false);
+
+            if (result is not null)
+                Record(result);
+        }
+        catch (Exception ex)
+        {
+            // Nothing above throws by design. If something did, the callers are told rather than left waiting.
+            error = ex;
+            result = null;
+        }
+        finally
+        {
+            lock (_turnSync)
+                call.IsDone = true;
+
+            PassTurn(call);
+        }
+
+        if (result is null)
+        {
+            if (call.Trigger is RepoRunTrigger.Scheduled)
+            {
+                // Nobody waits for the completion of a scheduled run, so what was thrown comes out of the call that made it.
+                if (error is not null)
+                    ExceptionDispatchInfo.Throw(error);
+
+                return null;
+            }
+
+            // Otherwise a called run that found the instance disposed before it entered its steps: its callers were waiting when the dispose came.
+            call.Completion.TrySetException(error ?? new ObjectDisposedException(_owner.GetType().FullName));
+            return null;
+        }
+
+        try
+        {
+            RunCompleted?.Invoke(result);
+        }
+        finally
+        {
+            // A handler that throws, which it must not, still leaves no caller waiting.
+            call.Completion.TrySetResult(result);
+        }
+
+        return result;
+    }
+
+    // Makes the run that has the turn: for a called run, makes sure of the lock first, and then the steps. It never throws: what a run comes to
+    // is its outcome. It returns null for a run that finds the instance disposed before it entered its steps: such a run never started, and has
+    // no result.
+    private async ValueTask<RepoRunResult?> MakeRunAsync(RunCall call)
+    {
+        var result = new RepoRunResult(call.Trigger, _time.GetUtcNow());
+        var token = call.CancellationToken;
+        bool isCalled = call.Trigger is RepoRunTrigger.Called;
+        long? stepsBegan = null;
+
+        try
+        {
+            while (true)
+            {
+                if (isCalled)
+                {
+                    // Not inside the steps, so a take that starts a session can be made here: it waits for no run.
+                    var taken = await _owner.TryEnsureLockAsync(token).ConfigureAwait(false);
+
+                    if (taken.Status is RepoLockStatus.Disposed)
+                        return null;
+
+                    if (!taken.IsHeld)
+                    {
+                        result.Outcome = RepoRunOutcome.Unavailable;
+                        result.Failure = taken.Status is RepoLockStatus.Failed && taken.Error is { } failure
+                            ? failure
+                            : new TimeoutException(AccessTimeoutMessage, taken.Error);
+
+                        return result;
+                    }
+                }
+
+                long began = _time.GetTimestamp();
+                stepsBegan = began;
+
+                var steps = await RunStepsAsync(call.CutOff, token).ConfigureAwait(false);
+                stepsBegan = null;
+
+                if (steps.Outcome is RepoRunStepsOutcome.RunInProgress)
+                {
+                    // A run that was entered without taking a turn, as the tests of the steps do. This one waits for it, as a call waits for any
+                    // run that is inside its steps, and makes sure of the lock again.
+                    await _owner.WaitForRunAsync().WaitAsync(token).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (steps is { Outcome: RepoRunStepsOutcome.Disposed, HasEntered: false })
+                    return null;
+
+                if (steps.HasEntered)
+                    result.Duration = _time.GetElapsedTime(began);
+
+                result.Steps = steps;
+                result.Failure = steps.Error;
+                result.Outcome = steps.Outcome switch
+                {
+                    RepoRunStepsOutcome.Completed => RepoRunOutcome.Completed,
+                    RepoRunStepsOutcome.BackupNotConfigured => RepoRunOutcome.BackupNotConfigured,
+
+                    // A called run has made sure of the lock, so the session ended between that and its entry.
+                    RepoRunStepsOutcome.NotOwner => isCalled ? RepoRunOutcome.OwnershipLost : RepoRunOutcome.NotOwner,
+                    RepoRunStepsOutcome.Disposed => RepoRunOutcome.Disposed,
+                    RepoRunStepsOutcome.OwnershipLost => RepoRunOutcome.OwnershipLost,
+                    RepoRunStepsOutcome.Canceled => RepoRunOutcome.Canceled,
+                    _ => RepoRunOutcome.Failed,
+                };
+
+                return result;
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // Every caller left while the run made sure of the lock, or waited for a run that it did not take turns with.
+            result.Outcome = RepoRunOutcome.Canceled;
+            return result;
+        }
+        catch (Exception ex)
+        {
+            // What the steps do not expect comes out of them without their result: the run stopped where the exception came from, and what it
+            // had done up to there is not counted. How long it was inside them is known.
+            result.Outcome = RepoRunOutcome.Failed;
+            result.Failure = ex;
+
+            if (stepsBegan is { } began)
+                result.Duration = _time.GetElapsedTime(began);
+
+            return result;
+        }
+    }
+
+    // Fills in what the instance knows rather than the run, and keeps the result as the last run. Made while the run has the turn, so results
+    // are recorded in the order of their runs.
+    private void Record(RepoRunResult result)
+    {
+        result.RepositoryId = _owner.RepositoryId;
+
+        // What the steps saw first: a session start between their look and this one cannot make a run that stopped for a policy say there is none.
+        result.HasBackupPolicy = result.Steps is { HasBackupPolicy: true } || _owner.HasBackupPolicy;
+
+        result.ConsecutiveFailures = result.Outcome switch
+        {
+            RepoRunOutcome.Completed or RepoRunOutcome.NotSealed or RepoRunOutcome.BackupNotConfigured => _consecutiveFailures = 0,
+            RepoRunOutcome.NotOwner or RepoRunOutcome.Disposed => _consecutiveFailures,
+            _ => ++_consecutiveFailures,
+        };
+
+        result.StuckFileCount = _stuckGroups;
+        result.OldestStuckRuns = _stuckSince.Count > 0 ? _deletionRuns - _oldestStuckSince + 1 : 0;
+
+        result.LateCommitsFailed = _journal.TakeLateCommitsFailed();
+
+        if (_transactions is { } transactions)
+        {
+            // Read in this order, the exception is at least as new as the count. One that comes between the two reads is counted by the next
+            // result and may be named by this one as well.
+            int count = transactions.ClassifierFailureCount;
+            var last = transactions.LastClassifierFailure;
+
+            result.ClassifierFailureCount = count - _classifierFailuresCounted;
+            result.LastClassifierFailure = result.ClassifierFailureCount > 0 ? last : null;
+
+            _classifierFailuresCounted = count;
+        }
+
+        _resultDays.Clear();
+        var work = _journal.GetRunWork(_resultDays);
+
+        result.UnconsumedJournalLength = _journal.Session is null ? null : work.UnconsumedLength;
+        result.DeletionDaysWaiting = _resultDays.Count;
+        result.OldestDeletionDayWaiting = _resultDays.Count > 0 ? _resultDays[0].Date : null;
+
+        _resultDays.Clear();
+        _lastRun = result;
+    }
+
+    // Passes the turn on to the first called run that waits for one, if any does.
+    private void PassTurn(RunCall call)
+    {
+        RunCall? next = null;
+
+        lock (_turnSync)
+        {
+            if (!ReferenceEquals(_turn, call))
+                return;
+
+            _turn = null;
+
+            if (_waitingCalls.Count > 0)
+            {
+                next = _waitingCalls[0];
+                _waitingCalls.RemoveAt(0);
+                _turn = next;
+            }
+        }
+
+        if (next is not null)
+            StartTurn(next);
+    }
+
+    // A caller that gave up. The run is cancelled only when no caller is left that waits for it, and is dropped if its turn has not come.
+    private void Leave(RunCall call)
+    {
+        lock (_turnSync)
+        {
+            if (--call.Callers > 0 || call.IsDone)
+                return;
+
+            if (!call.IsStarted)
+            {
+                _waitingCalls.Remove(call);
+                return;
+            }
+        }
+
+        call.Cancel();
+    }
+
+    // One run, with the callers that wait for it. The counts and flags are read and changed under the lock of the turns.
+    private sealed class RunCall(RepoRunCutOff cutOff, RepoRunTrigger trigger)
+    {
+        // A scheduled run has no callers and nothing that cancels it but a dispose and the end of its session, which its entry sees to.
+        private readonly CancellationTokenSource? _cancellation = trigger is RepoRunTrigger.Called ? new() : null;
+
+        public RepoRunCutOff CutOff { get; } = cutOff;
+
+        public RepoRunTrigger Trigger { get; } = trigger;
+
+        public TaskCompletionSource<RepoRunResult> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public CancellationToken CancellationToken => _cancellation?.Token ?? default;
+
+        // The number of callers that wait for the run.
+        public int Callers { get; set; } = 1;
+
+        // Whether the run's turn has come and it has started.
+        public bool IsStarted { get; set; }
+
+        // Whether the run is over, or was dropped.
+        public bool IsDone { get; set; }
+
+        // The callbacks of the token run on the thread pool, so that nothing of the run goes on inside the caller that left.
+        public void Cancel() => _ = _cancellation?.CancelAsync();
+    }
+}

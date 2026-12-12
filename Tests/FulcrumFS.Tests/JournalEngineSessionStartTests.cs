@@ -140,11 +140,11 @@ public sealed class JournalEngineSessionStartTests
         // In memory: the lost transactions, with their files in the set, marked lost. The rollbacks are finished and forgotten.
         h.Engine.TransactionCount.ShouldBe(2);
 
-        h.Main.Files().ShouldBe(
-            new Dictionary<Guid, JournalFileStatus>
+        h.Main.Files().ToDictionary(file => file.Key, file => (file.Value.TransactionId, file.Value.Phase, file.Value.IsReported)).ShouldBe(
+            new Dictionary<Guid, (JournalTransactionId, JournalFilePhase, bool)>
             {
-                [b] = new(default, JournalFilePhase.Lost, false) { TransactionId = Tx(2) },
-                [f] = new(default, JournalFilePhase.Lost, false) { TransactionId = Tx(6) },
+                [b] = (Tx(2), JournalFilePhase.Lost, false),
+                [f] = (Tx(6), JournalFilePhase.Lost, false),
             },
             ignoreOrder: true);
 
@@ -306,7 +306,8 @@ public sealed class JournalEngineSessionStartTests
         (h.HasGroup(a), h.HasGroup(b)).ShouldBe((false, true));
         h.Read().Lines.ShouldBe([.. decided, JournalSegmentLine.Ended(Tx(1))]);
 
-        h.Main.Files()[b].ShouldBe(new JournalFileStatus(default, JournalFilePhase.Lost, false) { TransactionId = Tx(2) });
+        var status = h.Main.Files()[b];
+        (status.TransactionId, status.Phase, status.IsReported).ShouldBe((Tx(2), JournalFilePhase.Lost, false));
         h.Engine.TryGetLostTimestamp(Tx(2), out _).ShouldBeFalse();
     }
 
@@ -565,8 +566,8 @@ public sealed class JournalEngineSessionStartTests
         (h.HasGroup(a), h.HasGroup(b), h.HasGroup(c)).ShouldBe((false, true, false));
         (h.StateOf(Tx(1)), h.StateOf(Tx(2))).ShouldBe((JournalReadState.RollingBack, JournalReadState.Ended));
 
-        h.Main.Files().ShouldBe(
-            new Dictionary<Guid, JournalFileStatus> { [b] = new(default, JournalFilePhase.RollingBack, false) { TransactionId = Tx(1) } });
+        h.Main.Files().ToDictionary(file => file.Key, file => (file.Value.TransactionId, file.Value.Phase, file.Value.IsReported)).ShouldBe(
+            new Dictionary<Guid, (JournalTransactionId, JournalFilePhase, bool)> { [b] = (Tx(1), JournalFilePhase.RollingBack, false) });
 
         // The add returns, and a run finishes the rollback.
         held.Dispose();

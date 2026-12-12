@@ -25,6 +25,12 @@ internal sealed partial class JournalEngine
     // place. The next run reads the same input again.
     private bool _hasClosedInput;
 
+    // The length of the lines of the segments that a cut has closed and no carry has been written from yet, past their headers.
+    private long _closedInputLength;
+
+    // The number of late commits that failed since a run last took the count. Changed with interlocked operations.
+    private int _lateCommitsFailed;
+
     // The day folders of the waiting files that hold, or may hold, a waiting file, in order, as the session start or the last run found them.
     private readonly List<JournalWaitingDay> _waitingDays = [];
 
@@ -59,6 +65,7 @@ internal sealed partial class JournalEngine
             return false;
 
         using var journal = session.EnterLock();
+        long closedLength = GetLineLength(journal.ActiveSegment);
 
         if (cancellationToken.IsCancellationRequested || !journal.TrySwitchSegment(next))
             return false;
@@ -71,6 +78,7 @@ internal sealed partial class JournalEngine
 
         // Until a carry that was written from it is in place, the segment that the cut closed is input that no run has consumed.
         _hasClosedInput = true;
+        _closedInputLength += closedLength;
 
         return true;
     }
@@ -92,13 +100,24 @@ internal sealed partial class JournalEngine
         using var journal = session.EnterLock();
 
         waitingDays.AddRange(_waitingDays);
+        long activeLength = GetLineLength(journal.ActiveSegment);
 
         return new JournalRunWork(
-            SegmentHoldsLine: journal.ActiveSegment.Length > JournalSegment.Header.Length,
+            SegmentHoldsLine: activeLength > 0,
             HasClosedInput: _hasClosedInput,
             CarryHoldsWork: _carryHoldsWork,
-            CarryHoldsUnreleasedWork: _carryHoldsUnreleasedWork);
+            CarryHoldsUnreleasedWork: _carryHoldsUnreleasedWork,
+            UnconsumedLength: _closedInputLength + activeLength);
     }
+
+    /// <summary>
+    /// Returns the number of late commits that failed since the last call, and starts the count again. A run takes it for its result.
+    /// </summary>
+    /// <remarks>
+    /// A late commit is tried once, so each transaction counts once at most: its take, its append or the confirmation of its line failed, and
+    /// the transaction stays lost for a resolution to settle.
+    /// </remarks>
+    public int TakeLateCommitsFailed() => Interlocked.Exchange(ref _lateCommitsFailed, 0);
 
     /// <summary>
     /// Notes the day folders of the waiting files by their dates, of which nothing more is known: each may hold a file of any time of its
@@ -179,7 +198,7 @@ internal sealed partial class JournalEngine
             if (_registry.Contains(id))
                 continue;
 
-            _registry.Add(new JournalTransaction(id, session, JournalTransactionState.RollingBack) { IsFromDisk = true, HasLines = true });
+            _registry.Add(new JournalTransaction(id, session, JournalTransactionState.RollingBack, _time.GetTimestamp()) { IsFromDisk = true, HasLines = true });
             entered++;
         }
 
@@ -193,6 +212,7 @@ internal sealed partial class JournalEngine
         _carryHoldsWork = carryHoldsWork;
         _carryHoldsUnreleasedWork = carryHoldsUnreleasedWork;
         _hasClosedInput = false;
+        _closedInputLength = 0;
 
         return (forgotten, entered);
     }
@@ -389,6 +409,9 @@ internal sealed partial class JournalEngine
 
         return forgotten;
     }
+
+    // The length of the lines that a segment holds, past its header.
+    private static long GetLineLength(JournalSegment segment) => segment.Length - JournalSegment.Header.Length;
 
     private bool IsOverAge(JournalTransaction transaction) => _time.GetElapsedTime(transaction.AttemptTimestamp) > _options.LongestDatabaseCommit;
 

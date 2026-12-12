@@ -104,8 +104,10 @@ internal sealed partial class JournalEngine
             return _lateCommits.Remove(id);
     }
 
-    private static JournalCommitResult LateCommitFailed(Exception? error)
+    // Every late commit that fails comes here, once: a run counts them for its result (see TakeLateCommitsFailed).
+    private JournalCommitResult LateCommitFailed(Exception? error)
     {
+        Interlocked.Increment(ref _lateCommitsFailed);
         return new(JournalCommitOutcome.LateCommitFailed, error ?? new IOException("The session of the journal ended before the commit could be written."));
     }
 

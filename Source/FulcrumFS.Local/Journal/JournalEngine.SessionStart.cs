@@ -451,10 +451,12 @@ internal sealed partial class JournalEngine
         var entering = new Dictionary<JournalTransactionId, JournalTransaction>(entries.Count);
         byte[]? decisionLines = null;
 
+        long enteredAt = _time.GetTimestamp();
+
         foreach (var (id, entry) in entries)
         {
             var state = entry is SessionEntry.Rollback ? JournalTransactionState.RollingBack : JournalTransactionState.Lost;
-            var transaction = new JournalTransaction(id, session, state) { IsFromDisk = true, HasLines = true, IsBusy = entry is SessionEntry.Rollback };
+            var transaction = new JournalTransaction(id, session, state, enteredAt) { IsFromDisk = true, HasLines = true, IsBusy = entry is SessionEntry.Rollback };
 
             entering.Add(id, transaction);
 
@@ -509,6 +511,7 @@ internal sealed partial class JournalEngine
             _carryHoldsWork = carryHoldsWork;
             _carryHoldsUnreleasedWork = false;
             _hasClosedInput = false;
+            _closedInputLength = 0;
             _waitingDays.Clear();
 
             _session = session;

@@ -87,11 +87,16 @@ internal sealed class JournalTransaction
     /// <summary>
     /// Initializes a new instance of the <see cref="JournalTransaction"/> class in the specified state and in the session that it belongs to.
     /// </summary>
-    internal JournalTransaction(JournalTransactionId transactionId, JournalSession session, JournalTransactionState state)
+    /// <param name="transactionId">The ID that the lines of the transaction carry.</param>
+    /// <param name="session">The session of the journal that the transaction belongs to.</param>
+    /// <param name="state">The state the transaction is entered in.</param>
+    /// <param name="beganTimestamp">The monotonic time at which the transaction began (see <see cref="BeganTimestamp"/>).</param>
+    internal JournalTransaction(JournalTransactionId transactionId, JournalSession session, JournalTransactionState state, long beganTimestamp)
     {
         TransactionId = transactionId;
         Session = session;
         _state = state;
+        BeganTimestamp = beganTimestamp;
     }
 
     /// <summary>
@@ -109,6 +114,17 @@ internal sealed class JournalTransaction
     /// gave: the next session start reads the journal and decides, and ends in memory whatever is still there.
     /// </remarks>
     public JournalSession Session { get; }
+
+    /// <summary>
+    /// Gets the monotonic time, as the journal's time provider counts it, at which the transaction began: the call that began it, or for a
+    /// transaction that a session start or a run entered from the journal, the moment it was entered. The set of files carries it in the status
+    /// of each file the transaction adds, so that a run can tell how long a lost file has waited on an open transaction.
+    /// </summary>
+    /// <remarks>
+    /// A transaction that is entered from the journal was begun by an earlier session, of this instance or of another, whose clock this one
+    /// cannot read; its age is counted from its entry, which never makes it older than it is.
+    /// </remarks>
+    public long BeganTimestamp { get; }
 
     /// <summary>
     /// Gets or sets the state. It is changed only under the journal lock, and can be read anywhere: a value read outside the lock may be out of date by the

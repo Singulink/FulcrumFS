@@ -119,7 +119,7 @@ public sealed class JournalRegistryTests
             registry.TransactionCount.ShouldBe(1);
 
             // An entry is forgotten only by the object that is entered, not by another with the same ID.
-            registry.Remove(new JournalTransaction(second.TransactionId, _session, JournalTransactionState.Open)).ShouldBeFalse();
+            registry.Remove(new JournalTransaction(second.TransactionId, _session, JournalTransactionState.Open, beganTimestamp: 0)).ShouldBeFalse();
             registry.Contains(second.TransactionId).ShouldBeTrue();
         }
     }
@@ -252,7 +252,7 @@ public sealed class JournalRegistryTests
         {
             foreach (var (state, reported, _, _, _) in cases)
             {
-                var transaction = new JournalTransaction(NewId(), _session, state) { IsReported = reported };
+                var transaction = new JournalTransaction(NewId(), _session, state, beganTimestamp: 0) { IsReported = reported };
                 var file = NewFile();
 
                 registry.Add(transaction);
@@ -285,7 +285,7 @@ public sealed class JournalRegistryTests
     // The registry asks nothing of the session of a transaction, so these share one that was never started.
     private static readonly JournalSession _session = (JournalSession)RuntimeHelpers.GetUninitializedObject(typeof(JournalSession));
 
-    private static JournalTransaction NewRecord() => new(NewId(), _session, JournalTransactionState.Open);
+    private static JournalTransaction NewRecord() => new(NewId(), _session, JournalTransactionState.Open, beganTimestamp: 0);
 
     private static Guid NewFile() => FileId.CreateSequential().Guid;
 }

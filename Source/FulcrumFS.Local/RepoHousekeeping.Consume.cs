@@ -295,6 +295,10 @@ internal sealed partial class RepoHousekeeping
             case RepoDeletionOutcome.Stuck:
                 result.StuckGroups++;
                 _carryHoldsWork = true;
+
+                if (_stuckFound.Count < MaxRememberedStuckGroups)
+                    _stuckFound.Add(fileGuid);
+
                 break;
 
             case RepoDeletionOutcome.RetainedNotDestroyed:

@@ -519,6 +519,16 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
         hold?.Release();
     }
 
+    /// <summary>
+    /// Returns a task that completes when the run that is inside its steps has returned, or a completed task if none is. It never faults. A run
+    /// that is called waits with it for a run that was entered without taking a turn.
+    /// </summary>
+    public Task WaitForRunAsync()
+    {
+        lock (_sync)
+            return _run?.Returned ?? Task.CompletedTask;
+    }
+
     internal void ExitRun(RepoRun run)
     {
         lock (_sync)

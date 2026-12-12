@@ -118,7 +118,7 @@ internal sealed partial class RepoHousekeeping
 
             // 3.2. The cut, in one hold of the journal lock: the new segment becomes the active one, and the transactions that are unfinished
             //      in memory are noted. A run that has been cancelled, or whose session has ended, makes none.
-            _cancellationToken.ThrowIfCancellationRequested();
+            ThrowIfCanceled();
             isCut = _journal.TryCut(next, _unfinished, _cancellationToken);
         }
         finally
@@ -130,7 +130,7 @@ internal sealed partial class RepoHousekeeping
 
         if (!isCut)
         {
-            _cancellationToken.ThrowIfCancellationRequested();
+            ThrowIfCanceled();
             return GetEndedOutcome(session, result);
         }
 

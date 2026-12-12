@@ -62,7 +62,7 @@ public sealed class JournalEngineAddTests
         h.StateOf(transaction).ShouldBe(JournalReadState.NotStaged);
 
         h.Engine.TryGetFileStatus(file, out var status).ShouldBeTrue();
-        status.ShouldBe(new JournalFileStatus(default, JournalFilePhase.Open, IsReported: false) { TransactionId = transaction.TransactionId });
+        status.ShouldBe(new JournalFileStatus(transaction.TransactionId, JournalFilePhase.Open, IsReported: false, transaction.BeganTimestamp));
         (h.Engine.FileCount, transaction.State, transaction.HasLines).ShouldBe((1, JournalTransactionState.Open, true));
     }
 

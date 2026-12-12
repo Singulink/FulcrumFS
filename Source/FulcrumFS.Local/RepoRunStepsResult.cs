@@ -75,10 +75,23 @@ internal sealed class RepoRunStepsResult
     public bool MadeItsSteps => Outcome is RepoRunStepsOutcome.Completed or RepoRunStepsOutcome.BackupNotConfigured;
 
     /// <summary>
+    /// Gets or sets a value indicating whether the run entered its steps (see <see cref="RepoOwner.TryEnterRun"/>). A run that did not has done
+    /// nothing, and its outcome says why.
+    /// </summary>
+    public bool HasEntered { get; internal set; }
+
+    /// <summary>
     /// Gets or sets the failure that stopped the run, for <see cref="RepoRunStepsOutcome.Failed"/>, or that ended its session;
     /// <see langword="null"/> otherwise.
     /// </summary>
     public Exception? Error { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the file of the run's input that could not be read, which ended the run as <see cref="RepoRunStepsOutcome.Failed"/> with its
+    /// session alive and nothing consumed: a segment or the carry that was gone, could not be opened or read to its end, or changed while it was
+    /// read. <see cref="Error"/> holds the failure. <see langword="null"/> otherwise.
+    /// </summary>
+    public JournalFileName? UnreadableInputFile { get; internal set; }
 
     /// <summary>
     /// Gets or sets the number of transactions that the first step ended as lost because they had been staged for longer than the longest

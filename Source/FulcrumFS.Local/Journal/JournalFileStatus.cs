@@ -6,7 +6,9 @@ namespace FulcrumFS.Journal;
 /// <param name="TransactionId">The ID of the transaction.</param>
 /// <param name="Phase">The state of the transaction.</param>
 /// <param name="IsReported">Whether a run has reported the transaction to the backup while it was staged.</param>
-internal readonly record struct JournalFileStatus(JournalTransactionId TransactionId, JournalFilePhase Phase, bool IsReported)
+/// <param name="BeganTimestamp">The monotonic time at which the transaction began (see <see cref="JournalTransaction.BeganTimestamp"/>), which
+/// says how long a lost file that lists the file has waited on it.</param>
+internal readonly record struct JournalFileStatus(JournalTransactionId TransactionId, JournalFilePhase Phase, bool IsReported, long BeganTimestamp)
 {
     /// <summary>
     /// Gets a value indicating whether a committed deletion of the file waits for the add to finish: the transaction that is adding the file is

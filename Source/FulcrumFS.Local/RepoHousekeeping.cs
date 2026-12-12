@@ -193,6 +193,12 @@ internal enum RepoHousekeepingStep
 /// nothing in them asks for the repository lock: a take that starts a session waits for the run to return. A called run makes its take before
 /// it calls <see cref="RunStepsAsync"/>; a scheduled one calls it without, and does not start if the lock is not held.</para>
 /// <para>
+/// <b>The contract</b> of a run is built over the steps (the plan's 7.8): a called run (<see cref="RunAsync"/>) and a scheduled one
+/// (<see cref="TryRunScheduledAsync"/>) take turns, a call joins a waiting call with the same cut-off, a run is cancelled only when no caller is
+/// left, every run that started has a result (<see cref="RepoRunResult"/>), which is kept as the last run (<see cref="LastRun"/>) and handed to
+/// the event that reports it (<see cref="RunCompleted"/>). <see cref="RunStepsAsync"/> is the steps alone, without turns or a result of the
+/// run, for what tests the steps.</para>
+/// <para>
 /// <b>Ownership, and acting by path.</b> Nothing stops an instance that has lost the repository lock without knowing it except a check that is
 /// written down, so each place here that creates, moves or removes something by path says which check covers it. A check belongs to the
 /// session that the run began in: it is made against the hold of the lock that the session was started under. The run confirms ownership at
@@ -222,8 +228,8 @@ internal enum RepoHousekeepingStep
 /// again and only tries the deletion again. It is memory of what is on disk, so it is dropped when the instance starts a new session; a file
 /// that is carried out once more after a restart finds its groups gone.</para>
 /// <para>
-/// One run is inside its steps at a time, which the entry sees to, so the type keeps the working state of the run in its fields. It is not
-/// otherwise thread-safe.</para>
+/// One run is inside its steps at a time, which the entry sees to, so the type keeps the working state of the run in its fields. The calls of
+/// the contract may be made from any thread at any time; nothing else of the type is thread-safe.</para>
 /// </remarks>
 internal sealed partial class RepoHousekeeping
 {
@@ -238,11 +244,16 @@ internal sealed partial class RepoHousekeeping
     // How often a name that is taken is given the next second before the run gives up.
     private const int MaxNameAttempts = 1000;
 
+    // The most stuck groups whose first run is remembered. Past this number a group that is found stuck is counted and not remembered: the
+    // groups that were found first are kept, and the oldest of them is what the result reports.
+    private const int MaxRememberedStuckGroups = 4096;
+
     private readonly RepoOwner _owner;
     private readonly TimeProvider _time;
     private readonly RepoHousekeepingOptions _options;
     private readonly JournalDirectory _directory;
     private readonly JournalEngine _journal;
+    private readonly RepoTransactionFactory? _transactions;
 
     // The waiting files and the lost files of late commits that a run of this session acted on and did not delete, and the session they were
     // remembered in. Every line of such a file that is not finished is in a carry that was in place before the deletion was tried.
@@ -250,10 +261,21 @@ internal sealed partial class RepoHousekeeping
     private readonly HashSet<JournalLostFileName> _lostLeftAfterActing = [];
     private JournalSession? _memorySession;
 
+    // The groups that are stuck, as the last run that went through all of its deletions found them, each with the number of the first run of
+    // the row of such runs that each found it stuck. Without a policy no line numbers the runs, so the count is kept in memory from the moment
+    // the instance was made, across its sessions (the plan's 7.3). The groups that a run finds stuck are gathered in _stuckFound.
+    private Dictionary<Guid, int> _stuckSince = [];
+    private Dictionary<Guid, int> _stuckNext = [];
+    private readonly HashSet<Guid> _stuckFound = [];
+    private int _deletionRuns;
+    private int _oldestStuckSince;
+    private long _stuckGroups;
+
     // The working state of the run that is inside its steps.
     private RepoRunStepsResult _result = null!;
     private RepoRunCutOff _cutOff;
     private CancellationToken _cancellationToken;
+    private CancellationToken _callerToken;
     private JournalSession _session = null!;
     private DateTime _utcNow;
 
@@ -264,7 +286,10 @@ internal sealed partial class RepoHousekeeping
     /// <param name="timeProvider">The source of the system time, which names lost files and says which day is today, and of the monotonic
     /// time, which measures the age of a confirmation. It is the one the owner was given.</param>
     /// <param name="options">The settings, or <see langword="null"/> for the defaults.</param>
-    public RepoHousekeeping(RepoOwner owner, TimeProvider timeProvider, RepoHousekeepingOptions? options = null)
+    /// <param name="transactions">What begins the transactions of the owner, whose count of failures of the classifier each result reports from;
+    /// <see langword="null"/> if the results report none.</param>
+    public RepoHousekeeping(
+        RepoOwner owner, TimeProvider timeProvider, RepoHousekeepingOptions? options = null, RepoTransactionFactory? transactions = null)
     {
         options ??= new RepoHousekeepingOptions();
         options.Validate();
@@ -274,6 +299,7 @@ internal sealed partial class RepoHousekeeping
         _options = options;
         _directory = owner.Layout.Journal;
         _journal = owner.Journal;
+        _transactions = transactions;
 
         Deletions = new RepoDeletions(owner);
     }
@@ -330,7 +356,7 @@ internal sealed partial class RepoHousekeeping
             });
         }
 
-        var result = new RepoRunStepsResult(RepoRunStepsOutcome.Completed);
+        var result = new RepoRunStepsResult(RepoRunStepsOutcome.Completed) { HasEntered = true };
 
         // The run observes its caller's token together with the one of its entry.
         var linked = cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, run.CancellationToken) : null;
@@ -352,6 +378,7 @@ internal sealed partial class RepoHousekeeping
             _result = result;
             _cutOff = cutOff;
             _cancellationToken = token;
+            _callerToken = cancellationToken;
             _session = session;
 
             result.Outcome = await RunEnteredAsync().ConfigureAwait(false);
@@ -359,7 +386,7 @@ internal sealed partial class RepoHousekeeping
             if (result.Outcome is not RepoRunStepsOutcome.Completed)
                 AbandonTemporaryFiles();
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        catch (OperationCanceledException) when (token.IsCancellationRequested || cancellationToken.IsCancellationRequested)
         {
             // A dispose leaves the lock held until the run has returned, so the instance is asked. A session that has ended says why. Whatever
             // else cancels the entry's token has given the lock up.
@@ -377,8 +404,20 @@ internal sealed partial class RepoHousekeeping
         {
             // A failure of the file system, or damage in a temporary file that the run wrote itself: the run has consumed nothing unless its
             // carry was in place.
-            result.Outcome = RepoRunStepsOutcome.Failed;
             result.Error = ex;
+
+            if (session is { IsEnded: true })
+            {
+                // The session ended as well, as it does when the volume goes while a health check or another operation looks: the run ends as
+                // every run whose session has ended does, and what it could not read says nothing about the file.
+                result.Outcome = GetEndedOutcome(session, result);
+            }
+            else
+            {
+                // A file of the input that could not be read is named: the session goes on, and the next run reads it again.
+                result.Outcome = RepoRunStepsOutcome.Failed;
+                result.UnreadableInputFile = _reader?.FailedFile;
+            }
 
             AbandonTemporaryFiles();
         }
@@ -474,6 +513,10 @@ internal sealed partial class RepoHousekeeping
         {
             StepHook?.Invoke(RepoHousekeepingStep.NothingToConsume, null);
 
+            // A group that is stuck leaves a line in the carry that every run acts on, and the carry holds none. So no group is stuck: those
+            // that were remembered have gone, which another instance does while it owns the repository between two sessions of this one.
+            ForgetStuckGroups();
+
             // SEAM (the plan's 7.1 step 7 and 7.5, slice B6): the touches are listed and the touched groups tidied by a run that makes no cut
             // too.
             return RepoRunStepsOutcome.Completed;
@@ -498,6 +541,7 @@ internal sealed partial class RepoHousekeeping
         if (!await CarryOutDeletionsAsync().ConfigureAwait(false))
             return GetEndedOutcome(session, result);
 
+        NoteStuckGroups();
         StepHook?.Invoke(RepoHousekeepingStep.DeletionsCarriedOut, null);
 
         // SEAM (the plan's 7.1 step 5 and 7.2, phase 3): under a policy the change set is committed here. If that fails the run stops and
@@ -524,7 +568,7 @@ internal sealed partial class RepoHousekeeping
     // step. It is made against the hold that the run's session was started under, and one that fails ends that session.
     private bool ConfirmOwnership()
     {
-        _cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfCanceled();
         return _session.ConfirmOwnership();
     }
 
@@ -533,8 +577,17 @@ internal sealed partial class RepoHousekeeping
     // take that would give it another waits for the run to return.
     private bool ConfirmOwnershipWhenDue()
     {
-        _cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfCanceled();
         return !_session.IsEnded && _owner.ConfirmOwnership(_options.OwnershipRecheckInterval) && !_session.IsEnded;
+    }
+
+    // The cancellation, as the run looks at it between two steps and inside the long ones. The caller's own token is looked at as well as the
+    // run's, which is linked to it: a token that is cancelled without waiting for its callbacks is cancelled at once, and the linked one only
+    // when a thread of the pool has run the callback that links them. So a run whose last caller has left sees that at its next look.
+    private void ThrowIfCanceled()
+    {
+        _callerToken.ThrowIfCancellationRequested();
+        _cancellationToken.ThrowIfCancellationRequested();
     }
 
     // Clears the working directory of what this instance has not reserved. Returns false if a check of ownership failed.
@@ -563,6 +616,40 @@ internal sealed partial class RepoHousekeeping
 
             leftBefore = left;
         }
+    }
+
+    // Once the deletion step has been through every deletion of the run: the groups that it found stuck are the groups that are stuck, each
+    // counted from the first run of the row of runs that found it so. A group that this run did not find stuck has been removed, has gone, or
+    // was not looked at, and is forgotten; if it is found stuck again it is counted from that run. A run that stopped inside the step changes
+    // nothing here.
+    private void NoteStuckGroups()
+    {
+        int run = ++_deletionRuns;
+        int oldest = run;
+
+        _stuckNext.Clear();
+
+        foreach (var fileGuid in _stuckFound)
+        {
+            int since = _stuckSince.TryGetValue(fileGuid, out int first) ? first : run;
+            _stuckNext.Add(fileGuid, since);
+
+            if (since < oldest)
+                oldest = since;
+        }
+
+        (_stuckSince, _stuckNext) = (_stuckNext, _stuckSince);
+
+        _stuckGroups = _result.StuckGroups;
+        _oldestStuckSince = _stuckSince.Count > 0 ? oldest : 0;
+    }
+
+    // No group is stuck any more, and none is remembered as having been.
+    private void ForgetStuckGroups()
+    {
+        _stuckSince.Clear();
+        _stuckGroups = 0;
+        _oldestStuckSince = 0;
     }
 
     // Whether the run has anything to consume, from what the journal holds in memory: nothing is listed or read for this (the plan's 7.1).
@@ -675,6 +762,7 @@ internal sealed partial class RepoHousekeeping
         _rollbackFiles.Clear();
         _waitingToDelete.Clear();
         _lostToDelete.Clear();
+        _stuckFound.Clear();
         _lateCommitsSettled.Clear();
         _lateCommitsWithFilesLeft.Clear();
 
@@ -685,6 +773,7 @@ internal sealed partial class RepoHousekeeping
         _result = null!;
         _cutOff = default;
         _cancellationToken = default;
+        _callerToken = default;
         _session = null!;
     }
 }

@@ -200,6 +200,6 @@ internal sealed class JournalRegistry(LeafLock journalLock)
             _ => JournalFilePhase.Staged,
         };
 
-        return new JournalFileStatus(transaction.TransactionId, phase, transaction.IsReported);
+        return new JournalFileStatus(transaction.TransactionId, phase, transaction.IsReported, transaction.BeganTimestamp);
     }
 }

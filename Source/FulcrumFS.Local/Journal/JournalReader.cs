@@ -186,6 +186,13 @@ internal sealed class JournalReader : IDisposable
     }
 
     /// <summary>
+    /// Gets the file of the input that a pass was reading when it failed: one that was gone, could not be opened or read to its end, or was found
+    /// changed. <see langword="null"/> while no pass has failed. It answers after the reading has failed, unlike the members that answer from the
+    /// reading.
+    /// </summary>
+    public JournalFileName? FailedFile { get; private set; }
+
+    /// <summary>
     /// Gets the transactions that have a line in the input, each with the status that its state lines give it.
     /// </summary>
     /// <exception cref="InvalidOperationException">The first pass has not been made, or the reading did not finish.</exception>
@@ -235,6 +242,7 @@ internal sealed class JournalReader : IDisposable
         catch
         {
             // What was read is not to be used, and the reader does not go on to a second pass over it.
+            NoteFailedFile();
             Dispose();
             throw;
         }
@@ -317,6 +325,7 @@ internal sealed class JournalReader : IDisposable
         }
         catch
         {
+            NoteFailedFile();
             Dispose();
             throw;
         }
@@ -338,6 +347,13 @@ internal sealed class JournalReader : IDisposable
             _buffer = null;
             ArrayPool<byte>.Shared.Return(buffer);
         }
+    }
+
+    // Notes the file that a pass was reading when it failed, for the caller's report.
+    private void NoteFailedFile()
+    {
+        if ((uint)_fileIndex < (uint)_input.Length)
+            FailedFile = _input[_fileIndex];
     }
 
     // Opens the file at the current index. The first pass fixes its length, and the second reads it to that length and no further, however much
