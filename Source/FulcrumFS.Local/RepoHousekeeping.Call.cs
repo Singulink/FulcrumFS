@@ -59,10 +59,22 @@ internal sealed partial class RepoHousekeeping
     public Action<RepoRunResult>? RunCompleted { get; set; }
 
     /// <summary>
+    /// Makes a called housekeeping run with the cut-off that the removal rule gives, as the public housekeeping call without a cut-off does (the
+    /// plan's 7.8). Under the manual rule the run has none.
+    /// </summary>
+    /// <param name="cancellationToken">A token that ends this caller's wait.</param>
+    /// <returns>The result of the run that this call made or joined.</returns>
+    /// <remarks>
+    /// See <see cref="RunAsync(RepoRunCutOff?, CancellationToken)"/>, which this is with no cut-off given.
+    /// </remarks>
+    public Task<RepoRunResult> RunAsync(CancellationToken cancellationToken = default) => RunAsync(null, cancellationToken);
+
+    /// <summary>
     /// Makes a called housekeeping run, as the public housekeeping call does (the plan's 7.8).
     /// </summary>
-    /// <param name="cutOff">What the removal rule gives the run: which deletions are due. The default value releases no deletion; the run then
-    /// does everything else. An instant later than now is taken as now.</param>
+    /// <param name="cutOff">The cut-off that the caller gives the run, which says which deletions are due, or <see langword="null"/> if it gives
+    /// none and the removal rule gives the run its cut-off. Only the manual rule takes one: <see cref="RepoRunCutOff.None"/> releases no deletion,
+    /// and the run then does everything else, and an instant later than now is taken as now.</param>
     /// <param name="cancellationToken">A token that ends this caller's wait. The run itself is cancelled only when no caller that waits for it is
     /// left.</param>
     /// <returns>The result of the run that this call made or joined.</returns>
@@ -86,20 +98,35 @@ internal sealed partial class RepoHousekeeping
     /// ends. A run that is inside its steps when the instance is disposed ends as <see cref="RepoRunOutcome.Disposed"/>, and its callers get
     /// that result.</para>
     /// <para>
-    /// SEAM (the plan's 7.8, slices B2 and B3): a call made from inside one of a run's own callbacks, the resolver and the callback of the
-    /// removal rule for an external backup, throws <see cref="InvalidOperationException"/>, since it would wait for itself. A call from a handler
-    /// of an event is an ordinary one.</para>
+    /// <b>The removal rule gives the cut-off</b> (the plan's 7.4): a call without one, and a scheduled run, go by the rule of the instance. A call
+    /// that names one where the rule is not the manual one throws, whether or not a policy is attached. Under the manual rule a call without a
+    /// cut-off is a call with <see cref="RepoRunCutOff.None"/>, and joins one.</para>
     /// <para>
-    /// SEAM (the plan's 7.4, slice B3): the removal rule gives the cut-off. A call that names one where the rule is not the manual one throws
-    /// <see cref="InvalidOperationException"/>, and names the setting.</para>
+    /// <b>A call made from inside one of a run's own callbacks</b> (see <see cref="RepoOwner.IsInsideRunCallback"/>) throws, since the run waits
+    /// for that callback and the call would wait for the run. A call from a handler of an event is an ordinary one: no handler runs inside a run.
+    /// </para>
     /// </remarks>
+    /// <exception cref="InvalidOperationException">A cut-off is given and the removal rule is not the manual one; or the call is made from inside
+    /// one of a run's own callbacks.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed, also when it was disposed while the call waited for its run's
     /// turn or while the run made sure of the lock.</exception>
     /// <exception cref="OperationCanceledException">The caller's token was cancelled.</exception>
-    public async Task<RepoRunResult> RunAsync(RepoRunCutOff cutOff, CancellationToken cancellationToken = default)
+    public async Task<RepoRunResult> RunAsync(RepoRunCutOff? cutOff, CancellationToken cancellationToken = default)
     {
+        ThrowIfCutOffIsRefused(cutOff);
+
+        if (_owner.IsInsideRunCallback)
+        {
+            throw new InvalidOperationException(
+                "Housekeeping cannot be run from inside a callback of a housekeeping run, such as the callback of the removal rule or the resolver: the " +
+                "run waits for the callback, so the call would wait for itself.");
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_owner.IsDisposed, _owner);
+
+        if (_removalRule.TakesCutOff)
+            cutOff ??= RepoRunCutOff.None;
 
         RunCall? call = null;
         bool hasTurn = false;
@@ -148,10 +175,9 @@ internal sealed partial class RepoHousekeeping
     }
 
     /// <summary>
-    /// Makes a scheduled housekeeping run, unless a run has the turn: a called run that is under way sets the next due time, and nothing is
-    /// started (the plan's 7.7).
+    /// Makes a scheduled housekeeping run, with the cut-off that the removal rule gives, unless a run has the turn: a called run that is under way
+    /// sets the next due time, and nothing is started (the plan's 7.7).
     /// </summary>
-    /// <param name="cutOff">What the removal rule gives a scheduled run.</param>
     /// <returns>The result of the run, or <see langword="null"/> if a run had the turn or the instance was disposed before the run entered its
     /// steps: no run started then, and nothing is kept or reported. A run that did not start because the instance does not hold the lock has a
     /// result, <see cref="RepoRunOutcome.NotOwner"/>.</returns>
@@ -160,9 +186,9 @@ internal sealed partial class RepoHousekeeping
     /// when one of its own ownership checks fails, where it ends as <see cref="RepoRunOutcome.OwnershipLost"/>. It is cancelled only by a dispose
     /// and by the end of its session. Calls that come while it has the turn wait for it.
     /// </remarks>
-    public async Task<RepoRunResult?> TryRunScheduledAsync(RepoRunCutOff cutOff)
+    public async Task<RepoRunResult?> TryRunScheduledAsync()
     {
-        var call = new RunCall(cutOff, RepoRunTrigger.Scheduled);
+        var call = new RunCall(null, RepoRunTrigger.Scheduled);
 
         lock (_turnSync)
         {
@@ -431,12 +457,13 @@ internal sealed partial class RepoHousekeeping
     }
 
     // One run, with the callers that wait for it. The counts and flags are read and changed under the lock of the turns.
-    private sealed class RunCall(RepoRunCutOff cutOff, RepoRunTrigger trigger)
+    private sealed class RunCall(RepoRunCutOff? cutOff, RepoRunTrigger trigger)
     {
         // A scheduled run has no callers and nothing that cancels it but a dispose and the end of its session, which its entry sees to.
         private readonly CancellationTokenSource? _cancellation = trigger is RepoRunTrigger.Called ? new() : null;
 
-        public RepoRunCutOff CutOff { get; } = cutOff;
+        // The cut-off that the callers gave, or null if the removal rule gives the run its cut-off.
+        public RepoRunCutOff? CutOff { get; } = cutOff;
 
         public RepoRunTrigger Trigger { get; } = trigger;
 

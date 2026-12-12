@@ -56,7 +56,7 @@ public sealed class RepoHousekeepingContractTests
     {
         await using var h = await CreateAsync();
         await using var other = h.Owners.NewOwner(accessWait: TimeSpan.FromSeconds(1));
-        var run = new RepoHousekeeping(other, h.Time);
+        var run = new RepoHousekeeping(other, h.Time, RepoRemovalRule.Manual);
         var reports = new Reports(run);
 
         // The first owner holds the lock: an unreachable repository is an outcome, not an exception.
@@ -241,14 +241,14 @@ public sealed class RepoHousekeepingContractTests
         var call = h.Run.RunAsync(RepoRunCutOff.None);
         gate.WaitUntilReached();
 
-        (await h.Run.TryRunScheduledAsync(h.Due).WaitAsync(Timeout)).ShouldBeNull();
+        (await h.Run.TryRunScheduledAsync().WaitAsync(Timeout)).ShouldBeNull();
 
         gate.Open();
         var called = await call.WaitAsync(Timeout);
 
         // A scheduled run that has the turn.
         var secondGate = h.HoldAt(RepoHousekeepingStep.CheckedAndFinished);
-        var scheduled = Task.Run(async () => await h.Run.TryRunScheduledAsync(h.Due));
+        var scheduled = Task.Run(async () => await h.Run.TryRunScheduledAsync());
 
         secondGate.WaitUntilReached();
 
@@ -274,7 +274,7 @@ public sealed class RepoHousekeepingContractTests
 
         RepoOwnerTestHarness.FailHealthCheck(h.Owner);
 
-        var result = (await h.Run.TryRunScheduledAsync(h.Due).WaitAsync(Timeout)).ShouldNotBeNull();
+        var result = (await h.Run.TryRunScheduledAsync().WaitAsync(Timeout)).ShouldNotBeNull();
 
         (result.Outcome, result.Trigger, result.ConsecutiveFailures, h.Owner.IsLockHeld).ShouldBe((RepoRunOutcome.NotOwner, RepoRunTrigger.Scheduled, 0, false));
         (result.Steps.ShouldNotBeNull().HasEntered, result.Duration).ShouldBe((false, TimeSpan.Zero));
@@ -284,7 +284,7 @@ public sealed class RepoHousekeepingContractTests
 
         // An instance that has never had a session has no journal to measure.
         await using var other = h.Owners.NewOwner();
-        var never = (await new RepoHousekeeping(other, h.Time).TryRunScheduledAsync(h.Due).WaitAsync(Timeout)).ShouldNotBeNull();
+        var never = (await new RepoHousekeeping(other, h.Time, RepoRemovalRule.Manual).TryRunScheduledAsync().WaitAsync(Timeout)).ShouldNotBeNull();
 
         (never.Outcome, never.UnconsumedJournalLength, never.RepositoryId).ShouldBe((RepoRunOutcome.NotOwner, null, Guid.Empty));
     }
@@ -299,7 +299,7 @@ public sealed class RepoHousekeepingContractTests
 
         await h.Owner.DisposeAsync();
 
-        (await h.Run.TryRunScheduledAsync(h.Due).WaitAsync(Timeout)).ShouldBeNull();
+        (await h.Run.TryRunScheduledAsync().WaitAsync(Timeout)).ShouldBeNull();
 
         h.Run.LastRun.ShouldBeSameAs(last);
         reports.Results.ShouldBe([last]);
@@ -635,7 +635,7 @@ public sealed class RepoHousekeepingContractTests
         {
             await other.OpenAsync(create: false);
 
-            var done = await new RepoHousekeeping(other, h.Time).RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
+            var done = await new RepoHousekeeping(other, h.Time, RepoRemovalRule.Manual).RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 
             (done.Outcome, done.FilesRemoved, done.StuckFileCount, h.WhereIs(file)).ShouldBe((RepoRunOutcome.Completed, 1, 0, "gone"));
         }
@@ -676,7 +676,7 @@ public sealed class RepoHousekeepingContractTests
         await using var h = await CreateAsync();
         var failure = new InvalidOperationException("The classifier is broken.");
         var factory = new RepoTransactionFactory(h.Owner, new RepoTransactionOptions { IsDefiniteDatabaseCommitFailure = _ => throw failure });
-        var run = new RepoHousekeeping(h.Owner, h.Time, transactions: factory);
+        var run = new RepoHousekeeping(h.Owner, h.Time, RepoRemovalRule.Manual, transactions: factory);
 
         var nothingYet = await run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 

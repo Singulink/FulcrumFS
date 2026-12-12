@@ -507,9 +507,11 @@ internal sealed partial class JournalEngine
                 journal.TryAppend(decisionLines, out _);
 
             // What the journal holds for a run to consume is what this start read and carried, and nothing that a run of the session before
-            // had noted.
+            // had noted. A start does not tell the lines of its carry that only a run with a cut-off acts on from the others: the committed
+            // transactions that no run has read are among them, whose deletions are met for the first time. So a carry that holds work is taken
+            // to hold such lines, until a run has been through it.
             _carryHoldsWork = carryHoldsWork;
-            _carryHoldsUnreleasedWork = false;
+            _carryHoldsUnreleasedWork = carryHoldsWork;
             _hasClosedInput = false;
             _closedInputLength = 0;
             _waitingDays.Clear();

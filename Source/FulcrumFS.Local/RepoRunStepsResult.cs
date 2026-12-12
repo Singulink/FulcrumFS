@@ -1,7 +1,7 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// How the steps of a housekeeping run in the repository ended (see <see cref="RepoHousekeeping.RunStepsAsync"/>).
+/// How the steps of a housekeeping run in the repository ended (see <see cref="RepoHousekeeping.RunStepsAsync(RepoRunCutOff?, CancellationToken)"/>).
 /// </summary>
 internal enum RepoRunStepsOutcome
 {
@@ -52,8 +52,8 @@ internal enum RepoRunStepsOutcome
 }
 
 /// <summary>
-/// What the steps of a housekeeping run did (see <see cref="RepoHousekeeping.RunStepsAsync"/>). The result that the public
-/// call hands out is built from this.
+/// What the steps of a housekeeping run did (see <see cref="RepoHousekeeping.RunStepsAsync(RepoRunCutOff?, CancellationToken)"/>). The result
+/// that the public call hands out is built from this.
 /// </summary>
 /// <remarks>
 /// A run that stopped part way says how far it got: the counts are of what it had done until then. Whatever it left is handled by the next run,
@@ -121,10 +121,23 @@ internal sealed class RepoRunStepsResult
     public bool HasBackupPolicy { get; internal set; }
 
     /// <summary>
-    /// Gets or sets the cut-off the run went by, which it worked out before its cut: the one it was given, with an instant later than the time
-    /// of the run taken as that time.
+    /// Gets or sets the cut-off the run went by, which it worked out before its cut from the removal rule (see <see cref="RepoRemovalRule"/>):
+    /// under the manual rule the one it was given, with an instant later than the time of the run taken as that time.
+    /// <see cref="RepoRunCutOff.None"/> if it had none or did not get to work it out.
     /// </summary>
     public RepoRunCutOff CutOff { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the run asked the callback of the removal rule for an external backup. It is asked at most once in
+    /// a run, and only when the journal holds something that a cut-off could release.
+    /// </summary>
+    public bool HasAskedLastBackupStart { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the failure of the callback of the removal rule for an external backup, if it threw, or answered a time later than the time of
+    /// the run, which is an <see cref="InvalidOperationException"/> that says so. The run then had no cut-off and made its other steps.
+    /// </summary>
+    public Exception? CutOffFailure { get; internal set; }
 
     /// <summary>
     /// Gets or sets a value indicating whether the run made a cut. A run with nothing to consume makes none, and costs no I/O for the journal.

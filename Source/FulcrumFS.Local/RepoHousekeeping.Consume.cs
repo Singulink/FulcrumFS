@@ -307,13 +307,17 @@ internal sealed partial class RepoHousekeeping
                 break;
 
             case RepoDeletionOutcome.Busy:
+                // What the group is like is not known, so the next run may find its file still readable, which only a run with a cut-off
+                // carries out.
                 result.BusyFiles++;
                 _carryHoldsWork = true;
+                _carryHoldsUnreleasedWork = true;
                 break;
 
             default:
                 result.UnknownFiles++;
                 _carryHoldsWork = true;
+                _carryHoldsUnreleasedWork = true;
                 break;
         }
 

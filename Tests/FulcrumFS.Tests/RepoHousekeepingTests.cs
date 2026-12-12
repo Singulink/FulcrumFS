@@ -1067,7 +1067,7 @@ public sealed class RepoHousekeepingTests
         await using var owner = owners.NewOwner();
         await owner.OpenAsync(create: false);
 
-        var run = new RepoHousekeeping(owner, owners.Time);
+        var run = new RepoHousekeeping(owner, owners.Time, RepoRemovalRule.Manual);
         var transaction = owner.Journal.Begin();
 
         await RepoOwnerTestHarness.AddAsync(owner, transaction);

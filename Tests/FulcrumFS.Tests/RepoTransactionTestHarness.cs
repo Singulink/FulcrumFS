@@ -230,7 +230,7 @@ internal sealed class RepoTransactionTestHarness : IAsyncDisposable
     // A whole run, which is expected to make all of its steps.
     public async Task<RepoRunStepsResult> RunAsync(RepoRunCutOff cutOff = default)
     {
-        var result = await new RepoHousekeeping(Owner, Repo.Time).RunStepsAsync(cutOff);
+        var result = await new RepoHousekeeping(Owner, Repo.Time, RepoRemovalRule.Manual).RunStepsAsync(cutOff);
 
         result.Outcome.ShouldBe(RepoRunStepsOutcome.Completed, result.Error?.ToString());
         return result;

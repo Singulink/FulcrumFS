@@ -470,7 +470,7 @@ public sealed class RepoHousekeepingInterruptionTests
         gate.WaitUntilReached();
 
         // The entry belongs to the owner and not to the object that makes the run: another one on the same owner is refused as well.
-        (await new RepoHousekeeping(h.Owner, h.Time).RunStepsAsync(RepoRunCutOff.None)).Outcome.ShouldBe(RepoRunStepsOutcome.RunInProgress);
+        (await new RepoHousekeeping(h.Owner, h.Time, RepoRemovalRule.Manual).RunStepsAsync(RepoRunCutOff.None)).Outcome.ShouldBe(RepoRunStepsOutcome.RunInProgress);
 
         gate.Open();
         (await run.WaitAsync(RepoOwnerTestHarness.Timeout)).Outcome.ShouldBe(RepoRunStepsOutcome.Completed);

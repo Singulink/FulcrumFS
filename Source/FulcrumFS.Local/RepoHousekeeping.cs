@@ -167,9 +167,12 @@ internal enum RepoHousekeepingStep
 /// are ended as lost, the rollbacks that are unfinished in memory are finished, and the working directory is cleared of what this instance has
 /// not reserved.</item>
 /// <item>Resolve. Not built: it is slice B2, and has its place in <c>RunEnteredAsync</c>.</item>
-/// <item><b>Whether the run cuts</b> is decided here, after the two steps that can append lines, and after the cut-off was worked out. The run
-/// has something to consume when the active segment holds a line, when the carry holds a line it can act on, or when a waiting file is due by
-/// that cut-off and the day folders that the journal holds in memory. Otherwise it makes no cut and does no I/O for the journal.</item>
+/// <item><b>The cut-off</b> is worked out here, after the two steps that can append lines and before the cut, from the removal rule of the
+/// instance (see <see cref="RepoRemovalRule"/> and <c>WorkOutCutOffAsync</c>). Under the rule for an external backup its callback is asked here,
+/// at most once, and only if the journal holds something that a cut-off could release.</item>
+/// <item><b>Whether the run cuts</b> is decided here too, from that cut-off. The run has something to consume when the active segment holds a line,
+/// when the carry holds a line it can act on, or when a waiting file is due by that cut-off and the day folders that the journal holds in memory.
+/// Otherwise it makes no cut and does no I/O for the journal.</item>
 /// <item><b>Cut and read.</b> The journal directory is listed, and the temporary files and what is left over are removed. The next segment is
 /// created outside the journal lock and made the active one in the hold of the cut, which also notes the transactions that are unfinished in
 /// memory. The writer flushes the closed segment. The day folders of the waiting files are listed. The input, which is the carry that counts
@@ -191,13 +194,15 @@ internal enum RepoHousekeepingStep
 /// <para>
 /// <b>The entry.</b> The steps are made inside one entry of the owner (<see cref="RepoOwner.TryEnterRun"/>), of which there is one at a time, and
 /// nothing in them asks for the repository lock: a take that starts a session waits for the run to return. A called run makes its take before
-/// it calls <see cref="RunStepsAsync"/>; a scheduled one calls it without, and does not start if the lock is not held.</para>
+/// it calls <see cref="RunStepsAsync(RepoRunCutOff?, CancellationToken)"/>; a scheduled one calls it without, and does not start if the lock is
+/// not held.</para>
 /// <para>
-/// <b>The contract</b> of a run is built over the steps (the plan's 7.8): a called run (<see cref="RunAsync"/>) and a scheduled one
-/// (<see cref="TryRunScheduledAsync"/>) take turns, a call joins a waiting call with the same cut-off, a run is cancelled only when no caller is
-/// left, every run that started has a result (<see cref="RepoRunResult"/>), which is kept as the last run (<see cref="LastRun"/>) and handed to
-/// the event that reports it (<see cref="RunCompleted"/>). <see cref="RunStepsAsync"/> is the steps alone, without turns or a result of the
-/// run, for what tests the steps.</para>
+/// <b>The contract</b> of a run is built over the steps (the plan's 7.8): a called run (<see cref="RunAsync(RepoRunCutOff?, CancellationToken)"/>)
+/// and a scheduled one (<see cref="TryRunScheduledAsync"/>) take turns, a call joins a waiting call with the same cut-off, a run is cancelled only
+/// when no caller is left, every run that started has a result (<see cref="RepoRunResult"/>), which is kept as the last run
+/// (<see cref="LastRun"/>) and handed to the event that reports it (<see cref="RunCompleted"/>).
+/// <see cref="RunStepsAsync(RepoRunCutOff?, CancellationToken)"/> is the steps alone, without turns or a result of the run, for what tests the
+/// steps.</para>
 /// <para>
 /// <b>Ownership, and acting by path.</b> Nothing stops an instance that has lost the repository lock without knowing it except a check that is
 /// written down, so each place here that creates, moves or removes something by path says which check covers it. A check belongs to the
@@ -250,6 +255,7 @@ internal sealed partial class RepoHousekeeping
 
     private readonly RepoOwner _owner;
     private readonly TimeProvider _time;
+    private readonly RepoRemovalRule _removalRule;
     private readonly RepoHousekeepingOptions _options;
     private readonly JournalDirectory _directory;
     private readonly JournalEngine _journal;
@@ -271,8 +277,11 @@ internal sealed partial class RepoHousekeeping
     private int _oldestStuckSince;
     private long _stuckGroups;
 
-    // The working state of the run that is inside its steps.
+    // The working state of the run that is inside its steps. The cut-off is the one that the caller gave, which only the manual rule takes, until
+    // the run has worked out its own.
     private RepoRunStepsResult _result = null!;
+    private RepoRun _run = null!;
+    private RepoRunCutOff? _givenCutOff;
     private RepoRunCutOff _cutOff;
     private CancellationToken _cancellationToken;
     private CancellationToken _callerToken;
@@ -283,19 +292,28 @@ internal sealed partial class RepoHousekeeping
     /// Initializes a new instance of the <see cref="RepoHousekeeping"/> class over an owner.
     /// </summary>
     /// <param name="owner">The owner of the repository.</param>
-    /// <param name="timeProvider">The source of the system time, which names lost files and says which day is today, and of the monotonic
-    /// time, which measures the age of a confirmation. It is the one the owner was given.</param>
+    /// <param name="timeProvider">The source of the system time, which names lost files, says which day is today and gives the cut-off of a
+    /// removal rule that goes by the time, and of the monotonic time, which measures the age of a confirmation. It is the one the owner was
+    /// given.</param>
+    /// <param name="removalRule">What removes a deleted whole file while no backup policy is attached, which gives every run of the instance its
+    /// cut-off. It is required and has no default, as the public option has none. It is a setting of the instance rather than of its
+    /// housekeeping, which the commit reads as well for the removal at commit.</param>
     /// <param name="options">The settings, or <see langword="null"/> for the defaults.</param>
     /// <param name="transactions">What begins the transactions of the owner, whose count of failures of the classifier each result reports from;
     /// <see langword="null"/> if the results report none.</param>
     public RepoHousekeeping(
-        RepoOwner owner, TimeProvider timeProvider, RepoHousekeepingOptions? options = null, RepoTransactionFactory? transactions = null)
+        RepoOwner owner,
+        TimeProvider timeProvider,
+        RepoRemovalRule removalRule,
+        RepoHousekeepingOptions? options = null,
+        RepoTransactionFactory? transactions = null)
     {
         options ??= new RepoHousekeepingOptions();
         options.Validate();
 
         _owner = owner;
         _time = timeProvider;
+        _removalRule = removalRule;
         _options = options;
         _directory = owner.Layout.Journal;
         _journal = owner.Journal;
@@ -310,6 +328,11 @@ internal sealed partial class RepoHousekeeping
     public RepoDeletions Deletions { get; }
 
     /// <summary>
+    /// Gets the removal rule of the instance, which gives every run its cut-off (the plan's 7.4).
+    /// </summary>
+    public RepoRemovalRule RemovalRule => _removalRule;
+
+    /// <summary>
     /// Gets the number of waiting files and lost files that are remembered as acted on and not deleted, which the next run does not read again.
     /// </summary>
     internal int FilesLeftAfterActing => _waitingLeftAfterActing.Count + _lostLeftAfterActing.Count;
@@ -321,10 +344,21 @@ internal sealed partial class RepoHousekeeping
     internal Action<RepoHousekeepingStep, string?>? StepHook { get; set; }
 
     /// <summary>
+    /// Makes the steps of a housekeeping run in the repository, inside one entry of the owner, with the cut-off that the removal rule gives.
+    /// </summary>
+    /// <param name="cancellationToken">A token that cancels the run for its caller.</param>
+    /// <returns>What the run did and how it ended.</returns>
+    /// <remarks>
+    /// See <see cref="RunStepsAsync(RepoRunCutOff?, CancellationToken)"/>, which this is with no cut-off given.
+    /// </remarks>
+    public ValueTask<RepoRunStepsResult> RunStepsAsync(CancellationToken cancellationToken = default) => RunStepsAsync(null, cancellationToken);
+
+    /// <summary>
     /// Makes the steps of a housekeeping run in the repository, inside one entry of the owner.
     /// </summary>
-    /// <param name="cutOff">What the removal rule gives the run: which deletions are due. The default value releases no deletion; the run then
-    /// does everything else. An instant later than now is taken as now.</param>
+    /// <param name="cutOff">The cut-off that the caller gives the run, which says which deletions are due, or <see langword="null"/> if it gives
+    /// none and the removal rule gives the run its cut-off. Only the manual rule takes one: <see cref="RepoRunCutOff.None"/> releases no
+    /// deletion, and the run then does everything else, and an instant later than now is taken as now.</param>
     /// <param name="cancellationToken">A token that cancels the run for its caller. The run is also cancelled, without it, when its session
     /// ends, when a session start begins and when the instance is disposed.</param>
     /// <returns>What the run did and how it ended. A run that could not enter, because the instance does not hold the lock, another run is inside
@@ -342,8 +376,11 @@ internal sealed partial class RepoHousekeeping
     /// <para>
     /// The run has returned, as far as a session start and a dispose of the owner are concerned, when this call has completed.</para>
     /// </remarks>
-    public async ValueTask<RepoRunStepsResult> RunStepsAsync(RepoRunCutOff cutOff, CancellationToken cancellationToken = default)
+    /// <exception cref="InvalidOperationException">A cut-off is given and the removal rule is not the manual one.</exception>
+    public async ValueTask<RepoRunStepsResult> RunStepsAsync(RepoRunCutOff? cutOff, CancellationToken cancellationToken = default)
     {
+        ThrowIfCutOffIsRefused(cutOff);
+
         var entry = _owner.TryEnterRun(out var run);
 
         if (run is null)
@@ -376,7 +413,8 @@ internal sealed partial class RepoHousekeeping
             }
 
             _result = result;
-            _cutOff = cutOff;
+            _run = run;
+            _givenCutOff = cutOff;
             _cancellationToken = token;
             _callerToken = cancellationToken;
             _session = session;
@@ -386,7 +424,7 @@ internal sealed partial class RepoHousekeeping
             if (result.Outcome is not RepoRunStepsOutcome.Completed)
                 AbandonTemporaryFiles();
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested || cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || run.CancellationToken.IsCancellationRequested)
         {
             // A dispose leaves the lock held until the run has returned, so the instance is asked. A session that has ended says why. Whatever
             // else cancels the entry's token has given the lock up.
@@ -488,7 +526,9 @@ internal sealed partial class RepoHousekeeping
         // SEAM (the plan's 7.1 step 2 and 5.6, slice B2): resolve the lost files that are old enough, if the instance has a resolver. It is made
         // here, before the run decides whether it cuts, because a resolution writes a waiting file, which the same run then finds. Whatever it
         // writes in the journal directory it has moved into place or deleted before the listing of step 3, which removes the temporary files
-        // that it finds; and it tells the journal the day folder that it wrote into (JournalEngine.SetWaitingDays).
+        // that it finds; and it tells the journal the day folder that it wrote into (JournalEngine.SetWaitingDays). The resolver is called
+        // through _run.CallOutAsync, as the callback of the removal rule is, so that a housekeeping call made from inside it throws and a
+        // dispose made from inside it returns at once.
 
         // SEAM (the plan's section 7, open point 6, phase 3): under a policy, an instance that has its backup services notes the staged
         // transactions before the cut, waits for them, marks them in the hold of the cut, reports, and writes Q lines. This type has none of
@@ -498,18 +538,18 @@ internal sealed partial class RepoHousekeeping
         if (result.HasBackupPolicy)
             return RepoRunStepsOutcome.BackupNotConfigured;
 
-        // The cut-off is worked out here, after the two steps that can append lines and before the cut (the plan's 7.1 and 7.4, decision 127).
-        //
-        // SEAM (slice B3): the removal rule gives it. A delay gives now less the delay; removal at commit gives RepoRunCutOff.Everything, under
-        // which a run files nothing; a manual rule gives what the caller passed. The callback of the rule for an external backup is asked here,
-        // at most once, and only if the active segment holds a line or the journal holds a day folder of waiting files (JournalRunWork and the
-        // days that GetRunWork hands out say both without a look at the disk); a callback that fails removes nothing and is reported in the
-        // result. Until the rules are built the cut-off is handed in.
-        _utcNow = _time.GetUtcNow().UtcDateTime;
-        _cutOff = _cutOff.NotAfter(_utcNow);
-        result.CutOff = _cutOff;
+        // The cut-off is worked out here, after the two steps that can append lines and before the cut (the plan's 7.1 and 7.4, decision 127),
+        // from what the journal holds in memory: whether the callback of the rule for an external backup is asked, and whether the run cuts, are
+        // decided from it without a look at the disk. It also takes the time of the run.
+        _heldDays.Clear();
+        var work = _journal.GetRunWork(_heldDays);
 
-        if (!HasSomethingToConsume())
+        await WorkOutCutOffAsync(work).ConfigureAwait(false);
+
+        // The callback of the removal rule is the one long wait before this, and a dispose can be made from inside it.
+        ThrowIfCanceled();
+
+        if (!HasSomethingToConsume(work))
         {
             StepHook?.Invoke(RepoHousekeepingStep.NothingToConsume, null);
 
@@ -581,12 +621,14 @@ internal sealed partial class RepoHousekeeping
         return !_session.IsEnded && _owner.ConfirmOwnership(_options.OwnershipRecheckInterval) && !_session.IsEnded;
     }
 
-    // The cancellation, as the run looks at it between two steps and inside the long ones. The caller's own token is looked at as well as the
-    // run's, which is linked to it: a token that is cancelled without waiting for its callbacks is cancelled at once, and the linked one only
-    // when a thread of the pool has run the callback that links them. So a run whose last caller has left sees that at its next look.
+    // The cancellation, as the run looks at it between two steps and inside the long ones. The caller's own token and the token of the entry
+    // are looked at as well as the one that links them: a token that is cancelled without waiting for its callbacks is cancelled at once, and
+    // the linked one only when a thread of the pool has run the callback that links them. So a run whose last caller has left, or whose
+    // instance is disposed, sees that at its next look.
     private void ThrowIfCanceled()
     {
         _callerToken.ThrowIfCancellationRequested();
+        _run.CancellationToken.ThrowIfCancellationRequested();
         _cancellationToken.ThrowIfCancellationRequested();
     }
 
@@ -652,18 +694,16 @@ internal sealed partial class RepoHousekeeping
         _oldestStuckSince = 0;
     }
 
-    // Whether the run has anything to consume, from what the journal holds in memory: nothing is listed or read for this (the plan's 7.1).
+    // Whether the run has anything to consume, from what the journal holds in memory, which the run took with the day folders of the waiting
+    // files before it worked out its cut-off: nothing is listed or read for this (the plan's 7.1).
     //
     // A waiting file counts as due when the journal holds a day folder that can hold one by the cut-off: one dated on or before the day of
     // the cut-off, and any folder when every deletion is due. Where the last run opened such a folder and found nothing in it but files that
     // were not due, the earliest of their times says whether one is due now; what is not known of a folder is taken for due. A folder dated
     // ahead of the clock counts too, because its files are moved to today's folder, so that a clock that was once wrong cannot hold a file
     // for ever.
-    private bool HasSomethingToConsume()
+    private bool HasSomethingToConsume(JournalRunWork work)
     {
-        _heldDays.Clear();
-        var work = _journal.GetRunWork(_heldDays);
-
         if (work.SegmentHoldsLine || work.HasClosedInput || work.CarryHoldsWork || (work.CarryHoldsUnreleasedWork && !_cutOff.IsNone))
             return true;
 
@@ -771,6 +811,8 @@ internal sealed partial class RepoHousekeeping
         _carryHoldsUnreleasedWork = false;
 
         _result = null!;
+        _run = null!;
+        _givenCutOff = null;
         _cutOff = default;
         _cancellationToken = default;
         _callerToken = default;

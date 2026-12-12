@@ -162,6 +162,20 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     // The run that is inside its steps, if one is.
     private RepoRun? _run;
 
+    // The run whose own callback the flow of execution is inside, as RepoRun.CallOutAsync notes it: set in the flow that calls the callback, and so
+    // seen by everything that flows from it, whatever the thread. The run says whether its callback is still running.
+    //
+    // One for each instance, and what is seen is a call back into the instance whose run made the callback. A callback of one instance that
+    // calls another, whose callback calls the first, is seen only if the run of the other is started by that very call: a run whose turn is
+    // passed on to it, and a call that joins a waiting one, do not flow from the callback.
+    //
+    // SEAM (slice B2): the run is what is noted, so work that the resolver started and that goes on while the callback of the removal rule runs
+    // counts as inside a callback. If that matters, a marker of its own for each callback is noted here instead of the run.
+    private readonly AsyncLocal<RepoRun?> _callingRun = new();
+
+    // Completed when a dispose has given the lock up. Set by the dispose that marks the instance, under the lock of the instance.
+    private TaskCompletionSource? _disposed;
+
     private ITimer? _healthCheckTimer;
     private long _lastAccessTimestamp;
     private volatile bool _isDisposed;
@@ -256,6 +270,23 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     /// the lock held until the run has returned, from a loss of ownership.
     /// </summary>
     public bool IsDisposed => _isDisposed;
+
+    /// <summary>
+    /// Gets a value indicating whether the caller is inside one of the own callbacks of the run that is inside its steps (see
+    /// <see cref="RepoRun.CallOutAsync"/>): the callback of the removal rule for an external backup, or the resolver. The run waits for that
+    /// callback, so a housekeeping call made from there throws, since it would wait for itself, and a dispose returns at once (the plan's 7.7 and
+    /// 7.8).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It follows the flow of execution, not the thread: whatever the callback awaits, and whatever it starts while it runs, is inside it. A
+    /// handler of an event is not: no handler runs inside a run, and the run has returned from its steps before one is called.</para>
+    /// <para>
+    /// What the callback started and that goes on after it has returned is no longer inside it. While it runs, such work is taken for the callback
+    /// itself, although its own call would not always wait for the run; and work that the callback hands to a thread without its flow of
+    /// execution, which suppressing the flow does, is not seen, and waits for itself.</para>
+    /// </remarks>
+    public bool IsInsideRunCallback => _callingRun.Value is { IsCallingOut: true };
 
     /// <summary>
     /// Gets a value indicating whether a take is under way. Later operations wait for it instead of starting another.
@@ -463,25 +494,47 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     /// <para>
     /// What is not bounded is the wait for a run that is inside its steps, which the plan asks for: the lock is given up only when the run has
     /// returned.</para>
+    /// <para>
+    /// <b>A dispose made from inside one of the run's own callbacks</b> (see <see cref="IsInsideRunCallback"/>) returns at once, since the run
+    /// waits for that callback (the plan's 7.7). It cancels the run as any dispose does, and the rest of it, the lock given up included, is done
+    /// when the run has returned, not before.</para>
+    /// <para>
+    /// <b>A dispose of an instance that is disposed already</b> waits for the dispose that is under way to give the lock up, so that the lock is
+    /// free when any dispose made from outside a callback has returned.</para>
     /// </remarks>
     public async ValueTask DisposeAsync()
     {
-        Task<TakeOutcome>? take;
-        RepoRun? run;
-        ITimer? timer;
+        Task<TakeOutcome>? take = null;
+        RepoRun? run = null;
+        ITimer? timer = null;
+        Task? underWay = null;
 
         lock (_sync)
         {
             if (_isDisposed)
-                return;
+            {
+                underWay = _disposed!.Task;
+            }
+            else
+            {
+                _isDisposed = true;
+                _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _ready = false;
 
-            _isDisposed = true;
-            _ready = false;
+                take = _take;
+                run = _run;
+                timer = _healthCheckTimer;
+                _healthCheckTimer = null;
+            }
+        }
 
-            take = _take;
-            run = _run;
-            timer = _healthCheckTimer;
-            _healthCheckTimer = null;
+        if (underWay is not null)
+        {
+            // Another dispose gives the lock up. From inside a callback of the run that it waits for, the wait would be a wait for itself.
+            if (!IsInsideRunCallback)
+                await underWay.ConfigureAwait(false);
+
+            return;
         }
 
         StepHook?.Invoke(RepoOwnerStep.DisposeMarked);
@@ -489,10 +542,24 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
         timer?.Dispose();
 
         if (run is not null)
-        {
             run.Cancel();
-            await run.Returned.ConfigureAwait(false);
+
+        // From inside a callback of the run, the wait for the run would be a wait for itself.
+        if (run is not null && ReferenceEquals(_callingRun.Value, run) && run.IsCallingOut)
+        {
+            _ = GiveUpOnDisposeAsync(run, take);
+            return;
         }
+
+        await GiveUpOnDisposeAsync(run, take).ConfigureAwait(false);
+    }
+
+    // The end of a dispose, once the instance is marked: waits for the run that was inside its steps to return and for a take that was under way, and
+    // gives the lock up. It never throws.
+    private async Task GiveUpOnDisposeAsync(RepoRun? run, Task<TakeOutcome>? take)
+    {
+        if (run is not null)
+            await run.Returned.ConfigureAwait(false);
 
         if (take is not null)
         {
@@ -517,6 +584,8 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
         // Giving the lock up ends the journal's session first: every append is refused before the lock is free.
         hold?.Journal?.NoteLockGivenUp();
         hold?.Release();
+
+        _disposed!.TrySetResult();
     }
 
     /// <summary>
@@ -537,6 +606,10 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
                 _run = null;
         }
     }
+
+    // Notes, in the flow of execution that is about to call one of the run's own callbacks, that it is inside that run's callback. Called from an
+    // asynchronous method of the run, whose flow ends with it: what is noted here is not seen by the run's own flow once the callback has returned.
+    internal void NoteCallingRun(RepoRun run) => _callingRun.Value = run;
 
     // Queues the report of a file. Called from inside the work of the journal or of a run, so it never throws and runs nothing of the application.
     // A file that is queued already under the same kind is not queued again: it stays damaged or unreadable until something mends it, and is
@@ -704,6 +777,9 @@ internal sealed class RepoRun : IDisposable
     private readonly CancellationTokenSource _cancellation = new();
     private readonly TaskCompletionSource _returned = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    // The number of the run's own callbacks that are running.
+    private int _callouts;
+
     internal RepoRun(RepoOwner owner) => _owner = owner;
 
     /// <summary>
@@ -711,7 +787,53 @@ internal sealed class RepoRun : IDisposable
     /// </summary>
     public CancellationToken CancellationToken => _cancellation.Token;
 
+    /// <summary>
+    /// Gets a value indicating whether one of the run's own callbacks is running (see <see cref="CallOutAsync"/>).
+    /// </summary>
+    public bool IsCallingOut => Volatile.Read(ref _callouts) is not 0;
+
     internal Task Returned => _returned.Task;
+
+    /// <summary>
+    /// Calls one of the run's own callbacks, which run code of the application inside the run and which the run waits for: the callback of the
+    /// removal rule for an external backup, and the resolver. Whatever is made from inside it is known to be (see
+    /// <see cref="RepoOwner.IsInsideRunCallback"/>): a housekeeping call throws, since it would wait for itself, and a dispose returns at once.
+    /// </summary>
+    /// <param name="callback">The callback, which is called with the state and the token.</param>
+    /// <param name="state">What the callback is called with.</param>
+    /// <param name="cancellationToken">The run's token, which the callback has to observe: the run waits for it, and so do a session start and a
+    /// dispose that is not made from inside it.</param>
+    /// <returns>What the callback answered. What it throws comes out of this call.</returns>
+    public async ValueTask<TResult> CallOutAsync<TState, TResult>(
+        Func<TState, CancellationToken, ValueTask<TResult>> callback, TState state, CancellationToken cancellationToken)
+    {
+        // Noted in the flow of this method, which the callback is called in and which ends with it.
+        _owner.NoteCallingRun(this);
+        Interlocked.Increment(ref _callouts);
+
+        try
+        {
+            var answer = callback(state, cancellationToken);
+
+            if (answer.IsCompleted)
+                return answer.GetAwaiter().GetResult();
+
+            try
+            {
+                return await answer.ConfigureAwait(false);
+            }
+            finally
+            {
+                // The application has completed the callback's task on a thread of its own, perhaps inside a lock of its own, and the rest of the
+                // run must not go on inside that completion: it goes on on the thread pool.
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _callouts);
+        }
+    }
 
     /// <summary>
     /// Says that the run's steps have returned, which a session start and a dispose wait for.

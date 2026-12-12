@@ -56,7 +56,7 @@ public sealed class RepoHousekeepingTempTests
         await using var owner = await owners.OpenNewOwnerAsync();
 
         // Each look at the clock takes 300 ms, so each stretch of a second gets through a few entries of the twenty.
-        var housekeeping = new RepoHousekeeping(owner, new SteppingTimeProvider(owners.Time, TimeSpan.FromMilliseconds(300)));
+        var housekeeping = new RepoHousekeeping(owner, new SteppingTimeProvider(owners.Time, TimeSpan.FromMilliseconds(300)), RepoRemovalRule.Manual);
         var temp = owners.Layout.TempDirectory;
         int checksWhileClearing = 0;
         bool clearing = false;
@@ -89,7 +89,7 @@ public sealed class RepoHousekeepingTempTests
         var owners = new RepoOwnerTestHarness();
         await using var owner = await owners.OpenNewOwnerAsync();
 
-        var housekeeping = new RepoHousekeeping(owner, new SteppingTimeProvider(owners.Time, TimeSpan.FromMilliseconds(300)));
+        var housekeeping = new RepoHousekeeping(owner, new SteppingTimeProvider(owners.Time, TimeSpan.FromMilliseconds(300)), RepoRemovalRule.Manual);
         var temp = owners.Layout.TempDirectory;
         int checks = 0;
 
@@ -124,7 +124,7 @@ public sealed class RepoHousekeepingTempTests
         var owners = new RepoOwnerTestHarness();
         await using var owner = await owners.OpenNewOwnerAsync();
 
-        var housekeeping = new RepoHousekeeping(owner, new SteppingTimeProvider(owners.Time, TimeSpan.FromMilliseconds(300)));
+        var housekeeping = new RepoHousekeeping(owner, new SteppingTimeProvider(owners.Time, TimeSpan.FromMilliseconds(300)), RepoRemovalRule.Manual);
         var temp = owners.Layout.TempDirectory;
         var held = new List<FileStream>();
 

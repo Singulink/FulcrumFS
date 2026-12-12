@@ -6,9 +6,9 @@ namespace FulcrumFS;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The removal rule of the instance gives a run this one thing (the plan's 7.4), and the run does not know which rule it came from: a delay gives now
-/// less the delay, an external backup gives the start of its last completed backup, a manual rule gives what the caller passed, and removal at commit
-/// gives <see cref="Everything"/>. The rules themselves are built over the run.</para>
+/// The removal rule of the instance gives a run this one thing (the plan's 7.4; see <see cref="RepoRemovalRule"/>), and the steps that release and
+/// file deletions do not know which rule it came from: a delay gives now less the delay, an external backup gives the start of its last completed
+/// backup, a manual rule gives what the caller passed, and removal at commit gives <see cref="Everything"/>.</para>
 /// <para>
 /// <b>The default value is <see cref="None"/>, which removes nothing,</b> so a cut-off that was never set takes no file away from readers. A run with
 /// no cut-off still does everything else, and still frees the space of a file that readers had already lost: a group that has the whole-file delete

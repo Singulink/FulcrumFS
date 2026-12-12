@@ -69,7 +69,7 @@ internal enum RepoRunOutcome
 internal enum RepoRunTrigger
 {
     /// <summary>
-    /// The run was called (see <see cref="RepoHousekeeping.RunAsync"/>).
+    /// The run was called (see <see cref="RepoHousekeeping.RunAsync(RepoRunCutOff?, CancellationToken)"/>).
     /// </summary>
     Called,
 
@@ -206,22 +206,16 @@ internal sealed class RepoRunResult
     // Deleted files.
 
     /// <summary>
-    /// Gets the cut-off the run went by: the deletions it released are those recorded up to it. <see cref="RepoRunCutOff.None"/> if it had none
-    /// or did not get to work it out.
+    /// Gets the cut-off the run went by, which the removal rule gave it (see <see cref="RepoRemovalRule"/>): the deletions it released are those
+    /// recorded up to it. <see cref="RepoRunCutOff.None"/> if it had none or did not get to work it out.
     /// </summary>
-    /// <remarks>
-    /// SEAM (the plan's 7.4, slice B3): the removal rule gives the cut-off. Until then a run goes by the one that it is handed.
-    /// </remarks>
     public RepoRunCutOff RemovalCutoff => Steps?.CutOff ?? default;
 
     /// <summary>
-    /// Gets or sets the failure of the callback that gives the cut-off under the removal rule for an external backup, if it threw or answered a time
-    /// later than now. The run then removed nothing and made its other steps.
+    /// Gets the failure of the callback that gives the cut-off under the removal rule for an external backup, if it threw or answered a time later
+    /// than the time of the run. The run then removed nothing and made its other steps.
     /// </summary>
-    /// <remarks>
-    /// SEAM (the plan's 7.4, slice B3): the removal rule sets it.
-    /// </remarks>
-    public Exception? RemovalCutoffFailure { get; internal set; }
+    public Exception? RemovalCutoffFailure => Steps?.CutOffFailure;
 
     /// <summary>
     /// Gets the number of deleted files whose group the run destroyed.
