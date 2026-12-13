@@ -22,7 +22,7 @@ internal enum RepoRunStepsOutcome
     NotOwner,
 
     /// <summary>
-    /// The run did not start, because another run is inside its steps.
+    /// The run did not start, because another run is inside its steps, or an enumeration is reading its flags.
     /// </summary>
     RunInProgress,
 

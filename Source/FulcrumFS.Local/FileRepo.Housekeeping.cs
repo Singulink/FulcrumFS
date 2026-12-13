@@ -33,7 +33,8 @@ public sealed partial class FileRepo
     /// opens the repository if it is not open, as any operation does, and the run then starts.</para>
     /// <para>
     /// <b>Calls do not overlap.</b> A call made while a run is under way waits for that run and then makes its own; a call that comes while another call
-    /// waits for its turn joins it. A scheduled run never starts while a run is under way.</para>
+    /// waits for its turn joins it. A scheduled run never starts while a run is under way. A run, called or scheduled, also waits while an enumeration
+    /// reads the repository's records at its start (see <see cref="EnumerateFilesAsync"/>).</para>
     /// <para>
     /// The run raises no event while it runs. Once it is over it raises what it found, and then <see cref="HousekeepingRunCompleted"/>, and the call
     /// returns after that. What the handlers throw is listed in the run's result (see <see cref="FileRepoRunResult.EventHandlerExceptions"/>), and never

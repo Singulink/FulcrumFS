@@ -341,7 +341,7 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     /// <see cref="RepoRun.CallOutAsync{TState, TResult}"/>): the callback of the removal rule for an external backup, or the resolver. The run waits for that
     /// callback, so a housekeeping call made from there throws, since it would wait for itself, and a dispose returns at once (the plan's 7.7 and
     /// 7.8). An operation made from there throws too once the run's session has ended, since a new session would wait for the run (see
-    /// <see cref="EnsureLockAsync"/>).
+    /// <see cref="EnsureLockAsync"/>), and an enumeration made from there throws whatever the session, since its reading waits for the run.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -523,7 +523,8 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     public void EnqueueGroupDamage(RepoGroupDamage damage) => EnqueueFileNotice(RepoOwnerNotice.ForDamagedGroup(damage));
 
     /// <summary>
-    /// Enters a run: the steps of a housekeeping run in the repository, of which there is one at a time. It never takes the lock.
+    /// Enters a run: the steps of a housekeeping run in the repository, of which there is one at a time. It never takes the lock. The reading of an
+    /// enumeration's flags enters one as well, for the reading alone, which is how it holds runs off (see <see cref="TryReadFileFlagsAsync"/>).
     /// </summary>
     /// <remarks>
     /// <para>
@@ -752,7 +753,7 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
 
     /// <summary>
     /// Returns a task that completes when the run that is inside its steps has returned, or a completed task if none is. It never faults. A run
-    /// that is called waits with it for a run that was entered without taking a turn.
+    /// that is called waits with it for a run that was entered without taking a turn, as the reading of an enumeration's flags is.
     /// </summary>
     public Task WaitForRunAsync()
     {
@@ -927,7 +928,7 @@ internal enum RepoRunEntry
     NotOwner,
 
     /// <summary>
-    /// Another run is inside its steps.
+    /// Another run is inside its steps, or an enumeration is reading its flags, which holds an entry of a run.
     /// </summary>
     RunInProgress,
 
@@ -938,7 +939,8 @@ internal enum RepoRunEntry
 }
 
 /// <summary>
-/// A housekeeping run that is inside its steps in the repository (see <see cref="RepoOwner.TryEnterRun"/>).
+/// A housekeeping run that is inside its steps in the repository (see <see cref="RepoOwner.TryEnterRun"/>), or the reading of an enumeration's flags,
+/// which holds an entry to keep runs off.
 /// </summary>
 internal sealed class RepoRun : IDisposable
 {

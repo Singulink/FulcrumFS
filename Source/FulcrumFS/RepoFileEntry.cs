@@ -3,6 +3,22 @@ namespace FulcrumFS;
 /// <summary>
 /// Describes a file group found by <see cref="IReadOnlyFileRepo.EnumerateFilesAsync(CancellationToken)"/>.
 /// </summary>
+/// <remarks>
+/// <para>
+/// <b>What an application does with an entry</b> when it reconciles the repository with its database depends on the flags:</para>
+/// <list type="bullet">
+/// <item><b>Neither flag:</b> the file is stored, and nothing is pending for it. Look the file up in the database <i>after</i> the entry was given. A
+/// file that the database does not reference then is an orphan, which the application can delete. What was read from the database before the
+/// entry was given, such as a list of the referenced files made before the enumeration started, must not be used for this: a file whose add
+/// committed in between has no flag and is not in that list.</item>
+/// <item><b><see cref="IsIndeterminate"/>:</b> it is not settled whether the database references the file. Leave the file alone, and report it
+/// neither as an orphan nor as missing from the database: the repository settles it.</item>
+/// <item><b><see cref="IsPendingDeletion"/>:</b> the file is deleted and only its removal is pending. There is nothing to do, and its content
+/// must not be counted on.</item>
+/// </list>
+/// <para>
+/// An entry with both flags is treated as indeterminate.</para>
+/// </remarks>
 public sealed class RepoFileEntry
 {
     /// <summary>
@@ -39,39 +55,36 @@ public sealed class RepoFileEntry
     /// </summary>
     public DateTime CreationTimeUtc { get; }
 
-    // SEAM (slice A4.8): the remarks of IsPendingDeletion and IsIndeterminate below describe what format version 2 reports (its delete modes,
-    // delete journals, staged transactions and cleaner); the version 3 enumeration rewrites them for what it reports, and its crefs with them.
-
     /// <summary>
-    /// Gets a value indicating whether the file had been deleted and was waiting for a cleanup pass to physically remove it when the enumeration started.
+    /// Gets a value indicating whether the file was deleted, or its add was rolled back, and only the removal of its group was pending.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// A deletion committed in <see cref="DeleteMode.DeferredUntilClean"/> or <see cref="DeleteMode.DeferredFilesOnly"/> mode (or an immediate deletion that
-    /// could not complete) leaves the file group on disk until a cleanup pass removes it. Such a file can still be deleted by another transaction:
-    /// <see cref="ILegacyFileRepoTransaction.DeleteAsync"/> succeeds, <see cref="ILegacyFileRepoTransaction.TryDeleteAsync"/> returns <see langword="true"/>, and both
-    /// deletions converge.</para>
+    /// A committed deletion leaves the group on disk until housekeeping removes it, as the repository's rule for the removal of deleted files allows,
+    /// and a group whose removal could not be finished stays marked for it until a later run finishes it.</para>
     /// <para>
-    /// On a repository with delete journals, a deletion committed by a <see cref="ILegacyFileRepoStagedTransaction"/>, or by a <see cref="ILegacyFileRepoTransaction"/>
-    /// that committed two or more, is recorded in a journal rather than for each file, and the files it lists are reported as pending deletion too. A staged
-    /// transaction that has not committed yet does not make its files pending
-    /// deletion; they are indeterminate until it does (see <see cref="IsIndeterminate"/>). A file that another transaction deletes again while its deletion is
-    /// pending can be reported as both pending deletion and indeterminate.</para>
+    /// A deletion that has not committed does not make a file pending deletion: a deletion that a transaction has staged makes it indeterminate
+    /// until the transaction commits (see <see cref="IsIndeterminate"/>), and one that has not been staged shows nothing. A file can be both pending
+    /// deletion and indeterminate.</para>
+    /// <para>
+    /// The flags describe the file as the enumeration found it: each was true at some moment between the start of the enumeration and the moment
+    /// the entry was given.</para>
     /// </remarks>
     public bool IsPendingDeletion { get; }
 
     /// <summary>
-    /// Gets a value indicating whether the file was in the indeterminate state when the enumeration started.
+    /// Gets a value indicating whether it was not known whether the application's database references the file.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// A file is indeterminate while a transaction that adds or deletes it is still open, and afterwards if that transaction's commit or rollback failed or
-    /// the process ended before the transaction completed. Indeterminate files left behind by a failed or interrupted transaction are resolved by the
-    /// callback passed to <see cref="IFileRepoCleaner.CleanAsync(TimeSpan, Func{FileId, Task{IndeterminateResolution}}?, CancellationToken)"/>.</para>
+    /// A file is indeterminate while a transaction that adds it has not finished: from the add until the transaction has committed, or until its
+    /// rollback has removed the file. It is indeterminate while a transaction that deletes it is staged and has not committed, since the database
+    /// commit may have happened (see <see cref="IFileRepoTransaction.StageAsync(CancellationToken)"/>). A deletion that has not been staged does not
+    /// make a file indeterminate.</para>
     /// <para>
-    /// This includes the files whose deletion a <see cref="ILegacyFileRepoStagedTransaction"/> has staged and not committed yet, whether the repository records them
-    /// in a staged delete journal or, on a version 1 repository, with per-file markers. The deletions it has only recorded before staging are not on disk yet
-    /// and do not make a file indeterminate.</para>
+    /// A transaction whose outcome cannot be learned ends as lost, and the files that it added or deleted stay indeterminate until a housekeeping run
+    /// resolves them by asking the application's database (see <see cref="IIndeterminateFileResolver"/>), or until its commit arrives late. A file
+    /// that is added while the enumeration is under way, and that the enumeration reports, is indeterminate.</para>
     /// </remarks>
     public bool IsIndeterminate { get; }
 }

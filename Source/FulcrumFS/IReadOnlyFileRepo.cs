@@ -139,7 +139,9 @@ public interface IReadOnlyFileRepo
     /// This is for rare, deliberate operations such as reconciling the repository with an application database restored to an earlier point in time. It
     /// reads the whole repository, which on a large one is a long operation, so it is not meant for routine use.</para>
     /// <para>
-    /// The order of the results is unspecified, and files added or deleted while the enumeration is in progress may or may not appear.</para>
+    /// The order of the results is unspecified, and files added or deleted while the enumeration is in progress may or may not appear. Each entry
+    /// says whether the file was pending deletion or indeterminate when it was found; <see cref="RepoFileEntry"/> says what an application may do
+    /// with an entry of each kind.</para>
     /// </remarks>
     IAsyncEnumerable<RepoFileEntry> EnumerateFilesAsync(CancellationToken cancellationToken = default);
 }

@@ -316,8 +316,9 @@ internal sealed partial class RepoHousekeeping
 
                 if (steps.Outcome is RepoRunStepsOutcome.RunInProgress)
                 {
-                    // A run that was entered without taking a turn, as the tests of the steps do. This one waits for it, as a call waits for any
-                    // run that is inside its steps, and makes sure of the lock again.
+                    // An entry that was made without taking a turn: the reading of an enumeration's flags, which holds runs off while it reads, or a
+                    // test of the steps. This one waits for it, as a call waits for any run that is inside its steps, and makes sure of the lock
+                    // again.
                     await _owner.WaitForRunAsync().WaitAsync(token).ConfigureAwait(false);
                     continue;
                 }

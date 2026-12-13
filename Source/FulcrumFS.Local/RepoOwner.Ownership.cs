@@ -136,14 +136,14 @@ internal sealed partial class RepoOwner
     ValueTask<RepoLockResult> IJournalHost.TryEnsureLockAsync(CancellationToken cancellationToken) => TryEnsureLockAsync(cancellationToken);
 
     /// <summary>
-    /// Reports a lost file that holds damage, which a run found when it went to read it. The call never throws and never runs application code: it
-    /// only queues the report (see <see cref="RepoOwnerNotice"/>).
+    /// Reports a lost file that holds damage, which a run, or the reading of an enumeration's flags, found when it went to read it. The call never
+    /// throws and never runs application code: it only queues the report (see <see cref="RepoOwnerNotice"/>).
     /// </summary>
     public void ReportDamagedLostFile(JournalLostFileName name) => EnqueueFileNotice(RepoOwnerNotice.ForDamagedLostFile(name));
 
     /// <summary>
-    /// Reports a waiting file that holds damage, which a run found when it went to carry it out. The call never throws and never runs application
-    /// code: it only queues the report.
+    /// Reports a waiting file that holds damage, which a run found when it went to carry it out, or the reading of an enumeration's flags when it
+    /// read it. The call never throws and never runs application code: it only queues the report.
     /// </summary>
     public void ReportDamagedWaitingFile(JournalWaitingFileName name) => EnqueueFileNotice(RepoOwnerNotice.ForDamagedWaitingFile(name));
 

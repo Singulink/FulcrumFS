@@ -551,6 +551,8 @@ internal sealed partial class JournalEngine
         }
 
         transaction.HasLines = true;
+        NoteAddLocked(fileGuid);
+
         return JournalAddResult.Added;
     }
 
