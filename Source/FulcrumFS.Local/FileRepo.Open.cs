@@ -24,7 +24,8 @@ public sealed partial class FileRepo
     /// open waits for the upgrade, however long it takes, and <see cref="RepositoryUpgraded"/> reports it at the end of the open, or, if the open is
     /// cancelled while the upgrade goes on, at the end of the next operation that finishes.</para>
     /// </remarks>
-    /// <exception cref="InvalidOperationException">The base directory contains content that does not belong to a repository.</exception>
+    /// <exception cref="InvalidOperationException">The base directory contains content that does not belong to a repository; or the call is made from
+    /// inside a callback of a housekeeping run and the instance's session has ended.</exception>
     /// <exception cref="IOException">Another instance held the repository's lock, or another I/O error occurred, at the last attempt.</exception>
     /// <exception cref="TimeoutException">No attempt to take the repository's lock finished in time.</exception>
     /// <exception cref="NotSupportedException">The repository has a format that this library cannot own.</exception>
@@ -51,6 +52,8 @@ public sealed partial class FileRepo
     /// </remarks>
     /// <exception cref="DirectoryNotFoundException">The base directory does not hold a repository, or the repository is missing a directory, at the last
     /// attempt.</exception>
+    /// <exception cref="InvalidOperationException">The call is made from inside a callback of a housekeeping run and the instance's session has ended.
+    /// </exception>
     /// <exception cref="IOException">Another instance held the repository's lock, or another I/O error occurred, at the last attempt.</exception>
     /// <exception cref="TimeoutException">No attempt to take the repository's lock finished in time.</exception>
     /// <exception cref="NotSupportedException">The repository has a format that this library cannot own.</exception>

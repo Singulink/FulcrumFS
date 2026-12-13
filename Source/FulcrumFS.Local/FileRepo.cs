@@ -20,6 +20,11 @@ namespace FulcrumFS;
 /// <see cref="RunHousekeepingAsync(CancellationToken)"/> runs it on request. <see cref="LastRun"/> and <see cref="HousekeepingRunCompleted"/> report
 /// each run.</para>
 /// <para>
+/// <b>A callback of a housekeeping run,</b> such as the callback of the removal rule or the resolver of indeterminate files, may use the repository,
+/// but cannot open it: a new session waits for the run, and the run waits for the callback. If the instance's session has ended, an operation that
+/// such a callback makes, or that work which the callback started makes while the callback is still running, throws an
+/// <see cref="InvalidOperationException"/> at once instead of waiting. A commit reports it as it reports a repository that it cannot reach.</para>
+/// <para>
 /// <b>Events</b> are synchronous, and are told which repository raised them. An event is raised only once the work that raised it is done and every
 /// lock is given up, so a handler may call into the repository, and every subscriber is called, one by one, whatever the others throw. An event that
 /// is a call's own, such as the corruption that a fetch found, is raised at the end of that call, and what a handler throws comes out of the call and

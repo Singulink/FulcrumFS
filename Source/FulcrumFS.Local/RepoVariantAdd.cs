@@ -174,17 +174,38 @@ internal sealed class RepoVariantAdd : IAsyncDisposable
     /// <summary>
     /// Returns the result of the add: each variant in the order the pipelines ran, by the data file it resolves to.
     /// </summary>
+    /// <remarks>
+    /// Each variant that the add made knows its size (see <see cref="IRepoFile.GetLengthAsync"/>). A new alias of a data file that was there before
+    /// the add reads that file's size here, once it has been moved in: the alias keeps the data file in the group. If the size cannot be read, it is
+    /// read when it is first needed, as for a variant that existed.
+    /// </remarks>
     public List<RepoFileInfo> CreateInfos()
     {
         var infos = new List<RepoFileInfo>(_nodes.Count);
 
         foreach (var node in _nodes)
         {
-            if (node.IsExisting || (node.IsAlias && FindDataNode(node.RootVariantId) is null))
+            if (node.IsExisting)
             {
-                // A variant that existed, or an alias of a data file that was there before the add: the size is read when it is first needed.
-                var path = node.IsAlias ? _group.CombineFile(node.RootVariantId + node.RootExtension, PathOptions.None) : node.Path!;
-                infos.Add(new RepoFileInfo(_fileId, node.VariantId, path));
+                // A variant that existed, which only a get-or-add keeps: the size is read when it is first needed.
+                infos.Add(new RepoFileInfo(_fileId, node.VariantId, node.Path!));
+            }
+            else if (node.IsAlias && FindDataNode(node.RootVariantId) is null)
+            {
+                var path = _group.CombineFile(node.RootVariantId + node.RootExtension, PathOptions.None);
+                long length;
+
+                try
+                {
+                    length = path.Length;
+                }
+                catch (IOException)
+                {
+                    infos.Add(new RepoFileInfo(_fileId, node.VariantId, path));
+                    continue;
+                }
+
+                infos.Add(new RepoFileInfo(_fileId, node.VariantId, path, length));
             }
             else
             {

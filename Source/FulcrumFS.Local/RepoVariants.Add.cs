@@ -31,14 +31,17 @@ internal sealed partial class RepoVariants
     /// alias is given by the data file it resolves to.</returns>
     /// <remarks>
     /// <para>
-    /// SEAM (slice A4.7): the public add of a variant, in its three forms, takes this documentation over, the limit of 100 characters on the ID of the
-    /// variant and of each variant that its pipeline declares with it (which <see cref="IFileRepo"/> states already).</para>
+    /// The public add of a variant (<see cref="FileRepo.AddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>
+    /// and its other forms) is this, and documents it as <see cref="IFileRepo"/> does.</para>
     /// <para>
     /// In order:</para>
     /// <list type="number">
-    /// <item>The variant IDs are checked: the tree may not name a variant twice, and each ID has at most <see cref="MaxVariantIdLength"/> characters.
-    /// The ID of the variant is checked before anything else, and those that the pipeline declares once it is chosen.</item>
-    /// <item>The floor of free space (see <see cref="RepoOwner.EnsureFreeSpaceForAdd"/>), and the lock is made sure of.</item>
+    /// <item>The instance must not be disposed, and the variant IDs are checked: the tree may not name a variant twice, and each ID has at most
+    /// <see cref="MaxVariantIdLength"/> characters. The ID of the variant is checked before anything else, and those that the pipeline declares once
+    /// it is chosen.</item>
+    /// <item>The lock is made sure of, which is the implicit open of an instance that is not open yet, before the group is read for anything, the
+    /// choice of the pipeline by the extension of the source included. Then the floor of free space (see
+    /// <see cref="RepoOwner.EnsureFreeSpaceForAdd"/>).</item>
     /// <item>The locks of the variants it creates and of its source are taken, in ordinal order, and only if they are free.</item>
     /// <item>The group is read: the file must exist, no variant it creates may exist, and none may be retired and not yet tidied away; the source must
     /// exist. A malformed or dangling alias in the slot of a variant it creates is an empty slot. Two entries of one of those variants, or of the
@@ -53,6 +56,7 @@ internal sealed partial class RepoVariants
     /// latter throws comes out of an add that succeeded, which stands all the same.</item>
     /// </list>
     /// </remarks>
+    /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
     /// <exception cref="ArgumentException">The ID of the variant, or of a variant that the pipeline declares, has more than
     /// <see cref="MaxVariantIdLength"/> characters, or the pipeline's tree names a variant twice. Nothing was done.</exception>
     /// <exception cref="RepoFileNotFoundException">The file, or its source variant, does not exist. A source that is a malformed or dangling alias does
@@ -61,7 +65,7 @@ internal sealed partial class RepoVariants
     /// </exception>
     /// <exception cref="InvalidOperationException">A variant that the add creates exists already.</exception>
     /// <exception cref="RepoVariantPendingCleanupException">A variant that the add creates is retired and its leftover has not been tidied away yet,
-    /// which a later run does.</exception>
+    /// which a later run does, or its data file stays because an alias of a variant that is not retired names it.</exception>
     /// <exception cref="TimeoutException">A variant's lock is held by another operation, or the repository lock could not be had within the usual
     /// access wait.</exception>
     /// <exception cref="RepoInsufficientFreeSpaceException">The free space of the repository's volume is below the floor.</exception>
@@ -89,8 +93,9 @@ internal sealed partial class RepoVariants
     /// </summary>
     /// <remarks>
     /// <para>
-    /// If every one of them exists, they are returned from one read of the group, without a lock, a floor of free space or a take. Otherwise the add
-    /// waits for the variant locks, keeps the variants that exist, and runs the pipelines of the others against the data file of their parent.</para>
+    /// If every one of them exists, they are returned from one read of the group, made once the lock is made sure of as for every operation, without the
+    /// locks of the variants or a floor of free space. Otherwise the add waits for the variant locks, keeps the variants that exist, and runs the
+    /// pipelines of the others against the data file of their parent.</para>
     /// <para>
     /// The IDs are held to <see cref="MaxVariantIdLength"/> characters as those of an add are, whether the variants exist or not: a call whose
     /// arguments are valid for one file is valid for every file. A variant that format version 2 added with a longer ID is fetched.</para>
@@ -141,6 +146,10 @@ internal sealed partial class RepoVariants
         Func<ProgressValue, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
+        // First, and in the asynchronous part of the work, as for every operation of the public class (see FileRepo.ThrowIfDisposed).
+        if (_owner.IsDisposed)
+            throw new ObjectDisposedException(RepoOwner.DisposedObjectName);
+
         // The damage that the add finds in the group, each once, which it raises at its end as its own corruption event.
         var found = new List<RepoGroupDamage>();
         IReadOnlyList<RepoFileInfo>? result;
@@ -190,7 +199,9 @@ internal sealed partial class RepoVariants
                     $"up. Retry the operation.");
             }
 
-            cancellationToken.ThrowIfCancellationRequested();
+            // Before the group is read for anything: an instance that is not open yet is opened, as for a fetch (the plan's 5.5), so that a repository
+            // that cannot be reached is a timeout and not a file that is not found.
+            await _owner.EnsureLockAsync(cancellationToken).ConfigureAwait(false);
 
             var pipeline = SelectPipeline(fileId, sourceVariantId, selector, listing, found);
             var declared = GetDeclaredVariants(variantId, pipeline);
@@ -202,7 +213,6 @@ internal sealed partial class RepoVariants
 
             // The floor of free space: the first thing an add does before its pipeline writes anything to the working directory (decision 119).
             _owner.EnsureFreeSpaceForAdd();
-            await _owner.EnsureLockAsync(cancellationToken).ConfigureAwait(false);
 
             var attempt = await AddLockedAsync(
                 fileId, variantId, sourceVariantId, pipeline, declared, mode, listing, found, progressCallback, cancellationToken).ConfigureAwait(false);
@@ -221,7 +231,7 @@ internal sealed partial class RepoVariants
             return provider.GetPipeline();
 
         if (listing.ReadSteady(_owner.Layout, fileId.Guid, sourceVariantId is null ? [] : [sourceVariantId]) is not RepoGroupState.Live)
-            throw CreateFileNotFoundException(fileId);
+            throw CreateGroupNotFoundException(fileId);
 
         var source = ResolveSource(fileId, sourceVariantId, listing, found);
         return selector.GetPipeline(source.Extension);
@@ -525,9 +535,8 @@ internal sealed partial class RepoVariants
         }
 
         return new(
-            $"File ID '{fileId}' variant '{variantId}' has pending retirement cleanup state on disk and cannot be added under the same ID until " +
-            $"cleanup completes. Reusing a retired variant ID is an advanced scenario - consult the FileRepo.DeleteVariantsAsync " +
-            $"documentation before relying on this behavior.");
+            $"File ID '{fileId}' variant '{variantId}' is retired, and what its retirement left in the group has not been removed yet, which the next " +
+            $"housekeeping run does. The ID cannot be added again until then.");
     }
 
     // What one attempt of an add came to: its result, which is null for a try that added nothing, or that it starts again.

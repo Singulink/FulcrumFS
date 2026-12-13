@@ -9,13 +9,13 @@ namespace FulcrumFS;
 /// <remarks>
 /// <para>
 /// This exception signals a <em>state conflict</em>, not a missing file: the retired variant's data file, alias marker, or delete marker still lingers in the
-/// repository directory and the slot cannot accept a new add until the repository's housekeeping has physically removed the residue. That includes an
-/// alias of another variant that still resolves to the retired variant's content: the content stays for as long as such an alias names it. Once the
-/// residue is gone the same variant ID becomes addable again.</para>
+/// repository directory and the slot cannot accept a new add until the residue is gone. The repository's housekeeping removes it, unless an alias of
+/// another variant still resolves to the retired variant's content: the content stays for as long as such an alias names it, until that variant is
+/// retired too, and the message names those variants. Once the residue is gone the same variant ID becomes addable again.</para>
 /// <para>
 /// In normal use callers should treat a retired variant ID as permanently gone; <see cref="IFileRepo.DeleteVariantsAsync(FileId, ReadOnlySpan{string}, CancellationToken)"/>
-/// is intended for permanent retirement and downstream consumers (for example static file hosts serving repo files by URL) typically depend on stable
-/// variant identity. Reusing a retired ID is supported but is an advanced scenario (for example, regenerating variants after a deployment that produced
+/// is intended for permanent retirement and downstream consumers (for example clients and caches that keep a variant's content by its ID) typically
+/// depend on stable variant identity. Reusing a retired ID is supported but is an advanced scenario (for example, regenerating variants after a deployment that produced
 /// corrupt output) and must be done with awareness that consumers may briefly observe missing variants and will observe different content once the new
 /// variant is added. The normal way to update a variant is to add a new variant under a new ID, transition consumers to the new ID, and then retire the old
 /// one.</para>

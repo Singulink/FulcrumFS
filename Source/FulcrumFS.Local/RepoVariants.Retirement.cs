@@ -17,10 +17,12 @@ internal sealed partial class RepoVariants
     /// and every variant of a file that does not exist, are left out: the call is idempotent.</returns>
     /// <remarks>
     /// <para>
-    /// In order: the IDs are checked, the lock is made sure of, the locks of the variants are taken in ordinal order, ownership is confirmed and the
-    /// file's lock taken. Under it the group is read; then a touch is written for each variant that it retires, and a delete marker,
-    /// <c>{variant}.del</c>, which is flushed with the group's directory: that is the commit point. The group is tidied, and the file's lock given back.
-    /// </para>
+    /// The public retirement (<see cref="FileRepo.DeleteVariantsAsync(FileId, ReadOnlySpan{string}, CancellationToken)"/>) is this.</para>
+    /// <para>
+    /// In order: the instance must not be disposed, the IDs are checked, the lock is made sure of unless no ID is listed, the locks of the variants
+    /// are taken in ordinal order, ownership is confirmed and the file's lock taken. Under it the group is read; then a touch is written for each
+    /// variant that it retires, and a delete marker, <c>{variant}.del</c>, which is flushed with the group's directory: that is the commit point. The
+    /// group is tidied, and the file's lock given back.</para>
     /// <para>
     /// <b>Nothing is promoted</b> (decision 30). A variant that is not listed and is an alias of a listed one goes on resolving to the retired variant's
     /// data file, which stays for as long as an alias names it.</para>
@@ -29,6 +31,7 @@ internal sealed partial class RepoVariants
     /// raised as the call's own corruption event, after what the owner has queued (see <see cref="RepoEvents.RaiseOwnCorruption"/>): what a handler
     /// throws comes out of a retirement that succeeded, which stands all the same.</para>
     /// </remarks>
+    /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
     /// <exception cref="ArgumentException">A variant ID is not valid, or is longer than a touch can carry (<see cref="TouchMarker.MaxVariantIdLength"/>).
     /// Nothing was done.</exception>
     /// <exception cref="TimeoutException">The repository lock could not be had within the usual access wait.</exception>
@@ -36,6 +39,10 @@ internal sealed partial class RepoVariants
     /// that was written retires its variant.</exception>
     public async ValueTask<IReadOnlyList<string>> RetireAsync(FileId fileId, IEnumerable<string> variantIds, CancellationToken cancellationToken = default)
     {
+        // First, and in the asynchronous part of the work, as for every operation of the public class (see FileRepo.ThrowIfDisposed).
+        if (_owner.IsDisposed)
+            throw new ObjectDisposedException(RepoOwner.DisposedObjectName);
+
         // The damage that the retirement finds in the listed slots, which it raises at its end as its own corruption event.
         var found = new List<RepoGroupDamage>();
         IReadOnlyList<string> result;

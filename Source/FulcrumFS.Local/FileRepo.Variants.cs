@@ -5,8 +5,9 @@ namespace FulcrumFS;
 /// </content>
 public sealed partial class FileRepo
 {
-    // SEAM (slice A4.7): the variant operations below are built over _variants (see RepoVariants), which opens the repository and raises what is queued
-    // and its own corruption by itself, so they call neither EnsureOpenAsync nor EndOperation; only ThrowIfDisposed first. ReplaceVariantAsync is phase 2.
+    // The variant operations below hand their work to _variants (see RepoVariants), which checks for a disposed instance in the asynchronous part of its
+    // work, makes sure of the lock before it reads the group, and raises what is queued and its own corruption at its end, on every path. So they call
+    // none of ThrowIfDisposed, EnsureOpenAsync and EndOperation. SEAM (the plan's phase 2): ReplaceVariantAsync.
 
     /// <inheritdoc cref="IFileRepo.AddVariantAsync(FileId, string, IFileProcessingPipelineSelector, CancellationToken)"/>
     public TaskWithProgress<IReadOnlyList<RepoFileInfo>> AddVariantAsync(
@@ -26,7 +27,7 @@ public sealed partial class FileRepo
         IFileProcessingPipelineSelector pipeline,
         CancellationToken cancellationToken = default)
     {
-        throw new NotImplementedException();
+        return _variants.AddAsync(fileId, variantId, sourceVariantId, pipeline, cancellationToken);
     }
 
     /// <inheritdoc cref="IFileRepo.TryAddVariantAsync(FileId, string, IFileProcessingPipelineSelector, CancellationToken)"/>
@@ -47,7 +48,7 @@ public sealed partial class FileRepo
         IFileProcessingPipelineSelector pipeline,
         CancellationToken cancellationToken = default)
     {
-        throw new NotImplementedException();
+        return _variants.TryAddAsync(fileId, variantId, sourceVariantId, pipeline, cancellationToken);
     }
 
     /// <inheritdoc cref="IFileRepo.GetOrAddVariantAsync(FileId, string, IFileProcessingPipelineSelector, CancellationToken)"/>
@@ -68,14 +69,15 @@ public sealed partial class FileRepo
         IFileProcessingPipelineSelector pipeline,
         CancellationToken cancellationToken = default)
     {
-        throw new NotImplementedException();
+        return _variants.GetOrAddAsync(fileId, variantId, sourceVariantId, pipeline, cancellationToken);
     }
 
     /// <inheritdoc/>
     public ValueTask<IReadOnlyList<string>> DeleteVariantsAsync(
         FileId fileId, ReadOnlySpan<string> variantIds, CancellationToken cancellationToken = default)
     {
-        throw new NotImplementedException();
+        // A span cannot cross an await, so the IDs are copied before the asynchronous part.
+        return _variants.RetireAsync(fileId, variantIds.ToArray(), cancellationToken);
     }
 
     /// <inheritdoc/>

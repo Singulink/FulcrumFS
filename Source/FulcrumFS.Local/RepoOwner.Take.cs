@@ -9,6 +9,10 @@ internal sealed partial class RepoOwner
 {
     private const string AccessTimeoutMessage = "The operation timed out attempting to get I/O access to the repository.";
 
+    private const string InsideRunCallbackMessage =
+        "The repository cannot be opened from inside a callback of a housekeeping run, such as the callback of the removal rule or the resolver, once " +
+        "the instance's session has ended: a new session waits for the run, and the run waits for the callback.";
+
     // The number of session starts that have finished. Written by the take that is under way only, and there is one at a time.
     private int _sessionCount;
 
@@ -52,9 +56,16 @@ internal sealed partial class RepoOwner
     /// <see cref="TryEnsureLockAsync(CancellationToken)"/>. A take that starts a session waits, without a bound, for the run to return, and the run
     /// would be waiting for the take: a stall of the access wait at best. Only an operation of the application takes the lock; a called run makes
     /// its take before it enters its steps.</para>
+    /// <para>
+    /// <b>An operation made from inside one of a run's own callbacks</b> (see <see cref="IsInsideRunCallback"/>) is one of the application's, and
+    /// goes on under the hold whose session the run is part of. Once that session has ended, it fails at once instead of making a take: the session
+    /// that a take starts would wait for the run, and the run waits for the callback. A hold that is idle with its session going on is taken up by
+    /// an ownership check, which starts no session; if that check fails, the take that follows waits as above.</para>
     /// </remarks>
     /// <exception cref="TimeoutException">The take was not complete within the usual access wait. Nothing was done for the caller. A take that is under
     /// way goes on by itself.</exception>
+    /// <exception cref="InvalidOperationException">The call is made from inside one of a run's own callbacks, and the session that the run is part of
+    /// has ended. Thrown at once.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
     /// <exception cref="DirectoryNotFoundException">The base directory is not a repository. It is thrown only as the inner exception of a
     /// <see cref="TimeoutException"/>, because a volume that is away looks the same.</exception>
@@ -87,7 +98,9 @@ internal sealed partial class RepoOwner
     /// waits for the take that follows, which starts a new session. The first operation after the instance
     /// has not been used for <see cref="RepoOwnerOptions.HealthCheckInterval"/> waits for an ownership check, which takes the place of a take.</para>
     /// <para>
-    /// It must never be called from inside a run's steps (see <see cref="EnsureLockAsync"/>).</para>
+    /// It must never be called from inside a run's steps (see <see cref="EnsureLockAsync"/>). From inside one of a run's own callbacks, once the
+    /// session that the run is part of has ended, it returns <see cref="RepoLockStatus.Failed"/> at once, with an
+    /// <see cref="InvalidOperationException"/> (see <see cref="EnsureLockAsync"/>).</para>
     /// </remarks>
     /// <exception cref="OperationCanceledException">The token was cancelled while the caller waited.</exception>
     public ValueTask<RepoLockResult> TryEnsureLockAsync(CancellationToken cancellationToken = default)
@@ -143,7 +156,8 @@ internal sealed partial class RepoOwner
     /// it times out, and the take goes on.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException"><paramref name="create"/> is set and the base directory contains content that does not belong to a
-    /// repository. Thrown at once.</exception>
+    /// repository, or the call is made from inside one of a run's own callbacks once the session that the run is part of has ended (see
+    /// <see cref="EnsureLockAsync"/>). Thrown at once.</exception>
     /// <exception cref="DirectoryNotFoundException">The base directory was not a repository, or was missing a directory of the layout, at the last
     /// take that finished within the usual access wait.</exception>
     /// <exception cref="IOException">Another instance held the repository lock, or another I/O error occurred, at the last take that finished within
@@ -287,6 +301,13 @@ internal sealed partial class RepoOwner
 
                     if (IsReady)
                         return new(RepoLockStatus.Held);
+
+                    // From inside a callback of a run, a take that starts a session would wait for the run, which waits for the callback: the caller
+                    // would wait out its whole bound for nothing. Only a hold whose session goes on is taken up from there, by an ownership check.
+                    // If that check then fails, the take that follows does wait for the run, and the caller waits out its bound: the check
+                    // would have to fail at the moment a callback calls in, and the cost is one access wait.
+                    if (IsInsideRunCallback && _hold is not { IsSessionEnded: false })
+                        return new(RepoLockStatus.Failed, new InvalidOperationException(InsideRunCallbackMessage));
 
                     take = _take ??= StartTakeLocked(create);
                 }

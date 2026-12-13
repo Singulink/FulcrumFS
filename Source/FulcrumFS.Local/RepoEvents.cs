@@ -48,10 +48,9 @@ namespace FulcrumFS;
 /// <b>What an operation pays.</b> An operation that finds nothing queued and no damage makes one volatile read and allocates nothing. Nothing is
 /// raised without a handler, but what is queued is taken all the same, and the warning about indeterminate files counts all the same.</para>
 /// <para>
-/// <b>Not raised here yet,</b> each with its seam: the corruption that the public fetch finds itself in a group, which it raises through
-/// <see cref="RaiseOwnCorruption"/> from what its reads return (see <see cref="RepoGroupReader"/>); and an event of other background work, such as an
-/// apply (phase 3), whose handler's exception is listed in the next run's result as one of a dispose is. A rollback has no event of its own: the
-/// rollback of a local repository reads no group and finds no corruption (see <see cref="RepoTransaction"/>).</para>
+/// <b>Not raised here yet:</b> an event of other background work, such as an apply (phase 3), whose handler's exception is listed in the next run's
+/// result as one of a dispose is. A rollback has no event of its own: the rollback of a local repository reads no group and finds no corruption (see
+/// <see cref="RepoTransaction"/>).</para>
 /// <para>
 /// <b>The public events</b> are those of the repository whose owner this is (<see cref="Repository"/>): each handler property is raised together with
 /// the public event of the same name on <see cref="FileRepo"/>, a <see cref="RepoEventHandler{TRepository, TInfo}"/> with the repository as its

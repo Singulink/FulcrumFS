@@ -63,8 +63,10 @@ internal enum RepoVariantStep
 /// (<see cref="RepoGroupTidy"/>), and have no delete mode. What the tidy cannot remove waits for the run that the touch brings.</item>
 /// </list>
 /// <para>
-/// <b>Ownership.</b> Each operation makes sure of the lock first (<see cref="RepoOwner.EnsureLockAsync"/>), and an add again after its pipelines, as an
-/// add of a transaction does. Before it takes the file's lock it confirms ownership, unless the last confirmation is less than a second old, as a run
+/// <b>Ownership.</b> Each operation makes sure of the lock (<see cref="RepoOwner.EnsureLockAsync"/>) before it reads the group for anything, a
+/// get-or-add whose variants all exist included, which opens an instance that is not open yet as a fetch does (the plan's 5.5); and an add again after
+/// its pipelines, as an add of a transaction does. Only a call that is refused for its arguments, and a retirement that lists no variant, make no
+/// take. Before it takes the file's lock it confirms ownership, unless the last confirmation is less than a second old, as a run
 /// does before each group: no check is made while a file's lock is held, so the file's lock is used only if it is had at once, and one that had to be
 /// waited for is given back and ownership confirmed again. A check that fails fails the operation, with nothing changed in the group.</para>
 /// <para>
@@ -88,7 +90,10 @@ internal enum RepoVariantStep
 /// <see cref="RepoEvents.RaiseOwnCorruption"/>): what a handler throws comes out of the operation if it succeeded, and is listed in the next run's
 /// result if it failed.</para>
 /// <para>
-/// The repository has one of these for its owner, and <see cref="FileRepo"/> puts its public variant methods on top of it. Thread-safe.</para>
+/// <b>What the public class leaves to these.</b> The repository has one of these for its owner, and <see cref="FileRepo"/> hands its public variant
+/// methods to it unchanged. So each operation does here what every operation of the public class does: it checks for a disposed instance first, in
+/// the asynchronous part of its work, makes the implicit open (above), and raises what the owner has queued and then its own corruption at its end,
+/// whatever it came to (see <see cref="FileRepo.EndOperation"/>). Thread-safe.</para>
 /// </remarks>
 internal sealed partial class RepoVariants
 {
@@ -135,9 +140,8 @@ internal sealed partial class RepoVariants
     /// malformed or a dangling alias (see <see cref="ReadVariant"/>). Raises nothing.
     /// </summary>
     /// <remarks>
-    /// SEAM (slice A4.7): the public fetch of a variant reads through <see cref="RepoGroupReader"/> itself, and adds what this leaves out: the
-    /// implicit take of the lock, the events, queued and its own, and the exceptions of the public fetch (see <see cref="FileRepo.EnsureOpenAsync"/>
-    /// and <see cref="FileRepo.EndOperation"/>).
+    /// For the tests. The public fetch of a variant (<see cref="FileRepo.GetVariantAsync"/>) reads through <see cref="RepoFileFetch"/>, and adds what
+    /// this leaves out: the implicit open, the events, queued and its own, and the exceptions of a variant that is not found.
     /// </remarks>
     /// <exception cref="RepoCorruptedException">The slot of the variant holds two entries.</exception>
     public RepoFileInfo? TryGetVariant(FileId fileId, string variantId)

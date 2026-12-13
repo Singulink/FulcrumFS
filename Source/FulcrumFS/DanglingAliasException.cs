@@ -3,12 +3,12 @@ namespace FulcrumFS;
 #pragma warning disable RCS1194 // Implement exception constructors
 
 /// <summary>
-/// The exception that is thrown when a variant alias is encountered whose source data file is missing from the repository. This always indicates repository
-/// corruption: in normal operation every code path that could remove the source (deletion, retirement, rollback) is coordinated against the aliases pointing
-/// at it so this state is unreachable. A fetch does not throw it for an alias that a retirement of its source is promoting or re-pointing at that moment:
-/// it follows the retirement to the content the variant resolves to, and throws only for an alias that still has no source data file, whether or not its
-/// source is retired. See the <see cref="IReadOnlyFileRepo.CorruptionDetected"/> event for programmatic discovery of these (and other) corruption conditions across
-/// all fetch and add operations.
+/// The exception that is thrown when a variant is an alias whose source data file is missing from the repository. This always indicates repository
+/// corruption: nothing in the repository removes a data file that an alias names, and a retired variant's content stays for as long as an alias of
+/// another variant resolves to it, so this state is unreachable in normal operation. A fetch does not throw it for an alias whose data file is being
+/// stored at that moment: it reads the variant again, and throws only for an alias that is still without its data file, whether or not its source is
+/// retired. See the <see cref="IReadOnlyFileRepo.CorruptionDetected"/> event for programmatic discovery of these (and other) corruption conditions
+/// across all fetch and variant operations.
 /// </summary>
 public class DanglingAliasException : RepoFileNotFoundException
 {

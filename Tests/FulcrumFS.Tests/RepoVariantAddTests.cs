@@ -327,7 +327,7 @@ public sealed class RepoVariantAddTests
         h.Entries(file).ShouldBe(["$main.txt", "thumb.del", "thumb.txt"]);
 
         var ex = await Should.ThrowAsync<RepoVariantPendingCleanupException>(() => h.AddAsync(file, "thumb", Data("second")));
-        ex.Message.ShouldContain($"File ID '{file}' variant 'thumb' has pending retirement cleanup state on disk");
+        ex.Message.ShouldContain($"File ID '{file}' variant 'thumb' is retired, and what its retirement left in the group has not been removed yet");
         await Should.ThrowAsync<RepoVariantPendingCleanupException>(() => h.TryAddAsync(file, "thumb", Data("second")));
         await Should.ThrowAsync<RepoVariantPendingCleanupException>(() => h.GetOrAddAsync(file, "thumb", Data("second")));
         await Should.ThrowAsync<RepoVariantPendingCleanupException>(() => h.AddAsync(file, "big", DataWith("big", ("thumb", Data("second")))));

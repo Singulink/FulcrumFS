@@ -11,6 +11,10 @@ namespace FulcrumFS;
 /// <see cref="IReadOnlyFileRepo"/>, which this interface inherits. Creating, configuring and opening a repository, and its housekeeping, are not part of
 /// either, since they depend on the implementation.</para>
 /// <para>
+/// What every operation can throw beyond what its member lists is on <see cref="IReadOnlyFileRepo"/>, and holds for the members of this interface too.
+/// A member that writes throws an <see cref="InvalidOperationException"/> on a read-only repository (see <see cref="IsReadOnly"/>), and an add of
+/// a variant throws a <see cref="RepoInsufficientFreeSpaceException"/> while the repository is short of free space.</para>
+/// <para>
 /// Implementations must be safe for concurrent use, so that one instance can serve a whole application. They must keep the commit model described on
 /// <see cref="IFileRepoTransaction"/>: files that a transaction added are referenced by nothing until it commits, the transaction is committed around
 /// the application's database commit, and a transaction whose database commit may have happened keeps its files until it is resolved against the
@@ -209,5 +213,7 @@ public interface IFileRepo : IReadOnlyFileRepo
     /// The method is idempotent: an empty list, variants that are already retired and variant IDs that never existed are skipped and left out of the
     /// returned list.</para>
     /// </remarks>
+    /// <exception cref="ArgumentException">A variant ID is empty or contains characters that are not allowed, or is that of the main file. An ID that
+    /// is longer than a new variant can have is accepted, so that a variant which exists under it can be retired.</exception>
     ValueTask<IReadOnlyList<string>> DeleteVariantsAsync(FileId fileId, ReadOnlySpan<string> variantIds, CancellationToken cancellationToken = default);
 }

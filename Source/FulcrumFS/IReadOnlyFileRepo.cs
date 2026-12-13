@@ -17,6 +17,15 @@ namespace FulcrumFS;
 /// through <see cref="IRepoFile.GetLengthAsync(CancellationToken)"/>, which costs nothing until it is called and is cached by the instance it is called on.
 /// The streams that the open methods return are seekable, so <see cref="Stream.Length"/> on an opened stream is the size of the file too.</para>
 /// <para>
+/// <b>What every operation can throw,</b> beyond what each member lists. An <see cref="ObjectDisposedException"/> for a repository that has been
+/// disposed, which an asynchronous operation reports through the task it returns and an enumeration at its first move. A
+/// <see cref="TimeoutException"/> when the repository could not be reached in time, or the failure itself where trying again would not mend it, and an
+/// <see cref="IOException"/> for an I/O error. An <see cref="OperationCanceledException"/> when its token is cancelled. A
+/// <see cref="RepoCorruptedException"/> when the file group that it reads is damaged so that the call cannot answer. An
+/// <see cref="ArgumentNullException"/> for an argument that is <see langword="null"/>, which the call itself throws, before it returns a task. And,
+/// from a call that succeeded, what a handler of <see cref="CorruptionDetected"/> threw for damage that the call found. An implementation says what
+/// else it refuses, as the local one does for a call made from inside a callback of its housekeeping.</para>
+/// <para>
 /// Implementations must be safe for concurrent use, so that one instance can serve a whole application.</para>
 /// </remarks>
 public interface IReadOnlyFileRepo
@@ -96,6 +105,7 @@ public interface IReadOnlyFileRepo
     /// the stream behaves the same way: it is seekable, may support only asynchronous reads, and the access pattern is only a hint.
     /// </remarks>
     /// <exception cref="RepoFileNotFoundException">The file does not exist.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="accessPattern"/> is not a defined value.</exception>
     ValueTask<Stream> OpenAsync(FileId fileId, FileAccessPattern accessPattern, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -116,6 +126,7 @@ public interface IReadOnlyFileRepo
     /// <exception cref="DanglingAliasException">The variant is an alias whose source data file is missing (a subtype of
     /// <see cref="RepoFileNotFoundException"/>).</exception>
     /// <exception cref="ArgumentException"><paramref name="variantId"/> is empty or contains characters that are not allowed.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="accessPattern"/> is not a defined value.</exception>
     ValueTask<Stream> OpenVariantAsync(
         FileId fileId, string variantId, FileAccessPattern accessPattern, CancellationToken cancellationToken = default);
 

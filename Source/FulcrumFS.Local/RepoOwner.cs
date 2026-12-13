@@ -340,7 +340,8 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     /// Gets a value indicating whether the caller is inside one of the own callbacks of the run that is inside its steps (see
     /// <see cref="RepoRun.CallOutAsync{TState, TResult}"/>): the callback of the removal rule for an external backup, or the resolver. The run waits for that
     /// callback, so a housekeeping call made from there throws, since it would wait for itself, and a dispose returns at once (the plan's 7.7 and
-    /// 7.8).
+    /// 7.8). An operation made from there throws too once the run's session has ended, since a new session would wait for the run (see
+    /// <see cref="EnsureLockAsync"/>).
     /// </summary>
     /// <remarks>
     /// <para>
