@@ -877,7 +877,11 @@ public sealed class RepoTransactionCommitTests
         result.Error.ShouldBeOfType<ObjectDisposedException>();
         h.KindsOf(journal).ShouldBe("AS");
         h.HasGroup(file).ShouldBeTrue();
-        transaction.EndReason.ShouldBeNull();
+
+        // The call freed the object for its next batch, and the dispose of the owner has ended it, as it ends every transaction of the owner
+        // (decision 155).
+        transaction.Journal.ShouldBeNull();
+        transaction.EndReason.ShouldBe(RepoTransactionEndReason.SessionEnded);
 
         // Nothing tries it again in this instance. The next owner finds the transaction staged and holds it as lost, and keeps its file.
         await using var next = await h.Repo.OpenNewOwnerAsync(create: false);

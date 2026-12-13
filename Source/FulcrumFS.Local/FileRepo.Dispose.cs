@@ -18,7 +18,9 @@ public sealed partial class FileRepo
     /// The transactions of the instance end with its session: a transaction that is not staged is rolled back, and the files of a staged one are kept,
     /// when the repository is next opened. Every operation of the instance after the dispose throws an <see cref="ObjectDisposedException"/>. A call on
     /// one of its transactions is not one of those: an add, a deletion, a staging or a commit throws a <see cref="RepoTransactionFinishedException"/>
-    /// whose reason is <see cref="RepoTransactionEndReason.SessionEnded"/>, and a rollback or a dispose of the transaction does nothing.</para>
+    /// whose reason is <see cref="RepoTransactionEndReason.SessionEnded"/>, or <see cref="RepoTransactionEndReason.Lost"/> for one that was staged, and
+    /// a rollback or a dispose of the transaction does nothing once this dispose has returned. One that is made while this dispose is under way can
+    /// still roll the transaction back.</para>
     /// <para>
     /// A dispose made from inside a callback of a housekeeping run, such as the callback of the removal rule, returns at once, since the run waits for
     /// the callback; the lock is given up once the run has returned. A second dispose waits for the first to give the lock up.</para>

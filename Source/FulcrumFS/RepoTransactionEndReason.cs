@@ -31,9 +31,9 @@ public enum RepoTransactionEndReason
     SessionEnded,
 
     /// <summary>
-    /// The transaction ended while it was staged, and whether its database commit happened is not known: the repository's session ended, or the
-    /// transaction stayed staged for longer than the longest database commit time. Its files are kept as indeterminate until they are resolved (see
-    /// <see cref="IIndeterminateFileResolver"/>).
+    /// The transaction ended while it was staged, and whether its database commit happened is not known: the repository's session ended, which a
+    /// dispose of the repository makes it do as well, or the transaction stayed staged for longer than the longest database commit time. Its files are
+    /// kept as indeterminate until they are resolved (see <see cref="IIndeterminateFileResolver"/>).
     /// </summary>
     Lost,
 }

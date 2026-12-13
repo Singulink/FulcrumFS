@@ -157,12 +157,19 @@ internal sealed partial class RepoTransaction
 
         if (journal is null)
         {
-            // A batch with nothing in it: nothing to write. A rollback or a dispose of the transaction has ended its staging if it is not open.
-            ThrowIfStageNotOpen(stage);
+            // A batch with nothing in it: nothing to write, and nothing to refuse but a rollback through this stage, the caller's word that the
+            // database did not commit. A staging that a rollback or a dispose of the transaction ended, or a dispose of the owner, may have
+            // committed, and is committed as a late commit of a batch with something in it would be: the call returns, and the transaction
+            // stays finished. The refusal says that the staging was rolled back, whatever reason the transaction itself has by then.
+            if (stage.IsRolledBack)
+                throw new RepoTransactionFinishedException(RepoTransactionEndReason.RolledBack);
 
-            _stage = null;
             stage.IsCommitted = true;
 
+            if (_stage != stage)
+                return new JournalCommitResult(JournalCommitOutcome.Committed);
+
+            _stage = null;
             return Committed(new JournalCommitResult(JournalCommitOutcome.Committed));
         }
 
@@ -209,7 +216,7 @@ internal sealed partial class RepoTransaction
         }
         finally
         {
-            // SEAM (slice A4.6): corruption that the rollback found itself is the call's own event, raised after this.
+            // What is queued, and nothing of its own: a rollback finds no corruption (see the remarks of the class).
             _owner.Events.RaiseQueued();
         }
     }
@@ -223,6 +230,9 @@ internal sealed partial class RepoTransaction
         // committed, which is said above. This covers what cannot otherwise be told apart: such a stage never ends a later batch.
         if (stage.Journal != _journal || (_stage != stage && !TryGetEndReason(out _)))
             throw new InvalidOperationException("The staging of the stage has ended, and the stage cannot be used again.");
+
+        // Of a batch with nothing in it, this is all that remembers the caller's word: the journal knows nothing of it.
+        stage.IsRolledBack = true;
 
         // The journal accepts the rollback in its first hold, whatever it comes to: also when the session has ended by then, which leaves
         // the rest to the next session start. No commit is honoured for the staging after it.
@@ -253,17 +263,5 @@ internal sealed partial class RepoTransaction
     {
         if (stage.IsCommitted)
             throw new InvalidOperationException("The staging of the stage has been committed through it, and the stage cannot be used again.");
-    }
-
-    // MUST BE CALLED WITHIN THE TRANSACTION'S LOCK. A stage is open while it is the stage of the transaction's current staging and that staging
-    // has not ended: by a rollback or a dispose of the transaction, the end of its session, or a run that ended it as lost.
-    private void ThrowIfStageNotOpen(RepoTransactionStage stage)
-    {
-        ThrowIfFinished();
-
-        // A stage that is not the open one of an unfinished transaction belongs to a staging that was committed, which is said above. This
-        // covers what cannot otherwise be told apart.
-        if (_stage != stage)
-            throw new InvalidOperationException("The staging of the stage has ended, and the stage cannot be used again.");
     }
 }

@@ -200,8 +200,9 @@ public sealed class RepoTransactionCrashTests
         await using (await h.Repo.OpenNewOwnerAsync(create: false))
             h.TempEntries().ShouldBeEmpty();
 
+        // The dispose ended the transaction with the session (decision 155).
         gate.Open();
-        await Should.ThrowAsync<ObjectDisposedException>(() => add);
+        (await Should.ThrowAsync<RepoTransactionFinishedException>(() => add)).Reason.ShouldBe(RepoTransactionEndReason.SessionEnded);
         h.GroupCount().ShouldBe(0);
     }
 

@@ -66,6 +66,8 @@ public interface IFileRepo : IReadOnlyFileRepo
     /// <remarks>
     /// Beginning a transaction does no work in the repository: a transaction enters it at its first add, deletion or staging.
     /// </remarks>
+    /// <exception cref="ObjectDisposedException">The repository has been disposed. It comes through the returned task.</exception>
+    /// <exception cref="InvalidOperationException">The repository is read-only (see <see cref="IsReadOnly"/>).</exception>
     ValueTask<IFileRepoTransaction> BeginTransactionAsync();
 
     /// <inheritdoc cref="AddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>

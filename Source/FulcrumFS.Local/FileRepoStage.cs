@@ -7,19 +7,29 @@ namespace FulcrumFS;
 /// <remarks>
 /// See <see cref="IFileRepoStage"/>.
 /// </remarks>
-// SEAM (slice A4.6): every member below is built over RepoTransactionStage, which the constructor takes then.
 public sealed class FileRepoStage : IFileRepoStage
 {
-    internal FileRepoStage()
+    private readonly RepoTransactionStage _stage;
+
+    internal FileRepoStage(RepoTransactionStage stage)
     {
+        _stage = stage;
     }
 
-    /// <inheritdoc/>
-    public Task CommitAsync() => throw new NotImplementedException();
+    /// <summary>
+    /// Gets the stage that this one is built over, for the tests.
+    /// </summary>
+    internal RepoTransactionStage Stage => _stage;
 
     /// <inheritdoc/>
-    public void ReportFailure(Exception exception) => throw new NotImplementedException();
+    public Task CommitAsync() => FileRepoTransaction.IgnoreResultAsync(_stage.CommitAsync());
 
     /// <inheritdoc/>
-    public Task RollbackAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
+    public void ReportFailure(Exception exception) => _stage.ReportFailure(exception);
+
+    /// <inheritdoc/>
+    public Task RollbackAsync(CancellationToken cancellationToken = default)
+    {
+        return FileRepoTransaction.IgnoreResultAsync(_stage.RollbackAsync(cancellationToken));
+    }
 }

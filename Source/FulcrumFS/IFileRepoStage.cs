@@ -29,6 +29,7 @@ public interface IFileRepoStage
     /// Once called, the commit does not throw a failure of its own and observes no cancellation. A commit that cannot be completed leaves the
     /// transaction's files to be resolved against the database, which holds the commit, and is reported through
     /// <see cref="IFileRepo.TransactionCompletionFailed"/>. An exception that a handler of that event throws comes out of this call and undoes nothing.
+    /// A commit of a staging whose session has ended tries once to reach the repository, and can wait for that for as long as an operation does.
     /// </para>
     /// <para>
     /// A staging that ended while its database commit may have happened is still committed by this call. A staging that was rolled back on the grounds
@@ -72,5 +73,6 @@ public interface IFileRepoStage
     /// </remarks>
     /// <exception cref="InvalidOperationException">The staging has been committed through this stage, or the database commit of a later batch of the
     /// transaction is running. Nothing was done.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled while the call waited for another call on the transaction.</exception>
     Task RollbackAsync(CancellationToken cancellationToken = default);
 }

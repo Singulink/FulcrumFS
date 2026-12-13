@@ -74,7 +74,7 @@ internal sealed partial class RepoTransaction
     /// </para>
     /// </remarks>
     /// <exception cref="RepoTransactionFinishedException">The transaction is finished: it was before the call, or its session ended while it was
-    /// being staged, or a run ended it as lost. The database commit was not run.</exception>
+    /// being staged, or a run ended it as lost, or the owner has been disposed. The database commit was not run.</exception>
     /// <exception cref="RepoTransactionStagingException">The repository lock could not be had within the usual access wait. The database commit
     /// was not run, and the transaction is as it was before the call: open, or staged if an earlier call had staged it.</exception>
     /// <exception cref="InvalidOperationException">The database commit of the transaction is running already, or the transaction has a stage
@@ -118,7 +118,7 @@ internal sealed partial class RepoTransaction
     /// Once the transaction is staged the call runs to its end as the commit after a database commit does, and raises the same events.</para>
     /// </remarks>
     /// <exception cref="RepoTransactionFinishedException">The transaction is finished: it was before the call, or its session ended while it was
-    /// being staged.</exception>
+    /// being staged, or the owner has been disposed.</exception>
     /// <exception cref="RepoTransactionStagingException">The repository lock could not be had within the usual access wait. The transaction is as
     /// it was before the call.</exception>
     /// <exception cref="InvalidOperationException">The transaction is staged: a database commit was attempted for it. It stays staged, and can be
@@ -333,7 +333,9 @@ internal sealed partial class RepoTransaction
     // take itself. The database commit can throw a timeout of its own, which may mean that it committed; a call site has to be able to tell the
     // two apart by type. That exception says that the transaction is as it was, which holds only if its session has not ended: an instance
     // that has not been used for a while waits here for an ownership check, and a volume that does not answer can hold that check up for
-    // longer than the wait. If the session has ended, by that check or before it, the transaction has ended with it and says so.
+    // longer than the wait. If the session has ended, by that check or before it, the transaction has ended with it and says so. So does a
+    // dispose of the owner, which is never a lock that could not be had (decision 155): it ends the transaction, and the look that says so comes
+    // before the lock's status is looked at, whose being disposed always follows the owner's.
     private async ValueTask EnsureLockBeforeDatabaseCommitAsync(CancellationToken cancellationToken)
     {
         var result = await _owner.TryEnsureLockAsync(cancellationToken).ConfigureAwait(false);
@@ -348,7 +350,6 @@ internal sealed partial class RepoTransaction
     {
         Exception inner = result.Status switch
         {
-            RepoLockStatus.Disposed => new ObjectDisposedException(RepoOwner.DisposedObjectName),
             RepoLockStatus.Failed when result.Error is { } failure => failure,
             _ => new TimeoutException("The operation timed out attempting to get I/O access to the repository.", result.Error),
         };

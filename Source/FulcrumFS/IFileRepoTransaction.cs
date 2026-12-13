@@ -83,8 +83,14 @@ public interface IFileRepoTransaction : IAsyncDisposable
     /// <see cref="FileProcessingPipeline.ThrowWhenMainSourceUnchanged"/> option is set.</exception>
     /// <exception cref="RepoInsufficientFreeSpaceException">The repository is short of free space. Nothing was written, and the transaction is as it
     /// was.</exception>
+    /// <exception cref="ArgumentException">The extension is not valid, or the pipeline declares a variant twice or with an ID that is too long. Like
+    /// every failure of an add, it comes through the returned task.</exception>
     /// <exception cref="RepoTransactionFinishedException">The transaction is finished.</exception>
     /// <exception cref="InvalidOperationException">The transaction is staged, or its database commit is running.</exception>
+    /// <exception cref="TimeoutException">The repository could not be reached in time. Nothing was done, and the transaction is as it was.</exception>
+    /// <exception cref="IOException">An I/O error occurred. Nothing was done, and the transaction is as it was, unless it says that it is finished.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     TaskWithProgress<IRepoFileGroup> AddAsync(
         Stream stream,
         string extension,
@@ -104,6 +110,10 @@ public interface IFileRepoTransaction : IAsyncDisposable
     /// <exception cref="RepoFileNotFoundException">The file does not exist: it never existed, or its deletion has already been carried out.</exception>
     /// <exception cref="RepoTransactionFinishedException">The transaction is finished.</exception>
     /// <exception cref="InvalidOperationException">The transaction is staged, or its database commit is running.</exception>
+    /// <exception cref="TimeoutException">The repository could not be reached in time. Nothing was done, and the transaction is as it was.</exception>
+    /// <exception cref="IOException">An I/O error occurred. Nothing was done, and the transaction is as it was, unless it says that it is finished.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     Task DeleteAsync(FileId fileId, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -126,6 +136,10 @@ public interface IFileRepoTransaction : IAsyncDisposable
     /// </remarks>
     /// <exception cref="RepoTransactionFinishedException">The transaction is finished.</exception>
     /// <exception cref="InvalidOperationException">The transaction is staged, or its database commit is running.</exception>
+    /// <exception cref="TimeoutException">The repository could not be reached in time. Nothing was done, and the transaction is as it was.</exception>
+    /// <exception cref="IOException">An I/O error occurred. Nothing was done, and the transaction is as it was, unless it says that it is finished.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     Task<bool> TryDeleteAsync(FileId fileId, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -156,6 +170,9 @@ public interface IFileRepoTransaction : IAsyncDisposable
     /// transaction is as it was before the call.</exception>
     /// <exception cref="InvalidOperationException">The database commit of the transaction is running already, or the transaction has a stage open (see
     /// <see cref="StageAsync(CancellationToken)"/>), whose staging is ended through the stage. The database commit was not run.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="databaseCommit"/> is <see langword="null"/>.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled before the database commit was called. The database commit was not run,
+    /// and the transaction is as it was.</exception>
     Task CommitAsync(Func<CancellationToken, Task> databaseCommit, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -167,8 +184,16 @@ public interface IFileRepoTransaction : IAsyncDisposable
     /// <param name="cancellationToken">A cancellation token that cancels the call until the database commit is called, and that is passed to the database
     /// commit.</param>
     /// <remarks>
-    /// See <see cref="CommitAsync(Func{CancellationToken, Task}, CancellationToken)"/>.
+    /// See <see cref="CommitAsync(Func{CancellationToken, Task}, CancellationToken)"/>, also for what it throws.
     /// </remarks>
+    /// <exception cref="RepoTransactionFinishedException">The transaction is finished. The database commit was not run.</exception>
+    /// <exception cref="RepoTransactionStagingException">The repository could not be reached in time. The database commit was not run, and the
+    /// transaction is as it was before the call.</exception>
+    /// <exception cref="InvalidOperationException">The database commit of the transaction is running already, or the transaction has a stage open. The
+    /// database commit was not run.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="databaseCommit"/> is <see langword="null"/>.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled before the database commit was called. The database commit was not run,
+    /// and the transaction is as it was.</exception>
     Task CommitAsync<TState>(TState state, Func<TState, CancellationToken, Task> databaseCommit, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -186,12 +211,15 @@ public interface IFileRepoTransaction : IAsyncDisposable
     /// </para>
     /// <para>
     /// Once the transaction is staged the call runs to its end as a commit after a database commit does, and reports a commit that cannot be completed in
-    /// the same way.</para>
+    /// the same way: through <see cref="IFileRepo.TransactionCompletionFailed"/>, and an exception that a handler of that event throws comes out of
+    /// this call.</para>
     /// </remarks>
     /// <exception cref="RepoTransactionFinishedException">The transaction is finished.</exception>
     /// <exception cref="RepoTransactionStagingException">The repository could not be reached in time. The transaction is as it was before the call.
     /// </exception>
     /// <exception cref="InvalidOperationException">The transaction is staged: a database commit was attempted for it.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled before the transaction was staged. The transaction is as it was.
+    /// </exception>
     Task CommitWithoutDatabaseAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -230,8 +258,10 @@ public interface IFileRepoTransaction : IAsyncDisposable
     /// catch block that rolls back is safe in every case.</para>
     /// <para>
     /// A rollback that finds corruption in the repository reports it through <see cref="IReadOnlyFileRepo.CorruptionDetected"/> once it is done, and an
-    /// exception that a handler of that event throws comes out of this call. The transaction is rolled back all the same.</para>
+    /// exception that a handler of that event throws comes out of this call. The transaction is rolled back all the same. An implementation whose
+    /// rollback reads nothing of the files, as that of a local repository, never does.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The database commit of the transaction is running.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled while the call waited for another call on the transaction.</exception>
     Task RollbackAsync(CancellationToken cancellationToken = default);
 }

@@ -26,6 +26,17 @@ namespace FulcrumFS;
 /// that was not staged and keeps the files of a staged one as indeterminate. One thing crosses a session: a database commit that was in flight
 /// when the session ended, and returns, is written as a late commit, which is tried once.</para>
 /// <para>
+/// <b>A dispose of the owner ends the session for good</b> (decision 155), and every transaction of the owner with it from the moment the dispose
+/// is made: also one that never entered the journal, and one whose session the dispose has not ended yet. Its add, deletion, staging and commit
+/// throw a <see cref="RepoTransactionFinishedException"/> whose reason is <see cref="RepoTransactionEndReason.SessionEnded"/>, or
+/// <see cref="RepoTransactionEndReason.Lost"/> for one that was staged, as at any end of its session; never the
+/// <see cref="ObjectDisposedException"/> of a take or a <see cref="RepoTransactionStagingException"/>, which says that the transaction is still
+/// usable. A rollback or a dispose of it does nothing once the dispose of the owner has ended the session. Until then, while that dispose is
+/// under way, a rollback still does its work in the session that is about to end, and the reason becomes
+/// <see cref="RepoTransactionEndReason.RolledBack"/>, also where a call has reported another. That is safe, and it is not skipped: the journal's
+/// rollback is what refuses a later commit of the stage (decision 157). A database commit that returns after the dispose is a late commit like any
+/// other, whose take cannot be made.</para>
+/// <para>
 /// <b>The lock.</b> An add, a deletion and a commit make sure of the repository lock before anything else (<see cref="RepoOwner.EnsureLockAsync"/>
 /// and <see cref="RepoOwner.TryEnsureLockAsync(CancellationToken)"/>). A commit whose database commit has returned, a rollback and a dispose make
 /// no take: a take starts a session, and all that a new session does for a transaction of the one before is end it. The one take that a commit
@@ -61,6 +72,10 @@ namespace FulcrumFS;
 /// holds the transaction's lock; and <see cref="RepoTransactionStage.ReportFailure"/>, a failure hook that returns at once. A call on another
 /// transaction and a dispose of the owner are not refused there, and a delegate that makes one has what is queued raised inside it, while the
 /// commit holds this transaction's lock.</para>
+/// <para>
+/// <b>A rollback raises no event of its own.</b> It finds no corruption: it reads nothing in a group, which it moves out whole (see
+/// <see cref="RepoGroups.Remove"/>), and nothing of the journal but its memory. So the corruption that the plan lets a rollback raise as its own
+/// event (15.1 rule 4, decision 74) never arises here, and a rollback raises only what is queued.</para>
 /// <para>
 /// Internal: <see cref="FileRepoTransaction"/> is the public transaction, built on this one.</para>
 /// </remarks>
@@ -231,7 +246,7 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
         }
         finally
         {
-            // SEAM (slice A4.6): corruption that a rollback found itself would be its own event, raised after this.
+            // What is queued, and nothing of its own: a rollback finds no corruption (see the remarks of the class).
             _owner.Events.RaiseQueued();
         }
     }
@@ -284,7 +299,7 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
             _sync.Release();
         }
 
-        // Never throws. SEAM (slice A4.6): corruption that the rollback of a dispose found itself is caught here too.
+        // Never throws: what is queued is all a dispose raises, as for a rollback.
         _owner.Events.RaiseQueued();
     }
 
@@ -307,6 +322,13 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
         {
             if (EndedBy is not null)
                 return new(JournalRollbackOutcome.AlreadyRolledBack);
+
+            // A dispose of the owner has ended it with the session (decision 155), and the reason stays: nothing is done.
+            if (_owner.IsDisposed)
+            {
+                EndedBy = RepoTransactionEndReason.SessionEnded;
+                return new(JournalRollbackOutcome.SessionEnded);
+            }
 
             // It is not in the journal: it never entered it, or its last batch committed. Nothing was written that could be undone, and the
             // object is finished all the same. A transaction object can be used again only after a commit that succeeded, and a rollback that
@@ -367,10 +389,7 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
         ThrowIfFinished();
         ThrowIfStaged();
 
-        await _owner.EnsureLockAsync(cancellationToken).ConfigureAwait(false);
-
-        // The take, if one was made, has started a session, which ended the transaction.
-        ThrowIfFinished();
+        await EnsureLockAsync(cancellationToken).ConfigureAwait(false);
 
         var fileGuid = fileId.Guid;
 
@@ -436,6 +455,26 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
         return false;
     }
 
+    // MUST BE CALLED WITHIN THE TRANSACTION'S LOCK. Makes sure of the repository lock for an add or a deletion, and then that the transaction has
+    // not ended meanwhile: a take, if one was made, has started a session, which ended the transaction.
+    //
+    // A lock that cannot be had is thrown as what the wait came to, unless the transaction has ended: then it says so, as a commit in the same
+    // state does, with what the wait came to inside. That is a take that finds the owner disposed (decision 155), and a wait in which the session
+    // ended, as when an instance that has not been used for a while fails its ownership check and the take that follows cannot be made.
+    private async ValueTask EnsureLockAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _owner.EnsureLockAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && TryGetEndReason(out var reason))
+        {
+            throw new RepoTransactionFinishedException(reason, ex);
+        }
+
+        ThrowIfFinished();
+    }
+
     // MUST BE CALLED WITHIN THE TRANSACTION'S LOCK, after the lock of the repository has been made sure of in the same call. Begins the journal
     // transaction of the batch if it has none: this is where the transaction enters the journal.
     private JournalTransaction EnterJournal()
@@ -459,17 +498,19 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
         }
 
         // Ended from outside: its session ended, or a run ended it as lost, under the journal lock and without a wait for this transaction's lock.
-        if (_journal is { } journal && GetEndReason(journal) is { } how)
-        {
-            reason = how;
-            return true;
-        }
+        // A dispose of the owner ends the session for good, and from the moment it is made (decision 155): before the dispose has ended the
+        // session, and for a transaction that is not in the journal, which no session start would end.
+        bool isOwnerDisposed = _owner.IsDisposed;
+        var how = _journal is { } journal
+            ? GetEndReason(journal, isOwnerDisposed)
+            : isOwnerDisposed ? RepoTransactionEndReason.SessionEnded : null;
 
-        reason = default;
-        return false;
+        reason = how.GetValueOrDefault();
+        return how is not null;
     }
 
-    // How a journal transaction came to its end where no call on this transaction has given a reason, or null if it has not ended.
+    // How a journal transaction came to its end where no call on this transaction has given a reason, or null if it has not ended. An owner that
+    // has been disposed (isOwnerDisposed) counts as a session that has ended, also before the dispose has ended it.
     //
     // The state is read once, and then whether the session has ended: a session start changes the state only after the session has ended.
     //
@@ -482,10 +523,10 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
     //   a transaction that was not staged has: the call that made the staging says so itself, and this only covers a look from outside while
     //   that call is under way.
     // - The states of a rollback come with a reason that a call has given, since the library rolls nothing back by itself.
-    private static RepoTransactionEndReason? GetEndReason(JournalTransaction journal)
+    private static RepoTransactionEndReason? GetEndReason(JournalTransaction journal, bool isOwnerDisposed = false)
     {
         var state = journal.State;
-        bool isSessionEnded = journal.Session is { IsEnded: true };
+        bool isSessionEnded = isOwnerDisposed || journal.Session is { IsEnded: true };
 
         return state switch
         {
@@ -533,7 +574,7 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
     // for the next session start or a run.
     private RepoTransactionFinishedException CreateEndedException(JournalTransaction journal, Exception? innerException = null)
     {
-        var reason = EndedBy ?? GetEndReason(journal) ?? RepoTransactionEndReason.SessionEnded;
+        var reason = EndedBy ?? GetEndReason(journal, _owner.IsDisposed) ?? RepoTransactionEndReason.SessionEnded;
 
         EndedBy = reason;
         _owner.NoteRunDue(RepoRunDue.LeftByOperation);

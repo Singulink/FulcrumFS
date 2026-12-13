@@ -229,7 +229,7 @@ internal sealed partial class JournalEngine
             // not complete in time, with what the last take failed with, if one did.
             Exception error = taken.Status switch
             {
-                RepoLockStatus.Disposed => new ObjectDisposedException(nameof(JournalEngine), "The repository has been disposed."),
+                RepoLockStatus.Disposed => new ObjectDisposedException(RepoOwner.DisposedObjectName, "The repository has been disposed."),
                 RepoLockStatus.Failed when taken.Error is { } failure => failure,
                 _ => new TimeoutException("The repository lock could not be taken within the usual access wait.", taken.Error),
             };

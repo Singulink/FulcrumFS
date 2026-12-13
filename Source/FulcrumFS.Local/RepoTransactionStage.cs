@@ -53,12 +53,19 @@ internal sealed class RepoTransactionStage
     {
         _transaction = transaction;
         Journal = journal;
+        Public = new FileRepoStage(this);
     }
 
     /// <summary>
     /// Gets the transaction that the stage belongs to.
     /// </summary>
     public RepoTransaction Transaction => _transaction;
+
+    /// <summary>
+    /// Gets the public stage over this one. It is made with this one, which the transaction makes once for each staging under its lock, so the
+    /// public transaction hands out the same stage for the same staging.
+    /// </summary>
+    public FileRepoStage Public { get; }
 
     /// <summary>
     /// Gets or sets a value indicating whether the staging has been committed through this stage, in its own session or as a late commit. It is
@@ -69,6 +76,13 @@ internal sealed class RepoTransactionStage
         get => _isCommitted;
         internal set => _isCommitted = value;
     }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the staging has been rolled back through this stage, on the caller's word that the database did not
+    /// commit. It is set and read under the lock of the transaction and never cleared. The journal keeps that word for a batch with something in it
+    /// (see <see cref="JournalTransaction.RollbackAccepted"/>); for a batch with nothing in it this is all that keeps it.
+    /// </summary>
+    public bool IsRolledBack { get; internal set; }
 
     /// <summary>
     /// Gets the journal transaction of the staging, or <see langword="null"/> for a batch with nothing added and nothing deleted. For the
@@ -94,6 +108,10 @@ internal sealed class RepoTransactionStage
     /// or a dispose of the transaction while every attempt was known not to have committed, whatever that rollback came to. No attempt can have
     /// been in flight then, and honoured, the commit could carry out the deletions of a transaction whose database commit did not happen.</para>
     /// <para>
+    /// <b>A batch with nothing added and nothing deleted</b> has nothing to write, and its commit returns however its staging ended, but after
+    /// <see cref="RollbackAsync"/>: the journal never saw the staging, so a rollback or a dispose of the transaction knows nothing of its attempts,
+    /// and only the stage's own rollback is the caller's word.</para>
+    /// <para>
     /// <b>Removal at commit</b> as for the commit around a database commit, a late commit included: under
     /// <see cref="DeletedFileRemoval.AtCommit"/> and while no backup policy is attached, a commit that stands and whose line has had its confirmed
     /// flush removes the groups of the files it deleted, once the transaction's lock is released and before anything is raised.</para>
@@ -102,8 +120,7 @@ internal sealed class RepoTransactionStage
     /// completion that failed, whose handler's exception comes out of this call and undoes nothing.</para>
     /// </remarks>
     /// <exception cref="RepoTransactionFinishedException">The staging ended through a rollback that was asked for on the grounds that the database
-    /// commit did not happen, or it was a staging of a batch with nothing in it that a rollback or a dispose ended. Nothing was committed.
-    /// </exception>
+    /// commit did not happen. Nothing was committed.</exception>
     /// <exception cref="InvalidOperationException">The staging has been committed through this stage already, or the database commit of a
     /// later batch of the transaction is running.</exception>
     public ValueTask<JournalCommitResult> CommitAsync() => _transaction.CommitStageAsync(this);

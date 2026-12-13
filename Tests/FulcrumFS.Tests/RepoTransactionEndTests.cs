@@ -672,19 +672,20 @@ public sealed class RepoTransactionEndTests
     [TestMethod]
     public async Task Finished_ACallDoesNotReachTheRepository()
     {
-        await using var h = await RepoTransactionTestHarness.CreateAsync();
+        await using var h = await RepoTransactionTestHarness.CreateAsync(accessWait: TimeSpan.FromMilliseconds(300));
         var existing = new FileId(h.Repo.CreateExistingFile());
         var transaction = await FinishAsync(h, RepoTransactionEndReason.RolledBack);
 
-        // The instance is gone: a call that asked for the lock would say so, and a finished transaction says that it is finished.
-        await h.Owner.DisposeAsync();
+        // The lock cannot be had: a call that asked for it would say so, and a finished transaction says that it is finished.
+        h.EndSession();
+        using var away = h.FailTakes();
 
         await Should.ThrowAsync<RepoTransactionFinishedException>(async () => await transaction.TryDeleteAsync(existing));
         await Should.ThrowAsync<RepoTransactionFinishedException>(() => RepoTransactionTestHarness.AddAsync(transaction));
         await Should.ThrowAsync<RepoTransactionFinishedException>(async () => await transaction.CommitAsync(_ => Task.CompletedTask));
 
         // One that is not finished does reach it.
-        await Should.ThrowAsync<ObjectDisposedException>(async () => await h.Begin().TryDeleteAsync(existing));
+        await Should.ThrowAsync<TimeoutException>(async () => await h.Begin().TryDeleteAsync(existing));
     }
 
     [TestMethod]

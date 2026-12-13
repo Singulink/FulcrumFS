@@ -60,10 +60,13 @@ internal sealed partial class RepoTransaction
     /// sends the group through a housekeeping run. The transaction is still usable, unless its session has ended.</para>
     /// </remarks>
     /// <exception cref="RepoTransactionFinishedException">The transaction is finished: before the call, or because its session ended while the
-    /// pipeline ran, or because the line of the add could not be appended or was not confirmed, which ends the session.</exception>
+    /// pipeline ran, or because the line of the add could not be appended or was not confirmed, which ends the session, or because the owner has
+    /// been disposed.</exception>
     /// <exception cref="RepoInsufficientFreeSpaceException">The free space of the repository's volume is below the floor. Nothing was written,
     /// and the transaction is as it was.</exception>
     /// <exception cref="InvalidOperationException">The transaction is staged, or its database commit is running.</exception>
+    /// <exception cref="ArgumentException">The extension is not valid, or the pipeline declares a variant twice or with an ID that is too long. It
+    /// comes through the task, as every failure of an add does.</exception>
     /// <exception cref="TimeoutException">The repository lock could not be had within the usual access wait. Nothing was added.</exception>
     /// <exception cref="IOException">The file could not be added, which includes a new file ID that turned out to be taken. Nothing was added.
     /// </exception>
@@ -82,19 +85,21 @@ internal sealed partial class RepoTransaction
         // The add looks at the token itself, first, so that every failure goes through the catch below.
         return new(CancellationToken.None, async (_, progressCallback) =>
         {
-            // Whether the add raises what is queued when it is done: not if it was refused before it did anything, which a call from inside the
-            // delegate of the database commit is, where the commit holds the transaction's lock.
+            // Whether the add raises what is queued when it is done: not if it is a call from inside the delegate of the database commit, where
+            // the commit holds the transaction's lock (the plan's 15.1 rule 9). Every other add does, also one that is refused for its token or
+            // its stream.
             bool raisesEvents = false;
 
             try
             {
+                ThrowIfInDatabaseCommit();
+                raisesEvents = true;
+
                 cancellationToken.ThrowIfCancellationRequested();
 
                 // Read here and not when the add is called, so that a stream whose name is not a path fails the add like any other failure.
                 extension ??= FilePath.ParseAbsolute(((FileStream)stream).Name, PathOptions.None).Extension;
 
-                ThrowIfInDatabaseCommit();
-                raisesEvents = true;
                 await EnterAsync(cancellationToken).ConfigureAwait(false);
 
                 try
@@ -131,18 +136,17 @@ internal sealed partial class RepoTransaction
         ThrowIfFinished();
         ThrowIfStaged();
 
-        // The floor of free space: the first thing an add does, before its pipeline writes anything to the working directory. It asks for no
-        // lock and writes nothing, so an add that is refused here has cost a comparison.
-        _owner.EnsureFreeSpaceForAdd();
-
-        await _owner.EnsureLockAsync(cancellationToken).ConfigureAwait(false);
-
-        // The take, if one was made, has started a session, which ended the transaction.
-        ThrowIfFinished();
-
+        // What is wrong with the arguments is said first: an extension that is not valid, and a pipeline that declares a variant twice or with an
+        // ID that is too long, are refused whatever the state of the volume and of the lock.
         extension = FileExtension.Normalize(extension);
         var pipeline = selector.GetPipeline(extension);
         RepoFileAdd.ValidateVariants(pipeline);
+
+        // The floor of free space: the first thing an add does in the repository, before its pipeline writes anything to the working directory. It
+        // asks for no lock and writes nothing, so an add that is refused here has cost a comparison.
+        _owner.EnsureFreeSpaceForAdd();
+
+        await EnsureLockAsync(cancellationToken).ConfigureAwait(false);
 
         var fileId = _factory.CreateFileId();
         var add = new RepoFileAdd(_owner, fileId, progressCallback, cancellationToken);
@@ -157,12 +161,11 @@ internal sealed partial class RepoTransaction
 
             // The pipeline can have run for minutes, in which the session can have ended. The next operation of the application makes the take,
             // and this is one. Not under the file's lock: a take starts a session, which waits for the locks of the files it removes.
-            await _owner.EnsureLockAsync(cancellationToken).ConfigureAwait(false);
-
+            //
             // A session that ended while the pipeline ran took what the batch had added before with it: the transaction has ended. One that had
             // not entered the journal yet had nothing in the session that ended, and enters the journal now, in the session that the instance
-            // has.
-            ThrowIfFinished();
+            // has; unless the owner was disposed meanwhile, which ends every transaction of it.
+            await EnsureLockAsync(cancellationToken).ConfigureAwait(false);
 
             bool entersJournal = _journal is null;
             var journal = EnterJournal();
