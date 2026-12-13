@@ -641,27 +641,32 @@ public sealed class RepoOwnerSessionTests
     [TestMethod]
     public void Options_SessionStartWait_IsAnEighthOfTheAccessWaitUnlessSet_AndNeverNegative()
     {
-        new RepoOwnerOptions().SessionStartWait.ShouldBeNull();
+        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual }.SessionStartWait.ShouldBeNull();
         RepoOwnerOptions.SessionStartWaitFraction.ShouldBe(8);
 
-        new RepoOwnerOptions { SessionStartWait = TimeSpan.Zero }.Validate();
-        new RepoOwnerOptions { AccessWait = TimeSpan.Zero }.Validate();
+        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, SessionStartWait = TimeSpan.Zero }.Validate();
+        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, AccessWait = TimeSpan.Zero }.Validate();
 
-        Should.Throw<ArgumentOutOfRangeException>(() => new RepoOwnerOptions { SessionStartWait = TimeSpan.FromMilliseconds(-1) }.Validate())
+        Should.Throw<ArgumentOutOfRangeException>(
+            () => new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, SessionStartWait = TimeSpan.FromMilliseconds(-1) }.Validate())
             .ParamName.ShouldBe(nameof(RepoOwnerOptions.SessionStartWait));
 
         // The time for deleting is set the same way, and is half of the access wait unless it is.
-        new RepoOwnerOptions().SessionStartCleanupWait.ShouldBeNull();
+        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual }.SessionStartCleanupWait.ShouldBeNull();
         RepoOwnerOptions.SessionStartCleanupFraction.ShouldBe(2);
-        new RepoOwnerOptions { SessionStartCleanupWait = TimeSpan.Zero }.Validate();
+        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, SessionStartCleanupWait = TimeSpan.Zero }.Validate();
 
-        Should.Throw<ArgumentOutOfRangeException>(() => new RepoOwnerOptions { SessionStartCleanupWait = TimeSpan.FromMilliseconds(-1) }.Validate())
+        Should.Throw<ArgumentOutOfRangeException>(
+            () => new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, SessionStartCleanupWait = TimeSpan.FromMilliseconds(-1) }.Validate())
             .ParamName.ShouldBe(nameof(RepoOwnerOptions.SessionStartCleanupWait));
 
         // The floor of free space is 256 MB unless it is set, zero turns it off, and it is never negative.
-        new RepoOwnerOptions().MinimumFreeSpace.ShouldBe(256L * 1024 * 1024);
-        new RepoOwnerOptions { MinimumFreeSpace = 0 }.Validate();
-        Should.Throw<ArgumentOutOfRangeException>(() => new RepoOwnerOptions { MinimumFreeSpace = -1 }.Validate());
+        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual }.MinimumFreeSpace.ShouldBe(256L * 1024 * 1024);
+        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, MinimumFreeSpace = 0 }.Validate();
+        Should.Throw<ArgumentOutOfRangeException>(() => new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, MinimumFreeSpace = -1 }.Validate());
+
+        // The removal rule has no default, and the owner holds the one it is given for every run and every commit over it.
+        Should.Throw<ArgumentNullException>(() => new RepoOwnerOptions { RemovalRule = null! });
     }
 
     [TestMethod]

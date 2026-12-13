@@ -7,7 +7,8 @@ internal sealed partial class RepoOwner
 {
     /// <summary>
     /// Gets a value indicating whether a backup policy is attached to the repository, as the last session start read it from the info file. A
-    /// run reads it; a commit does not, since a commit is the same with or without a policy.
+    /// run reads it, and so does a commit under <see cref="RepoRemovalRule.AtCommit"/>, which removes its own deletions only while none is attached
+    /// and reads this only while it holds <see cref="PolicyLock"/> in read mode. The rest of a commit is the same with or without a policy.
     /// </summary>
     public bool HasBackupPolicy => _hasBackupPolicy;
 

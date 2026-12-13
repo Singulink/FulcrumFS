@@ -542,16 +542,19 @@ internal sealed partial class RepoOwner
 
     // SEAM (the plan's 5.5 step 7, 5.4 and 9.1): the reload of the backup policy at a session start.
     //
-    // Once a policy can be attached, this is made under the exclusive hold of the lock between a removal at commit and an attach, so that no commit
-    // reads whether a policy is attached across the change: a commit that removes holds that lock, shared, from the moment it reads the flag until
-    // it has stopped removing. The lock is an asynchronous reader-writer lock that is held across awaits, is acquired with a time limit and a cancellation token on
-    // both sides, and prefers the shared side, so that an attach or this reload that is waiting holds no commit up. No Singulink package has one; it is
-    // proposed for Singulink.Threading and must not be written here.
+    // Once a policy can be attached, this is made under the exclusive hold of the lock between a removal at commit and an attach (PolicyLock), so
+    // that no commit reads whether a policy is attached across the change: a commit that removes holds that lock in read mode from the moment it
+    // reads the flag until it has stopped removing. The lock prefers commits, so this reload waits for the commits that are removing and must
+    // enter with a time limit: what it does when the limit passes is the phase's to decide.
     //
     // Phase 1 has no policy to reload and nothing takes the lock exclusively, so nothing is held: the flag is read from the info file that this take
     // read under the repository lock. Whoever builds the policy also reads backup/policy here, refuses the repository if the info file says that a
     // policy is attached and the policy cannot be read, and forgets the last run number.
     private void ReloadPolicy(InfoFile info) => _hasBackupPolicy = info.IsBackupPolicyAttached;
+
+    // SEAM (the plan's 9.1, phase 3): what an attach and a detach call once their writes are made, inside their exclusive hold of the policy
+    // lock. MUST BE CALLED WITH THE POLICY LOCK HELD IN WRITE MODE. Until the attach is built only the tests call it.
+    internal void SetBackupPolicyAttached(bool isAttached) => _hasBackupPolicy = isAttached;
 
     // Writes and flushes a fresh session ID and returns it. Nothing of it is remembered if the write fails: the take fails, and the next one
     // writes another.

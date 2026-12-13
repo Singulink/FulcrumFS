@@ -62,9 +62,16 @@ internal sealed partial class RepoTransaction
     /// library itself has thrown nothing (decision 14). A call site must not take an exception from a commit to mean that nothing was committed.
     /// </para>
     /// <para>
-    /// SEAM (removal at commit, and the lock between commits and an attach): a commit that removes holds that lock, shared, from the moment it
-    /// reads whether a policy is attached until it has stopped removing. The commit itself no longer reads whether a policy is attached. The
-    /// removal works from the deletions that the journal transaction still holds in memory, after its line is confirmed.</para>
+    /// <b>Removal at commit</b> (the plan's 5.4). Under <see cref="RepoRemovalRule.AtCommit"/>, a commit that stands, in its own session or late,
+    /// and whose line has had its confirmed flush, then removes the groups of the files it deleted, from the deletions that it still holds in memory,
+    /// and only while no backup policy is attached, which it reads in the read hold of <see cref="RepoOwner.PolicyLock"/> that it keeps until it has
+    /// stopped removing. That is done after the transaction's lock is released and before anything is raised. It waits for the policy lock for no
+    /// longer than the usual access wait and for no file's lock at all, confirms ownership as a run does, and removes at most 1,000 groups. It
+    /// never throws and observes no cancellation, and the result does not say what it removed. What it did not act on (a file whose lock is
+    /// held, a file that another transaction is adding, what is past the cap) is still readable and stays in the journal for a run; so do the
+    /// deletions that were written out early. A group that it had the lock of and could not move gets the whole-file delete marker, as from a
+    /// run, and is no longer readable. The object is free for its next call, and a dispose of it returns, while the removal is still under way.
+    /// </para>
     /// </remarks>
     /// <exception cref="RepoTransactionFinishedException">The transaction is finished: it was before the call, or its session ended while it was
     /// being staged, or a run ended it as lost. The database commit was not run.</exception>
@@ -143,6 +150,10 @@ internal sealed partial class RepoTransaction
             {
                 _sync.Release();
             }
+
+            // The plan's 5.4: outside the transaction's lock, and before anything is raised. A commit with nothing in it deleted nothing.
+            if (journal is not null)
+                await RemoveAtCommitAsync(journal, result).ConfigureAwait(false);
         }
         finally
         {
@@ -265,9 +276,9 @@ internal sealed partial class RepoTransaction
         if (journal.HasLines)
             _owner.NoteRunDue(RepoRunDue.LeftByOperation);
 
-        // SEAM (removal at commit, slice B7): made here, for a commit whose line is confirmed, from the deletions that the journal transaction
-        // still holds in memory. Damage it finds is queued on the owner, as a run's is, and the commit's call raises it once it has released
-        // the transaction's lock (see CommitCoreAsync).
+        // SEAM (the plan's 5.4 and 7.7, slice B5): under AtCommit the commit makes a run due at once, but not sooner than the settling time after
+        // the last run ended, so that what its removal at commit leaves (see RemoveAtCommitAsync) is not served for an interval. 5.4 says this
+        // of every such commit, and the row of 7.7 of one that left something it could not remove; the slice settles which.
 
         return Committed(result);
     }

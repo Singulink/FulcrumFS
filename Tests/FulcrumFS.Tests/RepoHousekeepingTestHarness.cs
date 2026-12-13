@@ -14,13 +14,13 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
 
     private readonly RepoHousekeepingOptions? _options;
 
-    private RepoHousekeepingTestHarness(RepoOwnerTestHarness owners, RepoOwner owner, RepoHousekeepingOptions? options, RepoRemovalRule? removalRule)
+    private RepoHousekeepingTestHarness(RepoOwnerTestHarness owners, RepoOwner owner, RepoHousekeepingOptions? options)
     {
         _options = options;
 
         Owners = owners;
         Owner = owner;
-        Run = new RepoHousekeeping(owner, owners.Time, removalRule ?? RepoRemovalRule.Manual, options);
+        Run = new RepoHousekeeping(owner, owners.Time, options);
     }
 
     public RepoOwnerTestHarness Owners { get; }
@@ -44,24 +44,24 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
     // A cut-off under which every deletion that was recorded more than a second before the current time of the clock is due.
     public RepoRunCutOff Due => RepoRunCutOff.At(UtcNow);
 
-    // A new repository whose owner holds the lock and has started its first session of the journal. The run has the manual removal rule unless
-    // the test gives another: it takes the cut-off that a test hands it.
+    // A new repository whose owner holds the lock and has started its first session of the journal. The owner, and so the run, has the manual
+    // removal rule unless the test gives another: the run takes the cut-off that a test hands it.
     public static async Task<RepoHousekeepingTestHarness> CreateAsync(RepoHousekeepingOptions? options = null, RepoRemovalRule? removalRule = null)
     {
         var owners = new RepoOwnerTestHarness();
-        var owner = owners.NewOwner();
+        var owner = owners.NewOwner(removalRule: removalRule);
 
         await owner.OpenAsync(create: true);
         RepoOwnerTestHarness.DrainNotices(owner);
 
-        return new RepoHousekeepingTestHarness(owners, owner, options, removalRule);
+        return new RepoHousekeepingTestHarness(owners, owner, options);
     }
 
-    // A harness over an owner that a test made itself, on the directory of the owners' harness or on another path that leads to it.
-    public static RepoHousekeepingTestHarness Over(
-        RepoOwnerTestHarness owners, RepoOwner owner, RepoHousekeepingOptions? options = null, RepoRemovalRule? removalRule = null)
+    // A harness over an owner that a test made itself, on the directory of the owners' harness or on another path that leads to it. The run goes
+    // by the owner's removal rule.
+    public static RepoHousekeepingTestHarness Over(RepoOwnerTestHarness owners, RepoOwner owner, RepoHousekeepingOptions? options = null)
     {
-        return new RepoHousekeepingTestHarness(owners, owner, options, removalRule);
+        return new RepoHousekeepingTestHarness(owners, owner, options);
     }
 
     public ValueTask DisposeAsync() => Owner.DisposeAsync();
@@ -75,12 +75,12 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
     {
         await Owner.DisposeAsync();
 
-        var owner = Owners.NewOwner();
+        var owner = Owners.NewOwner(removalRule: Owner.RemovalRule);
         configure?.Invoke(owner);
 
         await owner.OpenAsync(create: false);
 
-        return new RepoHousekeepingTestHarness(Owners, owner, _options, Run.RemovalRule);
+        return new RepoHousekeepingTestHarness(Owners, owner, _options);
     }
 
     // The same owner after its session has ended at a failed ownership check: its next operation takes the lock again, which starts a session.

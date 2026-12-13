@@ -116,7 +116,9 @@ internal enum RepoOwnerStep
 /// <para>
 /// <b>Locks.</b> One short lock guards the owner's state and another the queue of notices; neither is held across I/O, a wait or a call out. No lock
 /// is held across an ownership check, so giving the lock up never waits for a check that a volume does not answer. The journal lock is the
-/// journal's own and a leaf. The owner holds a file's lock only inside the removal of that file's group.</para>
+/// journal's own and a leaf. The owner holds a file's lock only inside the removal of that file's group. The lock between a removal at commit and
+/// an attach (<see cref="PolicyLock"/>) is held by the commits that remove, around their tries of files' locks, and never by the owner itself.
+/// </para>
 /// </remarks>
 internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
 {
@@ -142,6 +144,10 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
 
     // Cancelled when the instance is disposed, which is the only thing that stops a take.
     private readonly CancellationTokenSource _lifetime = new();
+
+    // The removals at commit that are under way, and what a dispose that found one waits for. Both under _sync.
+    private int _removals;
+    private TaskCompletionSource? _removalsReturned;
 
     // What is queued for an operation to raise, under its own lock, which is held for a few instructions and never across a call out: the reports of a
     // file, one for each file and kind however often it is reported, and the notices of session starts, which have a place of their own so that
@@ -262,6 +268,38 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     /// it.
     /// </summary>
     public TimeSpan AccessWait => _options.AccessWait;
+
+    /// <summary>
+    /// Gets the removal rule of the instance (see <see cref="RepoOwnerOptions.RemovalRule"/>). Every housekeeping run over the owner and every commit
+    /// go by this one value.
+    /// </summary>
+    public RepoRemovalRule RemovalRule => _options.RemovalRule;
+
+    /// <summary>
+    /// Gets the in-process lock between a removal at commit and an attach of a backup policy (the plan's 5.4 and 9.1). It prefers commits: a commit
+    /// enters it in read mode whenever it is not held in write mode, ahead of any writer that is waiting.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A commit that removes its own deletions holds it in read mode from the moment it reads whether a policy is attached
+    /// (<see cref="HasBackupPolicy"/>) until it has stopped removing, and one that cannot enter it within the usual access wait leaves its
+    /// deletions for a run (see <see cref="RepoTransaction"/>). Holding it in write mode therefore means that no commit is removing and that none
+    /// starts to until it is released.</para>
+    /// <para>
+    /// SEAM (the plan's 9.1 and 5.5 step 7, phase 3): an attach holds it in write mode only for its two writes, the policy file and the info file,
+    /// after it has waited for a run's steps and never while it waits, and one that cannot enter it within the usual access wait throws a
+    /// <see cref="TimeoutException"/> having changed nothing. A session start that reads the policy from the info file again holds it in write
+    /// mode around that read (see <c>ReloadPolicy</c>). Because commits are preferred, a writer can be kept waiting while commits keep
+    /// overlapping, so both enter with a time limit. Nothing holds it in write mode yet but the tests.</para>
+    /// <para>
+    /// Time limits are measured with the system clock, as every access wait is.</para>
+    /// </remarks>
+    public AsyncReadWriteLock PolicyLock { get; } = new(AsyncReadWriteLockPreference.Readers);
+
+    /// <summary>
+    /// Gets a token that is cancelled when the instance is disposed.
+    /// </summary>
+    internal CancellationToken LifetimeToken => _lifetime.Token;
 
     /// <summary>
     /// Gets a value indicating whether the instance holds the repository lock and has a session. It says nothing about whether the handle still
@@ -502,7 +540,8 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     /// another instance can take the lock.</para>
     /// <para>
     /// What is not bounded is the wait for a run that is inside its steps, which the plan asks for: the lock is given up only when the run has
-    /// returned.</para>
+    /// returned. A removal at commit that is under way is waited for as well, for the group that it is on and no longer than the usual access
+    /// wait: it stops before its next group.</para>
     /// <para>
     /// <b>A dispose made from inside one of the run's own callbacks</b> (see <see cref="IsInsideRunCallback"/>) returns at once, since the run
     /// waits for that callback (the plan's 7.7). It cancels the run as any dispose does, and the rest of it, the lock given up included, is done
@@ -597,6 +636,29 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
 
         // Giving the lock up ends the journal's session first: every append is refused before the lock is free.
         hold?.Journal?.NoteLockGivenUp();
+
+        // A removal at commit that is under way stops before its next group: its wait for the policy lock ends with the instance, and the session
+        // that it acts in has just ended. The group that it is on is waited for, as far as the usual access wait goes, so that nothing is moved
+        // once the lock is free. A volume that does not answer for longer is the one case that is not waited out.
+        Task? removals = null;
+
+        lock (_sync)
+        {
+            if (_removals > 0)
+                removals = (_removalsReturned = new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+
+        if (removals is not null)
+        {
+            try
+            {
+                await removals.WaitAsync(_options.AccessWait).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+            }
+        }
+
         hold?.Release();
 
         _disposed!.TrySetResult();
@@ -604,6 +666,33 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
         // The dispose's work is done and nothing of the instance is held. Raised after the disposes that wait for this one are let go, so that
         // a handler that disposes the instance again does not wait for itself. Never throws.
         Events.RaiseQueued();
+    }
+
+    /// <summary>
+    /// Notes that a commit starts its removal at commit, which a dispose waits for before it gives the lock up. Every call that returns
+    /// <see langword="true"/> is followed by one of <see cref="ExitRemoval"/>.
+    /// </summary>
+    /// <returns><see langword="false"/> if the instance is disposed: the commit then removes nothing.</returns>
+    internal bool TryEnterRemoval()
+    {
+        lock (_sync)
+        {
+            if (_isDisposed)
+                return false;
+
+            _removals++;
+            return true;
+        }
+    }
+
+    internal void ExitRemoval()
+    {
+        TaskCompletionSource? returned;
+
+        lock (_sync)
+            returned = --_removals is 0 ? _removalsReturned : null;
+
+        returned?.TrySetResult();
     }
 
     /// <summary>

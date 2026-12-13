@@ -65,7 +65,9 @@ internal sealed class RepoRemovalRule
     /// which every deletion is due: a run is given <see cref="RepoRunCutOff.Everything"/>, compares no times, and files nothing.
     /// </summary>
     /// <remarks>
-    /// SEAM (the plan's 5.4, slice B7): the removal at the commit itself. Until it is built, a deletion under this rule is removed by the next run.
+    /// A commit removes only while no backup policy is attached, and only the deletions that its transaction still holds in memory, once its
+    /// commit line is confirmed; it waits for no file's lock, and a file whose lock it did not have is left as it was, with no marker (see
+    /// <see cref="RepoTransaction"/>). What it removed is still listed in the journal, and the run that reads those lines finds those groups gone.
     /// </remarks>
     public static RepoRemovalRule AtCommit { get; } = new(RepoRemovalRuleKind.AtCommit);
 

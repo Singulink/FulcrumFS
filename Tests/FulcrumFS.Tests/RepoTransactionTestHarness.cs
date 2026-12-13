@@ -25,10 +25,11 @@ internal sealed class RepoTransactionTestHarness : IAsyncDisposable
     public JournalEngine Journal => Owner.Journal;
 
     // A repository that exists, and an owner of it on the harness's clock. The owner has taken the lock unless the test asks otherwise: the first
-    // take starts a session, which the tests of the lazy begin want to see.
+    // take starts a session, which the tests of the lazy begin want to see. Its removal rule is Manual unless the test gives one, so that no
+    // commit removes anything.
     public static async Task<RepoTransactionTestHarness> CreateAsync(
         Func<Exception, bool>? classifier = null, TimeSpan? accessWait = null, bool open = true, bool backupPolicy = false,
-        long minimumFreeSpace = 0, JournalEngineOptions? journal = null)
+        long minimumFreeSpace = 0, JournalEngineOptions? journal = null, RepoRemovalRule? removalRule = null)
     {
         var repo = new RepoOwnerTestHarness();
         await repo.CreateRepositoryAsync();
@@ -36,7 +37,7 @@ internal sealed class RepoTransactionTestHarness : IAsyncDisposable
         if (backupPolicy)
             repo.Layout.ReadInfoFile().WithBackupPolicyAttached(true).Write(repo.BaseDirectory);
 
-        var owner = repo.NewOwner(accessWait: accessWait, minimumFreeSpace: minimumFreeSpace, journal: journal);
+        var owner = repo.NewOwner(accessWait: accessWait, minimumFreeSpace: minimumFreeSpace, journal: journal, removalRule: removalRule);
 
         if (open)
             await owner.OpenAsync(create: false);
@@ -227,10 +228,11 @@ internal sealed class RepoTransactionTestHarness : IAsyncDisposable
         }
     }
 
-    // A whole run, which is expected to make all of its steps.
-    public async Task<RepoRunStepsResult> RunAsync(RepoRunCutOff cutOff = default)
+    // A whole run, which is expected to make all of its steps. It goes by the owner's removal rule: a cut-off is given only under Manual, where
+    // none removes nothing.
+    public async Task<RepoRunStepsResult> RunAsync(RepoRunCutOff? cutOff = null)
     {
-        var result = await new RepoHousekeeping(Owner, Repo.Time, RepoRemovalRule.Manual).RunStepsAsync(cutOff);
+        var result = await new RepoHousekeeping(Owner, Repo.Time).RunStepsAsync(cutOff);
 
         result.Outcome.ShouldBe(RepoRunStepsOutcome.Completed, result.Error?.ToString());
         return result;

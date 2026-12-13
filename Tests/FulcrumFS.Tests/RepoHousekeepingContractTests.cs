@@ -56,7 +56,7 @@ public sealed class RepoHousekeepingContractTests
     {
         await using var h = await CreateAsync();
         await using var other = h.Owners.NewOwner(accessWait: TimeSpan.FromSeconds(1));
-        var run = new RepoHousekeeping(other, h.Time, RepoRemovalRule.Manual);
+        var run = new RepoHousekeeping(other, h.Time);
         var reports = new Reports(other);
 
         // The first owner holds the lock: an unreachable repository is an outcome, not an exception.
@@ -284,7 +284,7 @@ public sealed class RepoHousekeepingContractTests
 
         // An instance that has never had a session has no journal to measure.
         await using var other = h.Owners.NewOwner();
-        var never = (await new RepoHousekeeping(other, h.Time, RepoRemovalRule.Manual).TryRunScheduledAsync().WaitAsync(Timeout)).ShouldNotBeNull();
+        var never = (await new RepoHousekeeping(other, h.Time).TryRunScheduledAsync().WaitAsync(Timeout)).ShouldNotBeNull();
 
         (never.Outcome, never.UnconsumedJournalLength, never.RepositoryId).ShouldBe((RepoRunOutcome.NotOwner, null, Guid.Empty));
     }
@@ -635,7 +635,7 @@ public sealed class RepoHousekeepingContractTests
         {
             await other.OpenAsync(create: false);
 
-            var done = await new RepoHousekeeping(other, h.Time, RepoRemovalRule.Manual).RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
+            var done = await new RepoHousekeeping(other, h.Time).RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 
             (done.Outcome, done.FilesRemoved, done.StuckFileCount, h.WhereIs(file)).ShouldBe((RepoRunOutcome.Completed, 1, 0, "gone"));
         }
@@ -676,7 +676,7 @@ public sealed class RepoHousekeepingContractTests
         await using var h = await CreateAsync();
         var failure = new InvalidOperationException("The classifier is broken.");
         var factory = new RepoTransactionFactory(h.Owner, new RepoTransactionOptions { IsDefiniteDatabaseCommitFailure = _ => throw failure });
-        var run = new RepoHousekeeping(h.Owner, h.Time, RepoRemovalRule.Manual, transactions: factory);
+        var run = new RepoHousekeeping(h.Owner, h.Time, transactions: factory);
 
         var nothingYet = await run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 

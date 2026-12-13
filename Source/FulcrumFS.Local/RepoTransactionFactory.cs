@@ -80,12 +80,18 @@ internal sealed class RepoTransactionFactory
     {
         Owner = owner;
         Options = options ?? new RepoTransactionOptions();
+        Deletions = new RepoDeletions(owner);
     }
 
     /// <summary>
     /// Gets the owner of the repository.
     /// </summary>
     public RepoOwner Owner { get; }
+
+    /// <summary>
+    /// Gets the deletion step that a commit makes for each of its deletions under removal at commit: the run's own (the plan's 7.3 and 5.4).
+    /// </summary>
+    public RepoDeletions Deletions { get; }
 
     /// <summary>
     /// Gets the settings.

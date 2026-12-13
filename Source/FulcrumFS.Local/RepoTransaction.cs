@@ -45,8 +45,13 @@ namespace FulcrumFS;
 /// <para>
 /// <b>Acting by path.</b> Nothing stops an instance that has lost the repository lock without knowing it except a check that is written down, so
 /// each place here that creates, moves or removes something by path says which confirmed flush or check covers it: the group of an add (the
-/// confirmed flush of its line), the removal of the group of an add that failed or was discarded (none, and why none is needed), and the working
-/// directories of an add (none: see <see cref="RepoFileAdd"/>).</para>
+/// confirmed flush of its line), the removal of the group of an add that failed or was discarded (none, and why none is needed), the working
+/// directories of an add (none: see <see cref="RepoFileAdd"/>), and removal at commit (a check before each group, as a run makes it).</para>
+/// <para>
+/// <b>Removal at commit</b> (the plan's 5.4). Under <see cref="RepoRemovalRule.AtCommit"/>, a commit that stands removes the groups of the files
+/// it deleted, after its line is confirmed and only while no backup policy is attached, which it reads in the read hold of
+/// <see cref="RepoOwner.PolicyLock"/>. It runs outside the transaction's lock, never throws, and leaves for a run whatever it does not remove (see
+/// <see cref="CommitAsync(Func{CancellationToken, Task}, CancellationToken)"/>).</para>
 /// <para>
 /// <b>Events</b> (the plan's 15.1; see <see cref="RepoEvents"/>). Every call raises what the owner has queued once its work is done and the
 /// transaction's lock is released, whatever the call came to, such as what the session start of a take that it made found. An exception from
@@ -57,8 +62,7 @@ namespace FulcrumFS;
 /// transaction and a dispose of the owner are not refused there, and a delegate that makes one has what is queued raised inside it, while the
 /// commit holds this transaction's lock.</para>
 /// <para>
-/// <b>What is not built here</b> and has its seam marked: removal at commit with the lock between commits and an attach. Internal until the
-/// change-over of the public types.</para>
+/// Internal until the change-over of the public types.</para>
 /// </remarks>
 internal sealed partial class RepoTransaction : IAsyncDisposable
 {

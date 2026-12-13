@@ -94,6 +94,10 @@ internal sealed class RepoTransactionStage
     /// or a dispose of the transaction while every attempt was known not to have committed, whatever that rollback came to. No attempt can have
     /// been in flight then, and honoured, the commit could carry out the deletions of a transaction whose database commit did not happen.</para>
     /// <para>
+    /// <b>Removal at commit</b> as for the commit around a database commit, a late commit included: under
+    /// <see cref="RepoRemovalRule.AtCommit"/> and while no backup policy is attached, a commit that stands and whose line has had its confirmed
+    /// flush removes the groups of the files it deleted, once the transaction's lock is released and before anything is raised.</para>
+    /// <para>
     /// <b>Events</b> as for the commit around a database commit: what is queued once the transaction's lock is released, and then the
     /// completion that failed, whose handler's exception comes out of this call and undoes nothing.</para>
     /// </remarks>

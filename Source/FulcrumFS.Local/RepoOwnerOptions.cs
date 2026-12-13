@@ -6,6 +6,22 @@ namespace FulcrumFS;
 internal sealed class RepoOwnerOptions
 {
     /// <summary>
+    /// Gets the removal rule of the instance: what removes a deleted whole file while no backup policy is attached (the plan's 7.4; see
+    /// <see cref="RepoRemovalRule"/>). It is required and has no default, as the public option has none.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It is a setting of the instance and not of one of the things over the owner, because two of them go by it and must go by the same value:
+    /// every housekeeping run takes its cut-off from it (see <see cref="RepoHousekeeping"/>), and under <see cref="RepoRemovalRule.AtCommit"/> a
+    /// commit removes its own deletions (see <see cref="RepoTransaction"/>). The owner holds it for both (<see cref="RepoOwner.RemovalRule"/>).
+    /// </para>
+    /// <para>
+    /// SEAM (the change-over of the public types): this is the public option <c>DeletedFileRemoval</c> of the plan, which arrives with the public
+    /// options. Whoever builds them passes the option's value here.</para>
+    /// </remarks>
+    public required RepoRemovalRule RemovalRule { get; init; }
+
+    /// <summary>
     /// Gets the usual access wait: the longest time an operation waits for the take of the repository lock, a session start that the take causes
     /// included. An open waits as long (see <see cref="RepoOwner.OpenAsync"/>). The repository passes
     /// <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/>.

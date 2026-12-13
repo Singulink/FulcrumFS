@@ -22,7 +22,7 @@ public sealed class RepoEventsTests
     public async Task Queued_IsRaisedByTheNextOperation_OnceItsWorkIsDoneAndItsLocksAreGivenUp_AndAHandlerCanCallBackIntoTheRepository()
     {
         await using var h = await RepoTransactionTestHarness.CreateAsync();
-        var run = new RepoHousekeeping(h.Owner, h.Repo.Time, RepoRemovalRule.Manual);
+        var run = new RepoHousekeeping(h.Owner, h.Repo.Time);
         var transaction = h.Begin();
         var seen = new List<(int Session, bool IsTakeInProgress, RepoRunEntry Entry, bool RolledBack, RepoRunOutcome NestedRun)>();
 
@@ -130,7 +130,7 @@ public sealed class RepoEventsTests
     public async Task Queued_HandlerThatThrows_DoesNotFailTheOperation_AndIsListedInTheNextRunsResultOnce()
     {
         await using var h = await RepoTransactionTestHarness.CreateAsync();
-        var run = new RepoHousekeeping(h.Owner, h.Repo.Time, RepoRemovalRule.Manual);
+        var run = new RepoHousekeeping(h.Owner, h.Repo.Time);
         var thrown = new InvalidOperationException("The handler failed.");
         var later = new List<int>();
 
@@ -219,7 +219,7 @@ public sealed class RepoEventsTests
         // The commit stands: the file is kept for the lost transaction, and no run raises the event again.
         away!.Dispose();
         await h.Owner.EnsureLockAsync();
-        await new RepoHousekeeping(h.Owner, h.Repo.Time, RepoRemovalRule.Manual).RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
+        await new RepoHousekeeping(h.Owner, h.Repo.Time).RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 
         (raised.Count, h.HasGroup(file)).ShouldBe((2, true));
     }
@@ -283,7 +283,7 @@ public sealed class RepoEventsTests
     public async Task Dispose_OfATransaction_RaisesWhatIsQueued_AndNeverThrowsAHandlersException_WhichIsListedInTheNextRunsResult()
     {
         await using var h = await RepoTransactionTestHarness.CreateAsync();
-        var run = new RepoHousekeeping(h.Owner, h.Repo.Time, RepoRemovalRule.Manual);
+        var run = new RepoHousekeeping(h.Owner, h.Repo.Time);
         var (transaction, file) = await h.OpenTransactionAsync();
         var thrown = new InvalidOperationException("The handler failed.");
 

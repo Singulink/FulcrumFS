@@ -295,16 +295,16 @@ internal sealed partial class RepoHousekeeping
     /// <param name="timeProvider">The source of the system time, which names lost files, says which day is today and gives the cut-off of a
     /// removal rule that goes by the time, and of the monotonic time, which measures the age of a confirmation. It is the one the owner was
     /// given.</param>
-    /// <param name="removalRule">What removes a deleted whole file while no backup policy is attached, which gives every run of the instance its
-    /// cut-off. It is required and has no default, as the public option has none. It is a setting of the instance rather than of its
-    /// housekeeping, which the commit reads as well for the removal at commit.</param>
     /// <param name="options">The settings, or <see langword="null"/> for the defaults.</param>
     /// <param name="transactions">What begins the transactions of the owner, whose count of failures of the classifier each result reports from;
     /// <see langword="null"/> if the results report none.</param>
+    /// <remarks>
+    /// The removal rule, which gives every run its cut-off, is the owner's (<see cref="RepoOwner.RemovalRule"/>): it is a setting of the instance
+    /// rather than of its housekeeping, which the commit reads as well for the removal at commit.
+    /// </remarks>
     public RepoHousekeeping(
         RepoOwner owner,
         TimeProvider timeProvider,
-        RepoRemovalRule removalRule,
         RepoHousekeepingOptions? options = null,
         RepoTransactionFactory? transactions = null)
     {
@@ -313,7 +313,7 @@ internal sealed partial class RepoHousekeeping
 
         _owner = owner;
         _time = timeProvider;
-        _removalRule = removalRule;
+        _removalRule = owner.RemovalRule;
         _options = options;
         _directory = owner.Layout.Journal;
         _journal = owner.Journal;

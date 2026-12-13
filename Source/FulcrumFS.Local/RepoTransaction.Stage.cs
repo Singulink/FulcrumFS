@@ -130,6 +130,11 @@ internal sealed partial class RepoTransaction
             {
                 _sync.Release();
             }
+
+            // As for the other commit forms (see CommitCoreAsync): removal at commit, outside the transaction's lock and before anything is
+            // raised. A batch with nothing in it deleted nothing.
+            if (stage.Journal is { } journal)
+                await RemoveAtCommitAsync(journal, result).ConfigureAwait(false);
         }
         finally
         {

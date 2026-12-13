@@ -186,8 +186,8 @@ public sealed class RepoStressTests
 
             _first = _h.NewRealTimeOwner(_accessWait);
             _second = _h.NewRealTimeOwner(_accessWait);
-            _firstRun = new RepoHousekeeping(_first, TimeProvider.System, RepoRemovalRule.Manual);
-            _secondRun = new RepoHousekeeping(_second, TimeProvider.System, RepoRemovalRule.Manual);
+            _firstRun = new RepoHousekeeping(_first, TimeProvider.System);
+            _secondRun = new RepoHousekeeping(_second, TimeProvider.System);
 
             _first.Events.CorruptionDetected = _raised.Enqueue;
             _second.Events.CorruptionDetected = _raised.Enqueue;
@@ -229,7 +229,7 @@ public sealed class RepoStressTests
             await using var next = _h.NewRealTimeOwner(RepoOwnerTestHarness.Timeout);
             await next.EnsureLockAsync();
 
-            var run = new RepoHousekeeping(next, TimeProvider.System, RepoRemovalRule.Manual);
+            var run = new RepoHousekeeping(next, TimeProvider.System);
             var last = await run.RunStepsAsync(RepoRunCutOff.Everything);
 
             Log($"last run: {Describe(last)}");

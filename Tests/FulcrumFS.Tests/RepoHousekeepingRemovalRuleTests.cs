@@ -794,10 +794,10 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
         owners.Layout.ReadInfoFile().WithBackupPolicyAttached(true).Write(owners.BaseDirectory);
 
-        var owner = owners.NewOwner();
+        var owner = owners.NewOwner(removalRule: removalRule);
         await owner.OpenAsync(create: false);
 
-        return Over(owners, owner, removalRule: removalRule);
+        return Over(owners, owner);
     }
 
     // An external backup as the callback of the removal rule sees it: the start of the last backup that completed, or a failure, and what the
