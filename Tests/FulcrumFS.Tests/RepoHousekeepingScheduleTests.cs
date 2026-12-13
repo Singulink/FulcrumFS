@@ -540,6 +540,27 @@ public sealed class RepoHousekeepingScheduleTests
         f.Time.UtcNow.ShouldBe(deletedAt + delay + Second);
     }
 
+    [TestMethod]
+    public async Task Deletion_ThatWaitsUnderAfterWithTheLongestDelayThereIs_MakesNoRunDue_AndTheRunCompletes()
+    {
+        await using var f = await Fixture.OpenAsync(removalRule: DeletedFileRemoval.After(TimeSpan.MaxValue));
+
+        var deleted = await f.DeleteAsync();
+        await f.AdvanceAsync(Settling);
+
+        // The run that filed the deletion reported, and found nothing to come back for: the deletion never becomes due.
+        var filing = f.Results.ShouldHaveSingleItem();
+        (filing.NextRunDue, f.Run.NextRunDue).ShouldBe((null, null));
+        f.Transactions.HasGroup(deleted).ShouldBeTrue();
+
+        // The schedule goes on: the next deletion is filed by a run of its own.
+        await f.DeleteAsync();
+        await f.AdvanceAsync(Interval * 2);
+
+        f.Results.Count.ShouldBe(2);
+        f.Run.NextRunDue.ShouldBeNull();
+    }
+
     // Lost transactions, with a resolver and without
 
     [TestMethod]

@@ -31,6 +31,7 @@ public sealed class RepoFormatVersionTests
         Should.Throw<ArgumentOutOfRangeException>(() => options.MinimumFormatVersion = 0);
         Should.Throw<ArgumentOutOfRangeException>(() => options.MinimumFormatVersion = (RepoFormatVersion)(-2));
         Should.Throw<ArgumentOutOfRangeException>(() => options.MinimumFormatVersion = (RepoFormatVersion)(RepoInfoFile.SupportedVersion + 1));
+        Should.Throw<ArgumentOutOfRangeException>(() => options.MinimumFormatVersion = (RepoFormatVersion)(global::FulcrumFS.InfoFile.SupportedVersion + 1));
         Should.Throw<ArgumentOutOfRangeException>(() => new LegacyFileRepoOptions(NewRepoDir(), 0));
         options.MinimumFormatVersion.ShouldBe(RepoFormatVersion.Version1);
 
@@ -43,6 +44,31 @@ public sealed class RepoFormatVersionTests
 
         Should.Throw<InvalidOperationException>(() => options.MinimumFormatVersion = RepoFormatVersion.Version1);
         repo.Options.MinimumFormatVersion.ShouldBe(RepoFormatVersion.Version2);
+    }
+
+    [TestMethod]
+    public void Version3_IsDefined_AndLatestMeansIt_ExceptToLegacyCode_WhereItMeansVersion2()
+    {
+        ((int)RepoFormatVersion.Version3).ShouldBe(3);
+        Enum.GetValues<RepoFormatVersion>().ShouldBe(
+            [RepoFormatVersion.Unspecified, RepoFormatVersion.Version1, RepoFormatVersion.Version2, RepoFormatVersion.Version3, RepoFormatVersion.Latest]);
+
+        global::FulcrumFS.InfoFile.SupportedVersion.ShouldBe((int)RepoFormatVersion.Version3);
+        RepoInfoFile.SupportedVersion.ShouldBe((int)RepoFormatVersion.Version2);
+    }
+
+    [TestMethod]
+    public void MinimumFormatVersionOption_Version3_IsRejectedByLegacyCode()
+    {
+        var options = new LegacyFileRepoOptions(NewRepoDir(), RepoFormatVersion.Latest);
+
+        Should.Throw<ArgumentOutOfRangeException>(() => options.MinimumFormatVersion = RepoFormatVersion.Version3).ParamName.ShouldBe("value");
+        options.MinimumFormatVersion.ShouldBe(RepoFormatVersion.Latest);
+
+        Should.Throw<ArgumentOutOfRangeException>(() => new LegacyFileRepoOptions(NewRepoDir(), RepoFormatVersion.Version3))
+            .ParamName.ShouldBe("minimumFormatVersion");
+        Should.Throw<ArgumentOutOfRangeException>(() => new LegacyFileRepo(NewRepoDir(), RepoFormatVersion.Version3))
+            .ParamName.ShouldBe("minimumFormatVersion");
     }
 
     [TestMethod]
@@ -512,7 +538,7 @@ public sealed class RepoFormatVersionTests
         try
         {
             repo.EnsureCreated();
-            repo.FormatVersion.ShouldBe((RepoFormatVersion)3);
+            repo.FormatVersion.ShouldBe(RepoFormatVersion.Version3);
 
             await using (var stream = await repo.OpenAsync(fileId, FileAccessPattern.Sequential))
                 stream.Length.ShouldBe(new FileInfo(_sampleDir.CombineFile("sample.jpg").PathExport).Length);

@@ -68,8 +68,8 @@ public sealed partial class LegacyFileRepo : ILegacyFileRepo, IDisposable
     /// <para>
     /// The value is a specific version, never <see cref="RepoFormatVersion.Latest"/>. Once the repository is open it is at least
     /// <see cref="LegacyFileRepoOptions.MinimumFormatVersion"/>, and it is higher when the repository already had a newer version, which is not changed. In
-    /// <see cref="LegacyFileRepoOptions.ReadOnly"/> mode, which never upgrades, it can also be lower than the option, or a version this library only supports for
-    /// reading, which is then not a defined <see cref="RepoFormatVersion"/> value.</para>
+    /// <see cref="LegacyFileRepoOptions.ReadOnly"/> mode, which never upgrades, it can also be lower than the option, or a newer version that this library
+    /// only supports for reading.</para>
     /// <para>
     /// On a version 1 repository, transactions record their deletions with per-file markers instead of a delete journal, with the same behavior.</para>
     /// </remarks>

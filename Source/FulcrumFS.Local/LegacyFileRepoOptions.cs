@@ -217,7 +217,8 @@ public sealed class LegacyFileRepoOptions
     /// <item><description><see cref="RepoFormatVersion.Version2"/> adds delete journals, which record the deletions of a staged transaction, or of an
     /// ordinary one that commits several, in one file. FulcrumFS 2.0 and later can use and clean a version 2 repository.</description></item>
     /// <item><description><see cref="RepoFormatVersion.Latest"/> is the newest format of the library in use, so updating the library to one with a newer
-    /// format upgrades the repository the next time it is opened, after which older libraries refuse it.</description></item>
+    /// format upgrades the repository the next time it is opened, after which older libraries refuse it. For a <see cref="LegacyFileRepo"/> it is
+    /// <see cref="RepoFormatVersion.Version2"/>, and <see cref="RepoFormatVersion.Version3"/> is not accepted.</description></item>
     /// </list>
     /// <para>
     /// The API behaves the same on a version 1 repository. The only difference is internal: transactions record their deletions with a marker per file
@@ -345,7 +346,8 @@ public sealed class LegacyFileRepoOptions
 
     private static void CheckFormatVersion(RepoFormatVersion value, string paramName)
     {
-        if (value is RepoFormatVersion.Unspecified || !value.IsDefined())
+        // Version 3 is defined but not supported here: this library writes format version 2 at most, and Latest means version 2 to it.
+        if (value is not (RepoFormatVersion.Version1 or RepoFormatVersion.Version2 or RepoFormatVersion.Latest))
         {
             throw new ArgumentOutOfRangeException(
                 paramName,

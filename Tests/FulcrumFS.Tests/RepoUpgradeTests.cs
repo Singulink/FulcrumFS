@@ -591,7 +591,7 @@ public sealed class RepoUpgradeTests
 
             var ex = await Should.ThrowAsync<NotSupportedException>(() => owner.OpenAsync(create));
             ex.Message.ShouldContain($"format version {(int)formatVersion}");
-            ex.Message.ShouldContain("MinimumFormatVersion");
+            ex.Message.ShouldContain("set FileRepoOptions.MinimumFormatVersion to Version3 or Latest");
         }
 
         h.Snapshot().ShouldBe(before);

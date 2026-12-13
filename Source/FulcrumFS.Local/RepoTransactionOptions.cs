@@ -1,8 +1,8 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// The settings of the transactions of a format version 3 repository, which the repository takes from its own options at the change-over of the
-/// public types.
+/// The settings of the transactions of a format version 3 repository, which the repository takes from its public options (see
+/// <see cref="FileRepoOptions.ToRepoTransactionOptions"/>).
 /// </summary>
 internal sealed class RepoTransactionOptions
 {
@@ -26,7 +26,8 @@ internal sealed class RepoTransactionOptions
     public Func<Exception, bool>? IsDefiniteDatabaseCommitFailure { get; init; }
 
     /// <summary>
-    /// Gets how the IDs of new files are made. The repository passes <see cref="LegacyFileRepoOptions.FileIdMode"/>.
+    /// Gets how the IDs of new files are made. The repository passes <see cref="FileRepoOptions.FileIdMode"/>, whose default is
+    /// <see cref="FileIdMode.Secure"/>; the default here is <see cref="FileIdMode.Sequential"/>, which the tests that build transactions directly rely on.
     /// </summary>
     public FileIdMode FileIdMode { get; init; } = FileIdMode.Sequential;
 }

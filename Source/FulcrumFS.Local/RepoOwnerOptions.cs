@@ -1,7 +1,7 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// The settings of a <see cref="RepoOwner"/>, which the repository takes from its own options at the change-over of the public types.
+/// The settings of a <see cref="RepoOwner"/>, which the repository takes from its public options (see <see cref="FileRepoOptions.ToRepoOwnerOptions"/>).
 /// </summary>
 internal sealed class RepoOwnerOptions
 {
@@ -16,8 +16,7 @@ internal sealed class RepoOwnerOptions
     /// commit removes its own deletions (see <see cref="RepoTransaction"/>). The owner holds it for both (<see cref="RepoOwner.RemovalRule"/>).
     /// </para>
     /// <para>
-    /// SEAM (the change-over of the public types): this is the public option <c>DeletedFileRemoval</c> of the plan, which arrives with the public
-    /// options. Whoever builds them passes the option's value here.</para>
+    /// The public option is <see cref="FileRepoOptions.DeletedFileRemoval"/>, which <see cref="FileRepoOptions.ToRepoOwnerOptions"/> passes here.</para>
     /// </remarks>
     public required DeletedFileRemoval RemovalRule { get; init; }
 
@@ -31,16 +30,15 @@ internal sealed class RepoOwnerOptions
     /// housekeeping over it, which makes the runs, and for what watches the lines that no run has consumed under
     /// <see cref="HousekeepingSchedule.Manual"/>.</para>
     /// <para>
-    /// SEAM (the change-over of the public types): this is the public option <c>Housekeeping</c> of the plan, whose default is
-    /// <c>Every(15 minutes)</c> (<see cref="HousekeepingSchedule.DefaultInterval"/>). Whoever builds the public options passes its value here.
-    /// </para>
+    /// The public option is <see cref="FileRepoOptions.Housekeeping"/>, whose default is <c>Every(15 minutes)</c>
+    /// (<see cref="HousekeepingSchedule.DefaultInterval"/>), and which <see cref="FileRepoOptions.ToRepoOwnerOptions"/> passes here.</para>
     /// </remarks>
     public required HousekeepingSchedule Schedule { get; init; }
 
     /// <summary>
     /// Gets the usual access wait: the longest time an operation waits for the take of the repository lock, a session start that the take causes
     /// included. An open waits as long (see <see cref="RepoOwner.OpenAsync"/>). The repository passes
-    /// <see cref="LegacyFileRepoOptions.MaxAccessWaitOrRetryTime"/>.
+    /// <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/>, which is between 1 second and 1 minute.
     /// </summary>
     public TimeSpan AccessWait { get; init; } = TimeSpan.FromSeconds(8);
 
@@ -97,8 +95,8 @@ internal sealed class RepoOwnerOptions
 
     /// <summary>
     /// Gets the time between two health checks while the repository is being used. The repository passes
-    /// <see cref="LegacyFileRepoOptions.HealthCheckInterval"/>. An instance that has not been used for this long stops checking, and the next operation checks
-    /// before it goes on.
+    /// <see cref="FileRepoOptions.HealthCheckInterval"/>, which is between 1 second and 1 day. An instance that has not been used for this long stops
+    /// checking, and the next operation checks before it goes on.
     /// </summary>
     public TimeSpan HealthCheckInterval { get; init; } = TimeSpan.FromSeconds(15);
 
@@ -132,8 +130,8 @@ internal sealed class RepoOwnerOptions
     /// The floor keeps room for what the journal itself has to write, so that commits, deletions and runs go on when adds have used the volume
     /// up. 256 MB covers the lines of about two million deletions between two runs.</para>
     /// <para>
-    /// SEAM (the change-over of the public types): this is the public option <c>MinimumFreeSpace</c> of the plan, which arrives with the public
-    /// options. Whoever builds them passes the option's value here, and validates it there as it is validated here.</para>
+    /// The public option is <see cref="FileRepoOptions.MinimumFreeSpace"/>, with the same default and range, which
+    /// <see cref="FileRepoOptions.ToRepoOwnerOptions"/> passes here.</para>
     /// </remarks>
     public long MinimumFreeSpace { get; init; } = DefaultMinimumFreeSpace;
 
@@ -146,9 +144,10 @@ internal sealed class RepoOwnerOptions
     /// An upgrade that is under way is always carried on, whatever this says: the repository is of format version 3 already, no library of an earlier
     /// format opens it, and only finishing the upgrade makes it usable by an instance that is not allowed to upgrade.</para>
     /// <para>
-    /// SEAM (the change-over of the public types): this is what <see cref="LegacyFileRepoOptions.MinimumFormatVersion"/> says. Whoever builds the public
-    /// options sets it from there: <see langword="true"/> for format version 3 or the latest, which a repository of version 3 requires, so that the
-    /// host says once that it no longer needs the repository to stay readable by FulcrumFS 2.x. The message of the refusal names that option.</para>
+    /// It is what <see cref="FileRepoOptions.MinimumFormatVersion"/> says. That option takes only format version 3 and the latest, so that the host says
+    /// once that it no longer needs the repository to stay readable by FulcrumFS 2.x, and <see cref="FileRepoOptions.ToRepoOwnerOptions"/> sets this to
+    /// <see langword="true"/>: with the public options the refusal is never met, and the options report the option that is not set instead. The refusal
+    /// guards the owners that leave this unset, and its message names that option.</para>
     /// </remarks>
     public bool AllowUpgrade { get; init; }
 

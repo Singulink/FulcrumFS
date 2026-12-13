@@ -1,7 +1,9 @@
 namespace FulcrumFS.Journal;
 
 /// <summary>
-/// The settings of a <see cref="JournalEngine"/>, which the repository takes from its own options.
+/// The settings of a <see cref="JournalEngine"/>, which the repository takes from its public options (see
+/// <see cref="FileRepoOptions.ToJournalEngineOptions"/>): <see cref="LongestDatabaseCommit"/> is <see cref="FileRepoOptions.MaxDatabaseCommitTime"/>,
+/// which is between 1 second and 7 days, and the other settings keep their defaults.
 /// </summary>
 internal sealed class JournalEngineOptions
 {

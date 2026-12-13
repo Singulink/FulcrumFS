@@ -75,7 +75,7 @@ internal sealed class InfoFile
     /// <summary>
     /// The format version this library writes and the newest one it supports.
     /// </summary>
-    public const int SupportedVersion = 3;
+    public const int SupportedVersion = (int)RepoFormatVersion.Version3;
 
     /// <summary>
     /// The version a library must support to read files from a repository of format version 3.

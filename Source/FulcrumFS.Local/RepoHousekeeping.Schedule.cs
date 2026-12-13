@@ -534,14 +534,21 @@ internal sealed partial class RepoHousekeeping
                         else
                             from = RepoRunCutOff.GetFirstDueInstant(day.NotDueBefore);
 
+                        // A delay so long that the deletion never becomes due, such as the longest time span there is, makes no run due.
+                        if (_removalRule.Age >= DateTime.MaxValue - from)
+                            continue;
+
                         var dueAt = from + _removalRule.Age;
 
                         if (dueAt < oldest)
                             oldest = dueAt;
                     }
 
-                    long oldestDue = oldest <= utcNow ? now : now + GetLength(oldest - utcNow);
-                    due = Math.Min(due, Math.Max(oldestDue, oneInterval));
+                    if (oldest != DateTime.MaxValue)
+                    {
+                        long oldestDue = oldest <= utcNow ? now : now + GetLength(oldest - utcNow);
+                        due = Math.Min(due, Math.Max(oldestDue, oneInterval));
+                    }
 
                     break;
 
