@@ -1,0 +1,264 @@
+using static FulcrumFS.RepoVariantsTestHarness;
+
+namespace FulcrumFS;
+
+// The corruption that a variant operation finds in the slots that it reads, which is the operation's own event (the plan's 15.1 rule 4): raised at
+// its end, after what the owner has queued, each damage once and to each subscriber on its own; nothing of it is queued; what a handler throws comes
+// out of an operation that succeeded, which stands all the same, and is listed in the next run's result for one that failed with its own exception.
+[PrefixTestClass]
+public sealed class RepoVariantCorruptionEventTests
+{
+    private const string Add = "add";
+    private const string TryAdd = "try add";
+    private const string GetOrAdd = "get or add";
+
+    [TestMethod]
+    [DataRow(Add)]
+    [DataRow(TryAdd)]
+    [DataRow(GetOrAdd)]
+    public async Task Add_IntoDamagedSlots_RaisesEachDamageOnce_AfterWhatIsQueued_AndQueuesNothing(string form)
+    {
+        await using var h = await RepoVariantsTestHarness.CreateAsync();
+        var file = h.CreateFile();
+        var raised = new List<RepoOwnerNotice>();
+
+        h.WriteEntry(file, "thumb.gone.txt.alias");
+        h.WriteEntry(file, "small.x.alias");
+
+        h.Owner.Events.CorruptionDetected = raised.Add;
+        h.Owner.ReportDamagedLostFile(NewLostName(h));
+
+        (await AddInFormAsync(h, form, file, "thumb", DataWith("thumb", ("small", Alias())))).ShouldNotBeNull().Count.ShouldBe(2);
+
+        raised.Select(n => n.Kind).ShouldBe([RepoOwnerNoticeKind.DamagedLostFile, RepoOwnerNoticeKind.DamagedGroup, RepoOwnerNoticeKind.DamagedGroup]);
+        raised.Skip(1).Select(n => n.GroupDamage).ShouldBe([
+            new RepoGroupDamage(
+                RepoGroupDamageKind.DanglingAlias, file, "thumb", "thumb.gone.txt.alias", SourceVariantId: "gone", SourceExtension: ".txt"),
+            new RepoGroupDamage(RepoGroupDamageKind.MalformedAlias, file, "small", "small.x.alias"),
+        ]);
+
+        // The broken aliases were replaced.
+        h.Entries(file).ShouldBe(["$main.txt", "small.thumb.txt.alias", "thumb.txt"]);
+        (h.Owner.NoticeCount, h.Owner.Events.WaitingExceptionCount).ShouldBe((0, 0));
+    }
+
+    [TestMethod]
+    public async Task Add_FromADamagedSource_FailsAsFormatVersion2Does_AndRaisesTheDamage()
+    {
+        await using var h = await RepoVariantsTestHarness.CreateAsync();
+        var file = h.CreateFile();
+        var raised = new List<RepoGroupDamage?>();
+
+        h.WriteEntry(file, "dangling.gone.txt.alias");
+        h.WriteEntry(file, "broken.x.alias");
+        h.WriteEntry(file, "twice.txt");
+        h.WriteEntry(file, "twice.$main.txt.alias");
+
+        h.Owner.Events.CorruptionDetected = notice => raised.Add(notice.GroupDamage);
+
+        (await Should.ThrowAsync<RepoFileNotFoundException>(() => h.AddAsync(file, "thumb", source: "dangling")))
+            .Message.ShouldContain("alias points to missing data file");
+        await Should.ThrowAsync<RepoFileNotFoundException>(() => h.AddAsync(file, "thumb", source: "broken"));
+        (await Should.ThrowAsync<RepoCorruptedException>(() => h.AddAsync(file, "thumb", source: "twice")))
+            .Message.ShouldStartWith($"Multiple data files found for 'twice' in file group of file ID '{file}'");
+
+        h.WriteEntry(file, "$main.jpg");
+
+        (await Should.ThrowAsync<RepoCorruptedException>(() => h.AddAsync(file, "thumb")))
+            .Message.ShouldStartWith($"Multiple data files found for '$main' in file group of file ID '{file}'");
+
+        raised.Select(d => (d!.Value.Kind, d.Value.VariantId)).ShouldBe([
+            (RepoGroupDamageKind.DanglingAlias, "dangling"),
+            (RepoGroupDamageKind.MalformedAlias, "broken"),
+            (RepoGroupDamageKind.DuplicateEntry, "twice"),
+            (RepoGroupDamageKind.DuplicateEntry, null),
+        ]);
+
+        h.Touches().ShouldBeEmpty();
+        h.Entries(file).ShouldNotContain(n => n.StartsWith("thumb", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    [DataRow(Add)]
+    [DataRow(TryAdd)]
+    [DataRow(GetOrAdd)]
+    public async Task Add_OfAVariantWithTwoEntries_FailsBeforeAnythingIsWritten_AndRaisesTheDamage(string form)
+    {
+        await using var h = await RepoVariantsTestHarness.CreateAsync();
+        var file = h.CreateFile();
+        var raised = new List<RepoGroupDamage?>();
+
+        h.WriteEntry(file, "thumb.txt");
+        h.WriteEntry(file, "thumb.$main.txt.alias");
+
+        h.Owner.Events.CorruptionDetected = notice => raised.Add(notice.GroupDamage);
+
+        await Should.ThrowAsync<RepoCorruptedException>(() => AddInFormAsync(h, form, file, "thumb", Data()));
+
+        raised.ShouldBe([new RepoGroupDamage(RepoGroupDamageKind.DuplicateEntry, file, "thumb", "thumb.$main.txt.alias", "thumb.txt")]);
+        h.Touches().ShouldBeEmpty();
+        h.Entries(file).ShouldBe(["$main.txt", "thumb.$main.txt.alias", "thumb.txt"]);
+    }
+
+    [TestMethod]
+    public async Task Add_IntoASlotWhoseBrokenAliasIsRetiredBeforeTheFilesLock_StartsAgain_MovesNothingIn_AndRaisesTheDamageOnce()
+    {
+        await using var h = await RepoVariantsTestHarness.CreateAsync();
+        var file = h.CreateFile();
+        var raised = new List<RepoGroupDamage?>();
+
+        h.WriteEntry(file, "thumb.gone.txt.alias");
+
+        // What another instance can have done while this one did not own the repository: the slot is retired with the broken alias still in it.
+        h.At(RepoVariantStep.AddPipelinesCompleted, () => h.WriteEntry(file, "thumb.del"));
+
+        h.Owner.Events.CorruptionDetected = notice => raised.Add(notice.GroupDamage);
+
+        await Should.ThrowAsync<RepoVariantPendingCleanupException>(() => h.AddAsync(file, "thumb", Data()));
+
+        // The slot was read twice with the alias in it, and once more retired, after the add had started again.
+        raised.ShouldBe(
+            [new RepoGroupDamage(RepoGroupDamageKind.DanglingAlias, file, "thumb", "thumb.gone.txt.alias", SourceVariantId: "gone", SourceExtension: ".txt")]);
+
+        h.Touches().ShouldBeEmpty();
+        h.Entries(file).ShouldBe(["$main.txt", "thumb.del", "thumb.gone.txt.alias"]);
+    }
+
+    [TestMethod]
+    public async Task Retire_OfDamagedSlots_RaisesTheDamageThatItRetires()
+    {
+        await using var h = await RepoVariantsTestHarness.CreateAsync();
+        var file = h.CreateFile();
+        var raised = new List<RepoGroupDamage?>();
+
+        h.WriteEntry(file, "dangling.gone.txt.alias");
+        h.WriteEntry(file, "malformed.x.alias");
+        h.WriteEntry(file, "twice.txt");
+        h.WriteEntry(file, "twice.$main.txt.alias");
+        h.WriteEntry(file, "retired.txt");
+        h.WriteEntry(file, "retired.$main.txt.alias");
+        h.WriteEntry(file, "retired.del");
+
+        h.Owner.Events.CorruptionDetected = notice => raised.Add(notice.GroupDamage);
+
+        (await h.RetireAsync(file, "dangling", "malformed", "twice", "retired")).ShouldBe(["dangling", "malformed", "twice"]);
+
+        // What was retired already is a leftover, which is no damage.
+        raised.Select(d => (d!.Value.Kind, d.Value.VariantId)).ShouldBe([
+            (RepoGroupDamageKind.DanglingAlias, "dangling"),
+            (RepoGroupDamageKind.MalformedAlias, "malformed"),
+            (RepoGroupDamageKind.DuplicateEntry, "twice"),
+        ]);
+
+        h.Entries(file).ShouldBe(["$main.txt"]);
+        (h.Owner.NoticeCount, h.Owner.Events.WaitingExceptionCount).ShouldBe((0, 0));
+    }
+
+    // What a handler throws
+
+    [TestMethod]
+    [DataRow(Add)]
+    [DataRow(TryAdd)]
+    [DataRow(GetOrAdd)]
+    public async Task Add_WhoseSubscriberThrows_ThrowsItOutOfTheAdd_OnceEverySubscriberWasCalled_AndTheAddStands(string form)
+    {
+        await using var h = await RepoVariantsTestHarness.CreateAsync();
+        var file = h.CreateFile();
+        var thrown = new InvalidOperationException("The handler failed.");
+        var called = new List<string>();
+
+        h.WriteEntry(file, "thumb.gone.txt.alias");
+
+        h.Owner.Events.CorruptionDetected = _ => called.Add("first");
+        h.Owner.Events.CorruptionDetected += _ => throw thrown;
+        h.Owner.Events.CorruptionDetected += _ => called.Add("last");
+
+        (await Should.ThrowAsync<InvalidOperationException>(() => AddInFormAsync(h, form, file, "thumb", Data()))).ShouldBeSameAs(thrown);
+
+        called.ShouldBe(["first", "last"]);
+        h.ReadVariant(file, "thumb").ShouldBe("thumb");
+        h.Touches().ShouldBe([TouchName(file, "thumb")]);
+
+        // The exception is the call's own: no run lists it.
+        h.Owner.Events.WaitingExceptionCount.ShouldBe(0);
+        (await h.Run.RunAsync(RepoRunCutOff.None)).EventHandlerExceptions.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public async Task Retire_WhoseSubscribersThrowForEachDamage_ThrowsThemAsOneAggregate_InTheOrderThrown_AndTheRetirementStands()
+    {
+        await using var h = await RepoVariantsTestHarness.CreateAsync();
+        var file = h.CreateFile();
+        var thrown = new List<Exception>();
+
+        h.WriteEntry(file, "dangling.gone.txt.alias");
+        h.WriteEntry(file, "malformed.x.alias");
+
+        h.Owner.Events.CorruptionDetected = notice =>
+        {
+            var ex = new InvalidOperationException($"The handler failed for '{notice.GroupDamage!.Value.VariantId}'.");
+            thrown.Add(ex);
+
+            throw ex;
+        };
+
+        var caught = await Should.ThrowAsync<AggregateException>(() => h.RetireAsync(file, "dangling", "malformed"));
+
+        caught.InnerExceptions.ShouldBe(thrown);
+        thrown.Count.ShouldBe(2);
+        h.Entries(file).ShouldBe(["$main.txt"]);
+        h.Owner.Events.WaitingExceptionCount.ShouldBe(0);
+    }
+
+    [TestMethod]
+    public async Task Add_ThatFails_ThrowsItsOwnException_AndWhatTheHandlerThrowsIsListedInTheNextRunsResult()
+    {
+        await using var h = await RepoVariantsTestHarness.CreateAsync();
+        var file = h.CreateFile();
+        var thrown = new InvalidOperationException("The handler failed.");
+
+        h.WriteEntry(file, "twice.txt");
+        h.WriteEntry(file, "twice.$main.txt.alias");
+
+        h.Owner.Events.CorruptionDetected = _ => throw thrown;
+
+        await Should.ThrowAsync<RepoCorruptedException>(() => h.AddAsync(file, "thumb", source: "twice"));
+
+        (h.Owner.NoticeCount, h.Owner.Events.WaitingExceptionCount).ShouldBe((0, 1));
+        (await h.Run.RunAsync(RepoRunCutOff.None)).EventHandlerExceptions.ShouldBe([thrown]);
+    }
+
+    [TestMethod]
+    public async Task Retire_ThatFails_ThrowsItsOwnException_AndWhatTheHandlerThrowsIsListedInTheNextRunsResult()
+    {
+        await using var h = await RepoVariantsTestHarness.CreateAsync();
+        var file = h.CreateFile();
+        var thrown = new InvalidOperationException("The handler failed.");
+
+        h.WriteEntry(file, "dangling.gone.txt.alias");
+
+        h.Owner.Events.CorruptionDetected = _ => throw thrown;
+        h.CrashAt(RepoVariantStep.RetirementTouched);
+
+        await Should.ThrowAsync<SimulatedCrashException>(() => h.RetireAsync(file, "dangling"));
+
+        (h.Owner.NoticeCount, h.Owner.Events.WaitingExceptionCount).ShouldBe((0, 1));
+        (await h.Run.RunAsync(RepoRunCutOff.None)).EventHandlerExceptions.ShouldBe([thrown]);
+    }
+
+    private static async Task<IReadOnlyList<RepoFileInfo>?> AddInFormAsync(
+        RepoVariantsTestHarness h, string form, FileId fileId, string variantId, FileProcessingPipeline pipeline)
+    {
+        return form switch
+        {
+            Add => await h.AddAsync(fileId, variantId, pipeline),
+            TryAdd => await h.TryAddAsync(fileId, variantId, pipeline),
+            _ => await h.GetOrAddAsync(fileId, variantId, pipeline),
+        };
+    }
+
+    private static Journal.JournalLostFileName NewLostName(RepoVariantsTestHarness h)
+    {
+        return new(Journal.JournalTransactionId.Create(), h.Housekeeping.Time.GetUtcNow().UtcDateTime);
+    }
+}

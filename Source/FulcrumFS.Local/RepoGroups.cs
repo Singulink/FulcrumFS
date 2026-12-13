@@ -68,9 +68,10 @@ internal enum RepoGroupMove
 /// reader treats a group that has the marker as not found, and that is what stops a reader that holds a deleted file open from going on serving it. The
 /// marker takes the place of any list of stuck groups in memory, so a read-only instance in another process sees it too.</para>
 /// <para>
-/// <b>Readers go through this type,</b> so that the marker is honoured in one place: <see cref="GetState"/> for "is the file there", and
-/// <see cref="List"/> for the entries of a group, which lists the group once and gives the marker without a second look. The rule that picks a variant
-/// out of a listing is not here: it changes with the variants of format version 3 and is built on <see cref="List"/> then.</para>
+/// <b>Readers go through this type,</b> so that the marker is honoured in one place: <see cref="GetState(Guid)"/> for "is the file there", and
+/// <see cref="List(Guid, List{string})"/> for the entries of a group, which lists the group once and gives the marker without a second look. Both need
+/// only the layout, and have static forms for a reader that has nothing else (see <see cref="RepoGroupReader"/>). The rule that picks a variant out of
+/// a listing is not here but in <see cref="RepoGroupListing"/>.</para>
 /// <para>
 /// The marker is not flushed. Whoever writes it keeps the line that lists the file, and the removal is tried again at each run: after a power loss that
 /// drops the marker, the next run writes it again. Nothing is ever decided from a marker that is absent.</para>
@@ -86,8 +87,11 @@ internal sealed class RepoGroups
     private static readonly StringComparison _markerNameComparison =
         OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
+    // The buffer is what one call of the file system fills on Windows, where the default of 4 KB holds some thirty entries: a group that is listed in
+    // one call is read as it was at one moment, which the readers lean on (see RepoGroupReader). Other platforms take no size here.
     private static readonly EnumerationOptions _listOptions = new()
     {
+        BufferSize = 16 * 1024,
         AttributesToSkip = FileAttributes.None,
         IgnoreInaccessible = false,
         RecurseSubdirectories = false,
@@ -121,9 +125,14 @@ internal sealed class RepoGroups
     /// A volume that has stopped answering gives <see cref="RepoGroupState.NotFound"/>, as it does for every reader. What removes groups must not take
     /// that for an answer: see <see cref="Remove"/>.
     /// </remarks>
-    public RepoGroupState GetState(Guid fileGuid)
+    public RepoGroupState GetState(Guid fileGuid) => GetState(_layout, fileGuid);
+
+    /// <summary>
+    /// Returns what is there for a file in the repository with the specified layout, as <see cref="GetState(Guid)"/> does.
+    /// </summary>
+    public static RepoGroupState GetState(RepoLayout layout, Guid fileGuid)
     {
-        var group = _layout.GetGroupDirectory(fileGuid);
+        var group = layout.GetGroupDirectory(fileGuid);
 
         if (RepoLayout.GetDeletedMarker(group).Exists)
             return RepoGroupState.PendingDeletion;
@@ -144,9 +153,15 @@ internal sealed class RepoGroups
     /// </remarks>
     /// <exception cref="IOException">The group is there and could not be listed, which includes access that is denied
     /// (<see cref="UnauthorizedIOAccessException"/>, as the path library reports it).</exception>
-    public RepoGroupState List(Guid fileGuid, List<string> fileNames)
+    public RepoGroupState List(Guid fileGuid, List<string> fileNames) => List(_layout, fileGuid, fileNames);
+
+    /// <summary>
+    /// Lists the group of a file in the repository with the specified layout, as <see cref="List(Guid, List{string})"/> does.
+    /// </summary>
+    /// <exception cref="IOException">The group is there and could not be listed.</exception>
+    public static RepoGroupState List(RepoLayout layout, Guid fileGuid, List<string> fileNames)
     {
-        var group = _layout.GetGroupDirectory(fileGuid);
+        var group = layout.GetGroupDirectory(fileGuid);
         int start = fileNames.Count;
 
         try

@@ -649,6 +649,40 @@ public sealed class RepoHousekeepingRemovalRuleTests
     }
 
     [TestMethod]
+    public async Task OwnCorruption_OfAnOperationInsideTheCallback_IsQueued_AndTheRunRaisesIt_WithWhatItsHandlerThrowsInItsResult()
+    {
+        var backup = new Backup();
+        await using var h = await CreateAsync(removalRule: backup.Rule());
+        var damage = new RepoGroupDamage(RepoGroupDamageKind.MalformedAlias, FileId.CreateSequential(), "thumb", "thumb.x.alias");
+        var thrown = new InvalidOperationException("The handler failed.");
+        var raised = new List<(RepoOwnerNoticeKind Kind, RepoGroupDamage? Damage, bool Inside)>();
+        int queuedInside = -1;
+
+        await h.CommittedAsync(adds: 1);
+
+        h.Owner.Events.CorruptionDetected = notice =>
+        {
+            raised.Add((notice.Kind, notice.GroupDamage, h.Owner.IsInsideRunCallback));
+            throw thrown;
+        };
+
+        backup.Inside = _ =>
+        {
+            // What a variant operation that the callback makes does at its end: its own event would be raised, and its handler's exception thrown.
+            h.Owner.Events.RaiseOwnCorruption([damage], isCallFailing: false);
+            queuedInside = h.Owner.NoticeCount;
+
+            return Task.CompletedTask;
+        };
+
+        var result = await CallAsync(h);
+
+        (result.Outcome, queuedInside, h.Owner.NoticeCount).ShouldBe((RepoRunOutcome.Completed, 1, 0));
+        raised.ShouldBe([(RepoOwnerNoticeKind.DamagedGroup, damage, false)]);
+        result.EventHandlerExceptions.ShouldBe([thrown]);
+    }
+
+    [TestMethod]
     public async Task Call_FromAHandlerOfTheEvent_AndFromWorkTheCallbackStartedThatGoesOnAfterIt_IsAnOrdinaryOne()
     {
         var backup = new Backup();

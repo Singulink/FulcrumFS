@@ -56,11 +56,20 @@ internal enum RepoOwnerNoticeKind
     /// names it.
     /// </summary>
     DamagedCleanupJournal,
+
+    /// <summary>
+    /// A call found damage in a group: a dangling or malformed alias, or two entries of one variant. <see cref="RepoOwnerNotice.GroupDamage"/> says
+    /// what and where. It is the call's own event, which the call raises at its end (see <see cref="RepoEvents.RaiseOwnCorruption"/>), and it is queued
+    /// only by a call made from inside one of a run's own callbacks, where no handler may run.
+    /// </summary>
+    DamagedGroup,
 }
 
 /// <summary>
 /// Something the owner found in the middle of its own work that the repository turns into an event later: what a session start found, the
-/// reports of a file of the journal that holds damage or cannot be read, and the housekeeping that is overdue under the manual schedule.
+/// reports of a file of the journal that holds damage or cannot be read, and the housekeeping that is overdue under the manual schedule. It is also
+/// what <see cref="RepoEvents.CorruptionDetected"/> is told of damage in a group that a call found itself (see
+/// <see cref="RepoOwnerNoticeKind.DamagedGroup"/>), which is not queued but raised by that call.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -127,6 +136,11 @@ internal readonly struct RepoOwnerNotice
     /// </summary>
     public RepoHousekeepingOverdue? Overdue { get; private init; }
 
+    /// <summary>
+    /// Gets the damage in a group, for <see cref="RepoOwnerNoticeKind.DamagedGroup"/>; <see langword="null"/> otherwise.
+    /// </summary>
+    public RepoGroupDamage? GroupDamage { get; private init; }
+
     internal static RepoOwnerNotice ForSessionStart(RepoSessionStart sessionStart) => new(RepoOwnerNoticeKind.SessionStarted, null, sessionStart);
 
     internal static RepoOwnerNotice ForDamagedJournalFile(JournalFileName journalFile)
@@ -163,6 +177,8 @@ internal readonly struct RepoOwnerNotice
     {
         return new(RepoOwnerNoticeKind.DamagedCleanupJournal) { CleanupEntry = cleanupEntry };
     }
+
+    internal static RepoOwnerNotice ForDamagedGroup(RepoGroupDamage damage) => new(RepoOwnerNoticeKind.DamagedGroup) { GroupDamage = damage };
 }
 
 /// <summary>

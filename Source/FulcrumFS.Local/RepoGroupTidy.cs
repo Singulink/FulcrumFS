@@ -79,7 +79,7 @@ internal static class RepoGroupTidy
 
         try
         {
-            state = listing.Read(owner.Groups, fileGuid);
+            state = listing.Read(owner.Layout, fileGuid);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -162,7 +162,7 @@ internal static class RepoGroupTidy
 
                 try
                 {
-                    isListed = listing.Read(owner.Groups, fileGuid) is RepoGroupState.Live;
+                    isListed = listing.Read(owner.Layout, fileGuid) is RepoGroupState.Live;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {

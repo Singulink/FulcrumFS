@@ -54,9 +54,9 @@ public sealed class RepoGroupListingTests
         h.WriteEntry(file, "named.del");
 
         var listing = new RepoGroupListing();
-        listing.Read(h.Owner.Groups, file.Guid).ShouldBe(RepoGroupState.Live);
+        listing.Read(h.Layout, file.Guid).ShouldBe(RepoGroupState.Live);
 
-        listing.GetMainName().ShouldBe("$main.txt");
+        listing.GetMainSlot().ShouldBe(new RepoVariantSlot(RepoVariantSlotKind.Data, "$main.txt", "$main.txt"));
         listing.GetSlot("data").ShouldBe(new RepoVariantSlot(RepoVariantSlotKind.Data, "data.txt", "data.txt"));
         listing.GetSlot("alias").ShouldBe(new RepoVariantSlot(RepoVariantSlotKind.Alias, "alias.$main.txt.alias", "$main.txt", null, ".txt"));
         listing.GetSlot("dangling").ShouldBe(new RepoVariantSlot(RepoVariantSlotKind.DanglingAlias, "dangling.gone.txt.alias", null, "gone", ".txt"));
@@ -67,18 +67,28 @@ public sealed class RepoGroupListingTests
     }
 
     [TestMethod]
-    public async Task GetSlot_TwoEntriesOfOneVariant_IsDamage()
+    public async Task GetSlot_TwoEntriesOfOneVariant_OrTwoMainFiles_AreADuplicate_ButADeleteMarkerMakesTheVariantRetired()
     {
         await using var h = await RepoVariantsTestHarness.CreateAsync();
         var file = h.CreateFile();
 
         h.WriteEntry(file, "thumb.txt");
         h.WriteEntry(file, "thumb.$main.txt.alias");
+        h.WriteEntry(file, "retired.txt");
+        h.WriteEntry(file, "retired.$main.txt.alias");
+        h.WriteEntry(file, "retired.del");
 
         var listing = new RepoGroupListing();
-        listing.Read(h.Owner.Groups, file.Guid);
+        listing.Read(h.Layout, file.Guid);
 
-        Should.Throw<RepoCorruptedException>(() => listing.GetSlot("thumb")).Message.ShouldContain("Multiple data files found for 'thumb'");
+        // The two names in ordinal order, whatever order the listing has them in.
+        listing.GetSlot("thumb").ShouldBe(new RepoVariantSlot(RepoVariantSlotKind.Duplicate, "thumb.$main.txt.alias", OtherName: "thumb.txt"));
+        listing.GetSlot("retired").Kind.ShouldBe(RepoVariantSlotKind.Retired);
+
+        h.WriteEntry(file, "$main.jpg");
+        listing.Read(h.Layout, file.Guid);
+
+        listing.GetMainSlot().ShouldBe(new RepoVariantSlot(RepoVariantSlotKind.Duplicate, "$main.jpg", OtherName: "$main.txt"));
     }
 
     [TestMethod]
@@ -94,12 +104,12 @@ public sealed class RepoGroupListingTests
 
         var listing = new RepoGroupListing();
 
-        listing.Read(h.Owner.Groups, deleted.Guid).ShouldBe(RepoGroupState.PendingDeletion);
+        listing.Read(h.Layout, deleted.Guid).ShouldBe(RepoGroupState.PendingDeletion);
         listing.Count.ShouldBe(0);
         listing.GetSlot("thumb").Kind.ShouldBe(RepoVariantSlotKind.Missing);
 
-        listing.Read(h.Owner.Groups, retained.Guid).ShouldBe(RepoGroupState.NotFound);
-        listing.Read(h.Owner.Groups, FileId.CreateSequential().Guid).ShouldBe(RepoGroupState.NotFound);
+        listing.Read(h.Layout, retained.Guid).ShouldBe(RepoGroupState.NotFound);
+        listing.Read(h.Layout, FileId.CreateSequential().Guid).ShouldBe(RepoGroupState.NotFound);
     }
 
     [TestMethod]
@@ -113,7 +123,7 @@ public sealed class RepoGroupListingTests
 
         var listing = new RepoGroupListing();
 
-        listing.ReadSteady(h.Owner.Groups, file.Guid, ["small"]).ShouldBe(RepoGroupState.Live);
+        listing.ReadSteady(h.Layout, file.Guid, ["small"]).ShouldBe(RepoGroupState.Live);
         listing.GetSlot("small").ShouldBe(new RepoVariantSlot(RepoVariantSlotKind.Alias, "small.big.txt.alias", "big.txt", "big", ".txt"));
         h.ReadVariant(file, "small").ShouldBe("big");
     }
@@ -128,8 +138,48 @@ public sealed class RepoGroupListingTests
 
         var listing = new RepoGroupListing();
 
-        listing.ReadSteady(h.Owner.Groups, file.Guid, ["small"]).ShouldBe(RepoGroupState.Live);
+        listing.ReadSteady(h.Layout, file.Guid, ["small"]).ShouldBe(RepoGroupState.Live);
         listing.GetSlot("small").Kind.ShouldBe(RepoVariantSlotKind.DanglingAlias);
         h.Variants.TryGetVariant(file, "small").ShouldBeNull();
+    }
+
+    [TestMethod]
+    public async Task ReadSteady_ListsAgainUntilASlotThatLooksDamagedHoldsTheSameTwice_AndOnlyForTheVariantsItIsAsked()
+    {
+        await using var h = await RepoVariantsTestHarness.CreateAsync();
+        var file = h.CreateFile();
+        int listings = 0;
+
+        h.WriteEntry(file, "small.big.txt.alias");
+        h.WriteEntry(file, "twice.txt");
+        h.WriteEntry(file, "twice.$main.txt.alias");
+
+        var listing = new RepoGroupListing { ListedHook = _ => listings++ };
+
+        // Neither is asked for: one listing.
+        listing.ReadSteady(h.Layout, file.Guid, ["other"]).ShouldBe(RepoGroupState.Live);
+        listings.ShouldBe(1);
+
+        // Both are damage that holds: two listings, whether they are asked for by name or as every variant of the group.
+        listings = 0;
+        listing.ReadSteady(h.Layout, file.Guid, ["small", "twice"]);
+        (listings, listing.GetSlot("small").Kind, listing.GetSlot("twice").Kind)
+            .ShouldBe((2, RepoVariantSlotKind.DanglingAlias, RepoVariantSlotKind.Duplicate));
+
+        listings = 0;
+        listing.ReadSteady(h.Layout, file.Guid, null);
+        listings.ShouldBe(2);
+
+        // A slot that changes between two listings is listed again until two in a row agree.
+        listings = 0;
+        listing.ListedHook = _ =>
+        {
+            // What the second listing sees: the data file, as an add that moves it in after the alias was read leaves it.
+            if (++listings is 1)
+                h.WriteEntry(file, "big.txt", "big");
+        };
+
+        listing.ReadSteady(h.Layout, file.Guid, ["small"]);
+        (listings, listing.GetSlot("small").Kind).ShouldBe((2, RepoVariantSlotKind.Alias));
     }
 }

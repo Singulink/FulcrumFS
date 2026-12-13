@@ -23,7 +23,9 @@ internal sealed partial class RepoVariants
     /// <b>Nothing is promoted</b> (decision 30). A variant that is not listed and is an alias of a listed one goes on resolving to the retired variant's
     /// data file, which stays for as long as an alias names it.</para>
     /// <para>
-    /// A malformed or dangling alias in a listed slot is retired like any other content of the slot.</para>
+    /// A malformed or dangling alias in a listed slot, or two entries of a listed variant, are retired like any other content of the slot. That damage is
+    /// raised as the call's own corruption event, after what the owner has queued (see <see cref="RepoEvents.RaiseOwnCorruption"/>): what a handler
+    /// throws comes out of a retirement that succeeded, which stands all the same.</para>
     /// </remarks>
     /// <exception cref="ArgumentException">A variant ID is not valid, or is longer than a touch can carry (<see cref="TouchMarker.MaxVariantIdLength"/>).
     /// Nothing was done.</exception>
@@ -32,51 +34,69 @@ internal sealed partial class RepoVariants
     /// that was written retires its variant.</exception>
     public async ValueTask<IReadOnlyList<string>> RetireAsync(FileId fileId, IEnumerable<string> variantIds, CancellationToken cancellationToken = default)
     {
+        // The damage that the retirement finds in the listed slots, which it raises at its end as its own corruption event.
+        var found = new List<RepoGroupDamage>();
+        IReadOnlyList<string> result;
+
         try
         {
-            var fileGuid = fileId.Guid;
-            var listed = new SortedSet<string>(StringComparer.Ordinal);
+            result = await RetireCoreAsync(fileId, variantIds, found, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            _owner.Events.RaiseQueued();
+            _owner.Events.RaiseOwnCorruption(found, isCallFailing: true);
+            throw;
+        }
 
-            foreach (string variantId in variantIds)
-                listed.Add(Utilities.VariantId.Normalize(variantId));
+        _owner.Events.RaiseQueued();
+        _owner.Events.RaiseOwnCorruption(found, isCallFailing: false);
 
-            // Before anything is done: a touch must be able to carry each of them.
-            foreach (string variantId in listed)
-                TouchMarker.ForVariant(fileGuid, variantId);
+        return result;
+    }
 
-            if (listed.Count is 0)
-                return [];
+    private async ValueTask<IReadOnlyList<string>> RetireCoreAsync(
+        FileId fileId, IEnumerable<string> variantIds, List<RepoGroupDamage> found, CancellationToken cancellationToken)
+    {
+        var fileGuid = fileId.Guid;
+        var listed = new SortedSet<string>(StringComparer.Ordinal);
 
-            await _owner.EnsureLockAsync(cancellationToken).ConfigureAwait(false);
+        foreach (string variantId in variantIds)
+            listed.Add(Utilities.VariantId.Normalize(variantId));
 
-            var locks = await LockVariantsAsync(fileGuid, listed, Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+        // Before anything is done: a touch must be able to carry each of them.
+        foreach (string variantId in listed)
+            TouchMarker.ForVariant(fileGuid, variantId);
 
-            try
-            {
-                using (await LockFileAsync(fileGuid, cancellationToken).ConfigureAwait(false))
-                    return RetireLocked(fileId, listed);
-            }
-            finally
-            {
-                ReleaseVariants(locks);
-            }
+        if (listed.Count is 0)
+            return [];
+
+        await _owner.EnsureLockAsync(cancellationToken).ConfigureAwait(false);
+
+        var locks = await LockVariantsAsync(fileGuid, listed, Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            using (await LockFileAsync(fileGuid, cancellationToken).ConfigureAwait(false))
+                return RetireLocked(fileId, listed, found);
         }
         finally
         {
-            _owner.Events.RaiseQueued();
+            ReleaseVariants(locks);
         }
     }
 
-    // MUST BE CALLED WITH THE VARIANT LOCKS AND THE FILE'S LOCK HELD.
+    // MUST BE CALLED WITH THE VARIANT LOCKS AND THE FILE'S LOCK HELD. One listing is steady here: under the file's lock nothing of this instance moves a
+    // file in or tidies, and no other instance owns the repository.
     //
     // ACTS BY PATH: the touches, the delete markers and the removal of leftovers. The check made before the file's lock was taken covers it (see
     // LockFileAsync).
-    private List<string> RetireLocked(FileId fileId, SortedSet<string> listed)
+    private List<string> RetireLocked(FileId fileId, SortedSet<string> listed, List<RepoGroupDamage> found)
     {
         var fileGuid = fileId.Guid;
         var listing = new RepoGroupListing();
 
-        if (listing.Read(_owner.Groups, fileGuid) is not RepoGroupState.Live)
+        if (listing.Read(_owner.Layout, fileGuid) is not RepoGroupState.Live)
         {
             // A volume that has stopped answering lists every group as missing, which is not a file with nothing to retire.
             if (!_owner.Layout.FilesDirectory.Exists)
@@ -85,29 +105,19 @@ internal sealed partial class RepoVariants
             return [];
         }
 
-        // A variant is retired if anything of it is in the group and it has no delete marker: a data file, an alias, or a malformed or dangling one.
+        // A variant is retired if anything of it is in the group and it has no delete marker: a data file, an alias, a malformed or dangling one, or two
+        // entries.
         var retiring = new List<string>();
 
         foreach (string variantId in listed)
         {
-            bool hasContent = false;
-            bool isRetired = false;
+            var slot = listing.GetSlot(variantId);
 
-            for (int i = 0; i < listing.Count; i++)
-            {
-                var entry = listing[i];
+            if (slot.Kind is RepoVariantSlotKind.Missing or RepoVariantSlotKind.Retired)
+                continue;
 
-                if (entry.VariantId != variantId)
-                    continue;
-
-                if (entry.Kind is RepoGroupEntryKind.DeleteMarker)
-                    isRetired = true;
-                else
-                    hasContent = true;
-            }
-
-            if (hasContent && !isRetired)
-                retiring.Add(variantId);
+            RepoGroupDamage.AddFromSlot(found, fileId, variantId, slot);
+            retiring.Add(variantId);
         }
 
         if (retiring.Count is 0)

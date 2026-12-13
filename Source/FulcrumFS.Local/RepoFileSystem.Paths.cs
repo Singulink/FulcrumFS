@@ -100,21 +100,6 @@ partial class RepoFileSystem
     }
 
     /// <summary>
-    /// Attempts to parse the name of a rebase marker without its extension, as <see cref="RepoGroupMarkerName.TryParseRebase"/> does.
-    /// </summary>
-    /// <remarks>
-    /// SEAM (the change-over of the public types): <see cref="RepoGroupEntry.Parse"/> calls this, and calls <see cref="RepoGroupMarkerName.TryParseRebase"/>
-    /// instead once this goes with the rest of format version 2.
-    /// </remarks>
-    public static bool TryParseRebaseMarkerName(
-        ReadOnlySpan<char> name,
-        [NotNullWhen(true)] out string? sourceVariantId,
-        [NotNullWhen(true)] out string? chosenVariantId)
-    {
-        return RepoGroupMarkerName.TryParseRebase(name, out sourceVariantId, out chosenVariantId);
-    }
-
-    /// <summary>
     /// Attempts to parse an alias marker filename of the form <c>{variantId}.{sourceVariantId}.{sourceExt}.alias</c>. The
     /// <paramref name="sourceVariantId"/> output is <see langword="null"/> when the source is the main file (sentinel <see cref="FileRepoPaths.MainFileName"/>);
     /// otherwise it is a normalized variant ID. <paramref name="sourceExtension"/> is returned with a leading dot (or empty if the source has no extension).
@@ -133,21 +118,5 @@ partial class RepoFileSystem
             return false;
 
         return RepoGroupMarkerName.TryParseAlias(markerFile.NameWithoutExtension, out variantId, out sourceVariantId, out sourceExtension);
-    }
-
-    /// <summary>
-    /// Attempts to parse the name of an alias marker without its extension, as <see cref="RepoGroupMarkerName.TryParseAlias"/> does.
-    /// </summary>
-    /// <remarks>
-    /// SEAM (the change-over of the public types): <see cref="RepoGroupEntry.Parse"/> calls this, and calls <see cref="RepoGroupMarkerName.TryParseAlias"/>
-    /// instead once this goes with the rest of format version 2.
-    /// </remarks>
-    public static bool TryParseAliasMarkerName(
-        ReadOnlySpan<char> name,
-        [NotNullWhen(true)] out string? variantId,
-        out string? sourceVariantId,
-        [NotNullWhen(true)] out string? sourceExtension)
-    {
-        return RepoGroupMarkerName.TryParseAlias(name, out variantId, out sourceVariantId, out sourceExtension);
     }
 }

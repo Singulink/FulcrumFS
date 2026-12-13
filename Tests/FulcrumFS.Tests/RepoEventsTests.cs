@@ -127,22 +127,24 @@ public sealed class RepoEventsTests
     }
 
     [TestMethod]
-    public async Task Queued_HandlerThatThrows_DoesNotFailTheOperation_AndIsListedInTheNextRunsResultOnce()
+    public async Task Queued_SubscriberThatThrows_DoesNotFailTheOperation_NorKeepTheOthersFromIt_AndIsListedInTheNextRunsResultOnce()
     {
         await using var h = await RepoTransactionTestHarness.CreateAsync();
         var run = new RepoHousekeeping(h.Owner, h.Repo.Time);
         var thrown = new InvalidOperationException("The handler failed.");
-        var later = new List<int>();
+        var called = new List<string>();
 
-        // A handler that throws keeps the handlers after it from being called, as with any delegate, and is listed once.
-        h.Owner.Events.SessionRestarted = _ => throw thrown;
-        h.Owner.Events.SessionRestarted += start => later.Add(start.Number);
+        // Each subscriber is called on its own: the one that throws does not keep the event from the one after it, and is listed once.
+        h.Owner.Events.SessionRestarted = _ => called.Add("first");
+        h.Owner.Events.SessionRestarted += _ => throw thrown;
+        h.Owner.Events.SessionRestarted += _ => called.Add("last");
 
         h.EndSession();
         var (transaction, file) = await h.OpenTransactionAsync();
         var result = await transaction.CommitAsync(_ => Task.CompletedTask);
 
-        (result.Outcome, h.HasGroup(file), later.Count, h.Owner.Events.WaitingExceptionCount).ShouldBe((JournalCommitOutcome.Committed, true, 0, 1));
+        (result.Outcome, h.HasGroup(file), h.Owner.Events.WaitingExceptionCount).ShouldBe((JournalCommitOutcome.Committed, true, 1));
+        called.ShouldBe(["first", "last"]);
 
         var first = await run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
         var second = await run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
@@ -255,6 +257,31 @@ public sealed class RepoEventsTests
 
         // The dispose that follows does not raise it again.
         (calls, h.HasGroup(file)).ShouldBe((1, true));
+    }
+
+    [TestMethod]
+    public async Task CompletionFailed_SubscribersThatThrow_AreEachCalled_AndWhatTheyThrowComesOutOfTheCommitAsOneAggregate()
+    {
+        await using var h = await RepoTransactionTestHarness.CreateAsync(accessWait: _shortWait);
+        var (transaction, _) = await h.OpenTransactionAsync();
+        var (first, second) = (new InvalidOperationException("first"), new InvalidOperationException("second"));
+        var called = new List<string>();
+        IDisposable? away = null;
+
+        h.Owner.Events.TransactionCompletionFailed = (_, _) => throw first;
+        h.Owner.Events.TransactionCompletionFailed += (_, _) => called.Add("between");
+        h.Owner.Events.TransactionCompletionFailed += (_, _) => throw second;
+        h.Owner.Events.TransactionCompletionFailed += (_, _) => called.Add("last");
+
+        var caught = await Should.ThrowAsync<AggregateException>(async () => await CommitAsync(h, transaction, NoDatabaseCommit, () => away = GoAway(h)));
+
+        caught.InnerExceptions.ShouldBe([first, second]);
+        called.ShouldBe(["between", "last"]);
+        h.Owner.Events.WaitingExceptionCount.ShouldBe(0);
+
+        await transaction.DisposeAsync();
+        away!.Dispose();
+        await h.Owner.EnsureLockAsync();
     }
 
     [TestMethod]

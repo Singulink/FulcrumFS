@@ -77,8 +77,13 @@ internal enum RepoVariantStep
 /// <b>A variant ID that a touch cannot carry</b>, one longer than <see cref="TouchMarker.MaxVariantIdLength"/> (decision 81), is refused with an
 /// <see cref="ArgumentException"/> before anything is done.</para>
 /// <para>
-/// SEAM (the change-over of the public types): a malformed or dangling alias that an operation finds is the call's own corruption event (see
-/// <see cref="RepoEvents"/>), which is not raised here. The operations raise what the owner has queued once their own work is done.</para>
+/// <b>Damage that an operation finds in the group is its own corruption event</b> (the plan's 15.1 rule 4): a malformed or dangling alias, or two
+/// entries of one variant (see <see cref="RepoGroupDamage"/>), in a slot that the operation reads to decide what it does, each once however often it
+/// reads the slot. An add over a malformed or dangling alias removes it and goes on; two entries make it fail with a
+/// <see cref="RepoCorruptedException"/>; a source that is damaged is one that is not found; and a retirement retires a damaged slot as any other. Once
+/// its own work is done, its locks are given up and what the owner has queued has been raised, the operation raises its damage (see
+/// <see cref="RepoEvents.RaiseOwnCorruption"/>): what a handler throws comes out of the operation if it succeeded, and is listed in the next run's
+/// result if it failed.</para>
 /// <para>
 /// The repository has one of these for its owner. It is internal until the change-over of the public types, when <see cref="FileRepo"/> puts its public
 /// variant methods on top of it. Thread-safe.</para>
@@ -91,11 +96,16 @@ internal sealed partial class RepoVariants
     internal static readonly TimeSpan OwnershipRecheckInterval = TimeSpan.FromSeconds(1);
 
     private readonly RepoOwner _owner;
+    private readonly RepoGroupReader _reader;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="RepoVariants"/> class over an owner.
     /// </summary>
-    public RepoVariants(RepoOwner owner) => _owner = owner;
+    public RepoVariants(RepoOwner owner)
+    {
+        _owner = owner;
+        _reader = new RepoGroupReader(owner.Layout);
+    }
 
     /// <summary>
     /// Gets or sets the test hook that is called at each <see cref="RepoVariantStep"/> with the <see cref="FileId.Guid"/> of the file.
@@ -104,39 +114,31 @@ internal sealed partial class RepoVariants
     internal Action<RepoVariantStep, Guid>? StepHook { get; set; }
 
     /// <summary>
-    /// Reads a variant of a file by the rule of the plan's 8.3 for phase 1, with one listing of its group, or more until its slot is steady (see
-    /// <see cref="RepoGroupListing.ReadSteady"/>). Takes no lock and raises nothing.
+    /// Reads a variant of a file by the rule of the plan's 8.3 for phase 1, through the reader of the groups (see
+    /// <see cref="RepoGroupReader.ReadVariant"/>). Takes no lock and raises nothing: the damage it finds is in what it returns.
     /// </summary>
     /// <param name="fileId">The ID of the file.</param>
     /// <param name="variantId">The variant ID, which is normalized.</param>
-    /// <param name="state">What was found where the group would be. A group that is not <see cref="RepoGroupState.Live"/> holds no variant.</param>
-    /// <returns>What the slot holds.</returns>
     /// <exception cref="IOException">The group is there and could not be listed.</exception>
-    /// <exception cref="RepoCorruptedException">The variant has two data files or aliases.</exception>
-    public RepoVariantSlot ReadVariant(FileId fileId, string variantId, out RepoGroupState state)
-    {
-        variantId = Utilities.VariantId.Normalize(variantId);
-
-        var listing = new RepoGroupListing();
-        state = listing.ReadSteady(_owner.Groups, fileId.Guid, [variantId]);
-
-        return state is RepoGroupState.Live ? listing.GetSlot(variantId) : default;
-    }
+    public RepoFileRead ReadVariant(FileId fileId, string variantId) => _reader.ReadVariant(fileId, variantId);
 
     /// <summary>
-    /// Returns the data file that a variant of a file resolves to, or <see langword="null"/> if the variant does not exist (see
-    /// <see cref="ReadVariant"/>).
+    /// Returns the data file that a variant of a file resolves to, or <see langword="null"/> if the variant does not exist or its slot holds a
+    /// malformed or a dangling alias (see <see cref="ReadVariant"/>). Raises nothing.
     /// </summary>
     /// <remarks>
-    /// SEAM (the change-over of the public types): this is what the public fetch of a variant needs from a version 3 group, without the events, the
-    /// exceptions of the public fetch and its options.
+    /// SEAM (the change-over of the public types): the public fetch of a variant reads through <see cref="RepoGroupReader"/> itself, and adds what
+    /// this leaves out: the implicit take of the lock, the events, queued and its own, and the exceptions of the public fetch.
     /// </remarks>
+    /// <exception cref="RepoCorruptedException">The slot of the variant holds two entries.</exception>
     public RepoFileInfo? TryGetVariant(FileId fileId, string variantId)
     {
-        variantId = Utilities.VariantId.Normalize(variantId);
-        var slot = ReadVariant(fileId, variantId, out _);
+        var read = ReadVariant(fileId, variantId);
 
-        return slot.Exists ? new RepoFileInfo(fileId, variantId, GetGroupFile(fileId.Guid, slot.DataName!)) : null;
+        if (read.Damage is { Kind: RepoGroupDamageKind.DuplicateEntry } damage)
+            throw damage.CreateException();
+
+        return read.IsFound ? new RepoFileInfo(fileId, read.VariantId, read.Path) : null;
     }
 
     private static RepoFileNotFoundException CreateFileNotFoundException(FileId fileId) => new($"File ID '{fileId}' was not found.");

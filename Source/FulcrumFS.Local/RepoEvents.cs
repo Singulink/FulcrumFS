@@ -21,7 +21,9 @@ namespace FulcrumFS;
 /// <para>
 /// <b>An event that is the call's own</b> is raised at the end of that call, after what is queued, and an exception from its handler comes out of
 /// the call and undoes nothing: the completion of a commit whose late commit failed (<see cref="RaiseTransactionCompletionFailed"/>), raised once,
-/// by the commit's own call, in each form of commit.</para>
+/// by the commit's own call, in each form of commit; and the corruption that a call found itself in a group (<see cref="RaiseOwnCorruption"/>),
+/// which a variant operation raises. <b>A call that fails throws its own exception</b> and not a handler's: what the handlers of its own event throw
+/// is then listed in the next run's result, as a dispose's is.</para>
 /// <para>
 /// <b>A dispose never throws a handler's exception,</b> neither the dispose of a transaction nor that of the owner: a dispose runs inside
 /// <c>await using</c>, often while another exception is in flight. What it raises is what is queued, whose exceptions are caught in any case.</para>
@@ -31,24 +33,25 @@ namespace FulcrumFS;
 /// and then raises <see cref="HousekeepingRunCompleted"/> with that result. An exception from a handler of that event is listed in the next run's
 /// result.</para>
 /// <para>
-/// <b>Several handlers.</b> A handler property holds a delegate that may combine several. They are called in turn, and a handler that throws keeps
-/// the handlers after it from being called, as with any delegate; where the exception is caught, it is listed once.</para>
+/// <b>Several subscribers.</b> A handler property holds a delegate that may combine several. Each is called on its own, in the order it was added
+/// (see <see cref="RepoEventInvoker"/>), so one that throws does not keep the event from the subscribers after it. Where the exceptions are caught,
+/// each is listed once; where they come out of a call, they do once every subscriber has been called, one as itself and several as an
+/// <see cref="AggregateException"/>.</para>
 /// <para>
-/// <b>What an operation pays.</b> An operation that finds nothing queued makes one volatile read and allocates nothing. Nothing is raised without a
-/// handler, but what is queued is taken all the same, and the warning about indeterminate files counts all the same.</para>
+/// <b>What an operation pays.</b> An operation that finds nothing queued and no damage makes one volatile read and allocates nothing. Nothing is
+/// raised without a handler, but what is queued is taken all the same, and the warning about indeterminate files counts all the same.</para>
 /// <para>
-/// <b>Not raised here yet,</b> each with its seam: the
-/// corruption that a fetch, an add, a rollback or a variant operation finds itself in a group, which is the call's own (the change-over of the
-/// public types: the internal add and rollback find none, and the internal variant operations leave theirs where they find it, see
-/// <see cref="RepoVariants"/>); and an event of other background work, such as an apply (phase 3), whose handler's exception is listed in the next
-/// run's result as one of a dispose is.</para>
+/// <b>Not raised here yet,</b> each with its seam: the corruption that the public fetch finds itself in a group, which it raises through
+/// <see cref="RaiseOwnCorruption"/> from what its reads return (see <see cref="RepoGroupReader"/>); the corruption that a rollback finds itself (the
+/// internal rollback finds none, see <see cref="RepoTransaction"/>); and an event of other background work, such as an apply (phase 3), whose
+/// handler's exception is listed in the next run's result as one of a dispose is.</para>
 /// <para>
 /// <b>The change-over of the public types</b> sets each handler property once, to a delegate that raises the public event with the repository as
 /// its sender, and calls <see cref="RaiseQueued"/> at the end of each operation of the public repository that is not built here: the open, a
-/// fetch and a policy call. A variant operation calls it itself (see <see cref="RepoVariants"/>). SEAM (the change-over of the public types): for
-/// the events whose exceptions are caught here, which are what is queued and the report of a run, that delegate should call each subscriber of the
-/// public event in turn (<see cref="Delegate.EnumerateInvocationList{TDelegate}"/>) and catch for each, so that a subscriber that throws does not
-/// keep the event from the subscribers after it.</para>
+/// fetch and a policy call. A variant operation calls it itself (see <see cref="RepoVariants"/>). SEAM (the change-over of the public types): the
+/// public event is a delegate that may combine several subscribers of its own, and each of them is to be called on its own as well, with what each
+/// throws caught or thrown here as one exception each, not as one for the delegate set here: so the public delegate is to be called through the
+/// overload of <see cref="RepoEventInvoker"/> that takes a delegate of any type.</para>
 /// </remarks>
 internal sealed class RepoEvents
 {
@@ -60,7 +63,8 @@ internal sealed class RepoEvents
 
     /// <summary>
     /// The most exceptions of handlers that wait for the next run's result. More are dropped: that takes a thousand failures of handlers with no run
-    /// between them, each of an event that is rare.
+    /// between them, each of an event that is rare. Those that wait are dropped too if no run follows: under the manual schedule when no run is
+    /// called, and once the owner is disposed.
     /// </summary>
     public const int MaxWaitingExceptions = 1024;
 
@@ -105,16 +109,19 @@ internal sealed class RepoEvents
     public Action<JournalTransactionId, Exception>? TransactionCompletionFailed { get; set; }
 
     /// <summary>
-    /// Gets or sets the handler of a report of a file of the journal that holds damage or cannot be read: a segment or a carry, a lost file or a
-    /// waiting file, or a committed journal of format version 2 that an upgrade found damaged (see <see cref="RepoOwnerNotice.Kind"/>, which is never
-    /// <see cref="RepoOwnerNoticeKind.SessionStarted"/> or <see cref="RepoOwnerNoticeKind.HousekeepingOverdue"/> here). Such a report is queued, and
-    /// an exception from the handler is listed in the next run's result.
+    /// Gets or sets the handler of damage: a report of a file of the journal that holds damage or cannot be read, a segment or a carry, a lost file or
+    /// a waiting file, or a committed journal of format version 2 that an upgrade found damaged; and damage in a group that a call found itself (see
+    /// <see cref="RepoOwnerNotice.Kind"/>, which is never <see cref="RepoOwnerNoticeKind.SessionStarted"/> or
+    /// <see cref="RepoOwnerNoticeKind.HousekeepingOverdue"/> here).
     /// </summary>
     /// <remarks>
-    /// SEAM (the change-over of the public types): the corruption that a call finds itself in a group (a fetch, an add, a rollback, a variant
-    /// operation) is that call's own, raised at its end with its handler's exception coming out of the call, and caught for a dispose. The internal
-    /// add and rollback find none. Damage that removal at commit meets (slice B7) is not the commit's own: it is queued, and the commit raises it as
-    /// a queued event before its own.
+    /// <para>
+    /// A report of a file of the journal is queued, and an exception from the handler is listed in the next run's result.</para>
+    /// <para>
+    /// Damage in a group (<see cref="RepoOwnerNoticeKind.DamagedGroup"/>) is the own event of the call that found it, raised at its end with what the
+    /// handler throws coming out of the call, unless the call failed (see <see cref="RaiseOwnCorruption"/>). The internal add of a transaction and its
+    /// rollback find none. Damage that removal at commit meets is not the commit's own: it is queued, and the commit raises it as a queued event before
+    /// its own.</para>
     /// </remarks>
     public Action<RepoOwnerNotice>? CorruptionDetected { get; set; }
 
@@ -283,12 +290,64 @@ internal sealed class RepoEvents
 
     /// <summary>
     /// Raises the completion of a commit that failed: the event that is the commit's own (see <see cref="TransactionCompletionFailed"/>). The commit
-    /// calls this once its work is done, its transaction's lock is released and what is queued has been raised. Whatever the handler throws comes out
-    /// of the commit, which stands all the same (decision 14).
+    /// calls this once its work is done, its transaction's lock is released and what is queued has been raised. Every subscriber is called, and what
+    /// they throw comes out of the commit, which stands all the same (decision 14): one exception as itself, several as an
+    /// <see cref="AggregateException"/>.
     /// </summary>
     public void RaiseTransactionCompletionFailed(JournalTransactionId transactionId, Exception error)
     {
-        TransactionCompletionFailed?.Invoke(transactionId, error);
+        List<Exception>? thrown = null;
+        RepoEventInvoker.InvokeEach(TransactionCompletionFailed, transactionId, error, ref thrown);
+        RepoEventInvoker.ThrowIfAny(thrown);
+    }
+
+    /// <summary>
+    /// Raises the corruption that a call found itself in groups: the call's own event (the plan's 15.1 rule 4), once for each damage, in the order the
+    /// call found them (see <see cref="CorruptionDetected"/>). The call calls this at its end, once its work is done, its locks are given up and what
+    /// is queued has been raised, whatever the work came to.
+    /// </summary>
+    /// <param name="damage">What the call found, each once. Nothing is raised for none, and nothing is allocated.</param>
+    /// <param name="isCallFailing">Whether the call is about to throw an exception of its own.</param>
+    /// <remarks>
+    /// <para>
+    /// Every subscriber is called for every damage, whatever the others throw. <b>A call that succeeded throws what they threw</b>, once all have
+    /// been called: one exception as itself, several as an <see cref="AggregateException"/>. It undoes nothing: what the call did stands.</para>
+    /// <para>
+    /// <b>A call that failed throws its own exception, and what the subscribers threw is listed in the next run's result</b>, as a dispose's is
+    /// (15.1 rule 5). The call's own exception is what its caller acts on, such as a file that is not found or a variant that exists already, and the
+    /// rule of a dispose is there so that a handler's exception does not take the place of one that is in flight.</para>
+    /// <para>
+    /// <b>A call made from inside one of a run's own callbacks</b> (see <see cref="RepoOwner.IsInsideRunCallback"/>) raises nothing, since no handler
+    /// runs inside a run: its damage is queued, and the run raises it with what it has queued, once it has passed its turn on, with what the handlers
+    /// throw in its own result.</para>
+    /// </remarks>
+    public void RaiseOwnCorruption(IReadOnlyList<RepoGroupDamage> damage, bool isCallFailing)
+    {
+        if (damage.Count is 0)
+            return;
+
+        if (_owner.IsInsideRunCallback)
+        {
+            for (int i = 0; i < damage.Count; i++)
+                _owner.EnqueueGroupDamage(damage[i]);
+
+            return;
+        }
+
+        List<Exception>? thrown = null;
+
+        for (int i = 0; i < damage.Count; i++)
+            RepoEventInvoker.InvokeEach(CorruptionDetected, RepoOwnerNotice.ForDamagedGroup(damage[i]), ref thrown);
+
+        if (isCallFailing)
+        {
+            if (thrown is not null)
+                AddWaiting(thrown);
+        }
+        else
+        {
+            RepoEventInvoker.ThrowIfAny(thrown);
+        }
     }
 
     /// <summary>
@@ -316,29 +375,11 @@ internal sealed class RepoEvents
 
         result.EventHandlerExceptions = Join(TakeWaiting(), thrown);
 
-        try
-        {
-            HousekeepingRunCompleted?.Invoke(result);
-        }
-        catch (Exception ex)
-        {
-            AddWaiting(ex);
-        }
-    }
+        List<Exception>? fromReport = null;
+        RepoEventInvoker.InvokeEach(HousekeepingRunCompleted, result, ref fromReport);
 
-    private static void Raise<T>(Action<T>? handler, T info, ref List<Exception>? thrown)
-    {
-        if (handler is null)
-            return;
-
-        try
-        {
-            handler(info);
-        }
-        catch (Exception ex)
-        {
-            (thrown ??= []).Add(ex);
-        }
+        if (fromReport is not null)
+            AddWaiting(fromReport);
     }
 
     // The exceptions that waited and those of a run's own raising, in that order, as one list.
@@ -363,9 +404,9 @@ internal sealed class RepoEvents
             if (notice.SessionStart is { } sessionStart)
                 RaiseSessionStart(sessionStart, ref thrown);
             else if (notice.Overdue is { } overdue)
-                Raise(HousekeepingOverdue, overdue, ref thrown);
+                RepoEventInvoker.InvokeEach(HousekeepingOverdue, overdue, ref thrown);
             else
-                Raise(CorruptionDetected, notice, ref thrown);
+                RepoEventInvoker.InvokeEach(CorruptionDetected, notice, ref thrown);
         }
     }
 
@@ -373,15 +414,15 @@ internal sealed class RepoEvents
     private void RaiseSessionStart(RepoSessionStart sessionStart, ref List<Exception>? thrown)
     {
         if (sessionStart.Upgrade is { } upgrade)
-            Raise(RepositoryUpgraded, upgrade, ref thrown);
+            RepoEventInvoker.InvokeEach(RepositoryUpgraded, upgrade, ref thrown);
 
         if (!sessionStart.IsFirstSession)
-            Raise(SessionRestarted, sessionStart, ref thrown);
+            RepoEventInvoker.InvokeEach(SessionRestarted, sessionStart, ref thrown);
 
         RaiseDueWarning(ref thrown);
 
         if (sessionStart.HousekeepingOverdue is { } overdue)
-            Raise(HousekeepingOverdue, overdue, ref thrown);
+            RepoEventInvoker.InvokeEach(HousekeepingOverdue, overdue, ref thrown);
     }
 
     // Raises the warning that a count of the lost files has made due, if one is and nothing has raised it. It is taken before the handler is
@@ -397,7 +438,7 @@ internal sealed class RepoEvents
         }
 
         if (due is { } warning)
-            Raise(IndeterminateFilesUnresolved, warning, ref thrown);
+            RepoEventInvoker.InvokeEach(IndeterminateFilesUnresolved, warning, ref thrown);
     }
 
     private List<Exception>? TakeWaiting()

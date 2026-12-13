@@ -510,6 +510,13 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     public void EnqueueHousekeepingOverdue(RepoHousekeepingOverdue overdue) => EnqueueFileNotice(RepoOwnerNotice.ForHousekeepingOverdue(overdue));
 
     /// <summary>
+    /// Queues damage in a group that a call made from inside one of a run's own callbacks found, for the run to raise once it has passed its turn on
+    /// (see <see cref="RepoEvents.RaiseOwnCorruption"/>). The same damage is queued once while it is queued. It never throws and runs nothing of the
+    /// application.
+    /// </summary>
+    public void EnqueueGroupDamage(RepoGroupDamage damage) => EnqueueFileNotice(RepoOwnerNotice.ForDamagedGroup(damage));
+
+    /// <summary>
     /// Enters a run: the steps of a housekeeping run in the repository, of which there is one at a time. It never takes the lock.
     /// </summary>
     /// <remarks>
@@ -832,11 +839,18 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     // The session handle is kept open for as long as the lock is held although nothing reads or writes through it after the take. While it is open,
     // with write access and sharing only reads, nothing else can open the session file in a way that keeps it from being read by its path, which is
     // what an ownership check does (see ConfirmOwnership).
-    // What a file is queued under: the kind of the report and the name of the file. A notice holds one name, and the others are the default.
+    // What a file is queued under: the kind of the report and the name of the file, or the damage in a group. A notice holds one of them, and the
+    // others are the default.
     private readonly record struct FileNoticeKey(
-        RepoOwnerNoticeKind Kind, JournalFileName JournalFile, JournalLostFileName LostFile, JournalWaitingFileName WaitingFile, string? CleanupEntry)
+        RepoOwnerNoticeKind Kind,
+        JournalFileName JournalFile,
+        JournalLostFileName LostFile,
+        JournalWaitingFileName WaitingFile,
+        string? CleanupEntry,
+        RepoGroupDamage? GroupDamage)
     {
-        public FileNoticeKey(RepoOwnerNotice notice) : this(notice.Kind, notice.JournalFile, notice.LostFile, notice.WaitingFile, notice.CleanupEntry) { }
+        public FileNoticeKey(RepoOwnerNotice notice)
+            : this(notice.Kind, notice.JournalFile, notice.LostFile, notice.WaitingFile, notice.CleanupEntry, notice.GroupDamage) { }
     }
 
     private sealed class Hold(RepoOwner owner, RepoLockFile lockFile, SessionFile session, Guid sessionId, long confirmedTimestamp) : IJournalLockHold

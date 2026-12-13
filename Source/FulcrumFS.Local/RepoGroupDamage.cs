@@ -1,0 +1,115 @@
+#pragma warning disable SA1649 // File name should match first type name
+
+namespace FulcrumFS;
+
+/// <summary>
+/// What is wrong in a group that a read found (see <see cref="RepoGroupDamage"/>).
+/// </summary>
+internal enum RepoGroupDamageKind : byte
+{
+    /// <summary>
+    /// An alias whose data file was not in the group in two listings in a row. Its variant does not exist to a reader. The public kind
+    /// <see cref="RepoCorruptionKind.DanglingAlias"/>.
+    /// </summary>
+    DanglingAlias,
+
+    /// <summary>
+    /// An entry whose name ends as an alias's does and does not parse as one. The variant it would belong to, if its name gives one, does not exist to
+    /// a reader. The public kind <see cref="RepoCorruptionKind.MalformedAlias"/>.
+    /// </summary>
+    MalformedAlias,
+
+    /// <summary>
+    /// Two entries of one variant that are not its delete marker, or two main files, in two listings in a row. The slot cannot be read. The public
+    /// kind <see cref="RepoCorruptionKind.DuplicateVariantEntry"/>: with no generations in phase 1, the two are of the same generation, which is what
+    /// that kind means in format version 3 (the plan's section 13).
+    /// </summary>
+    DuplicateEntry,
+}
+
+/// <summary>
+/// Damage that a read of a group found: its kind, the file, the variant and the entries. It is data: whatever reads the group raises nothing, and the
+/// call that read it raises it as its own corruption event once its own work is done (the plan's 15.1 rule 4; see
+/// <see cref="RepoEvents.RaiseOwnCorruption"/>).
+/// </summary>
+/// <param name="Kind">What is wrong.</param>
+/// <param name="FileId">The ID of the file whose group holds it.</param>
+/// <param name="VariantId">The variant whose slot holds it; <see langword="null"/> for the main file, and for a malformed alias whose name gives no
+/// variant.</param>
+/// <param name="EntryName">The name of the entry in the group: the alias, or the first of two entries in ordinal order.</param>
+/// <param name="OtherEntryName">For two entries, the second in ordinal order; <see langword="null"/> otherwise.</param>
+/// <param name="SourceVariantId">For a dangling alias, the variant whose data file it names, or <see langword="null"/> for the main file.</param>
+/// <param name="SourceExtension">For a dangling alias, the extension of the data file it names, with its dot, or empty; <see langword="null"/>
+/// otherwise.</param>
+/// <remarks>
+/// SEAM (the change-over of the public types): the public <see cref="RepoCorruptionInfo"/> is made from this: the kind as each value of
+/// <see cref="RepoGroupDamageKind"/> says, the file ID, the variant ID and <see cref="Message"/>. A read-only instance, which has no owner and so no
+/// <see cref="RepoEvents"/>, makes it from what its reads return (see <see cref="RepoGroupReader"/>).
+/// </remarks>
+internal readonly record struct RepoGroupDamage(
+    RepoGroupDamageKind Kind,
+    FileId FileId,
+    string? VariantId,
+    string EntryName,
+    string? OtherEntryName = null,
+    string? SourceVariantId = null,
+    string? SourceExtension = null)
+{
+    /// <summary>
+    /// Gets a description of the damage for a log, in the words of the corruption events of format version 2.
+    /// </summary>
+    public string Message => Kind switch
+    {
+        RepoGroupDamageKind.DanglingAlias =>
+            $"File ID '{FileId}' variant '{VariantId}' is an alias whose source ({DescribeSource(SourceVariantId)}) was not found.",
+        RepoGroupDamageKind.MalformedAlias => $"File ID '{FileId}' alias marker '{EntryName}' is malformed; treating as nonexistent.",
+        _ => $"File ID '{FileId}' has multiple files mapping to {DescribeSlot(VariantId)}: '{EntryName}', '{OtherEntryName}'.",
+    };
+
+    /// <summary>
+    /// Returns the damage that a slot holds, or <see langword="null"/> if it holds none: a slot that is
+    /// <see cref="RepoVariantSlotKind.DanglingAlias"/>, <see cref="RepoVariantSlotKind.MalformedAlias"/> or <see cref="RepoVariantSlotKind.Duplicate"/>
+    /// holds damage, and any other none.
+    /// </summary>
+    /// <param name="fileId">The ID of the file.</param>
+    /// <param name="variantId">The normalized ID of the variant whose slot it is, or <see langword="null"/> for the slot of the main file.</param>
+    /// <param name="slot">The slot, from a steady read for a dangling alias or a duplicate (see <see cref="RepoGroupListing.ReadSteady"/>).</param>
+    public static RepoGroupDamage? FromSlot(FileId fileId, string? variantId, RepoVariantSlot slot) => slot.Kind switch
+    {
+        RepoVariantSlotKind.DanglingAlias =>
+            new(RepoGroupDamageKind.DanglingAlias, fileId, variantId, slot.Name!, null, slot.SourceVariantId, slot.SourceExtension),
+        RepoVariantSlotKind.MalformedAlias => new(RepoGroupDamageKind.MalformedAlias, fileId, variantId, slot.Name!),
+        RepoVariantSlotKind.Duplicate => new(RepoGroupDamageKind.DuplicateEntry, fileId, variantId, slot.Name!, slot.OtherName),
+        _ => null,
+    };
+
+    /// <summary>
+    /// Adds the damage that a slot holds to what a call has found, unless it holds none or the call has found it already: a call can read a slot more
+    /// than once, as an add that starts again from its source does, and reports each damage once.
+    /// </summary>
+    /// <returns>The damage, or <see langword="null"/> if the slot holds none.</returns>
+    public static RepoGroupDamage? AddFromSlot(List<RepoGroupDamage> found, FileId fileId, string? variantId, RepoVariantSlot slot)
+    {
+        if (FromSlot(fileId, variantId, slot) is not { } damage)
+            return null;
+
+        if (!found.Contains(damage))
+            found.Add(damage);
+
+        return damage;
+    }
+
+    /// <summary>
+    /// Creates the exception that a call throws for a slot that cannot be read because it holds two entries, as format version 2 throws it.
+    /// </summary>
+    public RepoCorruptedException CreateException()
+    {
+        return new RepoCorruptedException(
+            $"Multiple data files found for '{VariantId ?? FileRepoPaths.MainFileName}' in file group of file ID '{FileId}': '{EntryName}', " +
+            $"'{OtherEntryName}'. This indicates repository corruption.");
+    }
+
+    private static string DescribeSource(string? sourceVariantId) => sourceVariantId is null ? "main file" : $"variant '{sourceVariantId}'";
+
+    private static string DescribeSlot(string? variantId) => variantId is null ? "main file" : $"variant '{variantId}'";
+}

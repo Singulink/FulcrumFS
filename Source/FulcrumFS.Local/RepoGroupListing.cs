@@ -44,7 +44,8 @@ internal enum RepoGroupEntryKind : byte
 }
 
 /// <summary>
-/// What the slot of a variant holds in a listing of its group (see <see cref="RepoGroupListing.GetSlot"/>).
+/// What the slot of a variant, or of the main file, holds in a listing of its group (see <see cref="RepoGroupListing.GetSlot"/> and
+/// <see cref="RepoGroupListing.GetMainSlot"/>).
 /// </summary>
 internal enum RepoVariantSlotKind : byte
 {
@@ -59,7 +60,7 @@ internal enum RepoVariantSlotKind : byte
     Retired,
 
     /// <summary>
-    /// A data file.
+    /// A data file, or the main file.
     /// </summary>
     Data,
 
@@ -69,15 +70,23 @@ internal enum RepoVariantSlotKind : byte
     Alias,
 
     /// <summary>
-    /// An alias whose name does not parse. The variant does not exist to a reader.
+    /// An alias whose name does not parse. The variant does not exist to a reader. Damage (see <see cref="RepoGroupDamageKind.MalformedAlias"/>).
     /// </summary>
     MalformedAlias,
 
     /// <summary>
     /// An alias whose data file is not in the listing. After a steady read (<see cref="RepoGroupListing.ReadSteady"/>) it is dangling: the same alias
-    /// was without its data file in the listing before. The variant does not exist to a reader.
+    /// was without its data file in the listing before. The variant does not exist to a reader. Damage (see
+    /// <see cref="RepoGroupDamageKind.DanglingAlias"/>).
     /// </summary>
     DanglingAlias,
+
+    /// <summary>
+    /// Two entries of the variant that are not its delete marker, or two main files: a data file and an alias, two aliases, or two data files with
+    /// different extensions. Nothing of format version 2 or 3 writes that, so after a steady read it is damage (see
+    /// <see cref="RepoGroupDamageKind.DuplicateEntry"/>), and the slot cannot be read: which of the two a reader is to get is not known.
+    /// </summary>
+    Duplicate,
 }
 
 /// <summary>
@@ -114,7 +123,7 @@ internal readonly record struct RepoGroupEntry(
 
         if (extension.SequenceEqual(FileRepoPaths.AliasMarkerExtension))
         {
-            if (RepoFileSystem.TryParseAliasMarkerName(stem, out string? variantId, out string? sourceVariantId, out string? sourceExtension))
+            if (RepoGroupMarkerName.TryParseAlias(stem, out string? variantId, out string? sourceVariantId, out string? sourceExtension))
             {
                 string target = (sourceVariantId ?? FileRepoPaths.MainFileName) + sourceExtension;
                 return new(RepoGroupEntryKind.Alias, name, variantId, sourceVariantId, sourceExtension, target);
@@ -135,7 +144,7 @@ internal readonly record struct RepoGroupEntry(
 
         if (extension.SequenceEqual(FileRepoPaths.RebaseMarkerExtension))
         {
-            return RepoFileSystem.TryParseRebaseMarkerName(stem, out _, out _)
+            return RepoGroupMarkerName.TryParseRebase(stem, out _, out _)
                 ? new(RepoGroupEntryKind.RebaseMarker, name)
                 : new(RepoGroupEntryKind.Other, name);
         }
@@ -158,20 +167,24 @@ internal readonly record struct RepoGroupEntry(
 }
 
 /// <summary>
-/// The slot of a variant in a listing of its group (see <see cref="RepoGroupListing.GetSlot"/>).
+/// The slot of a variant, or of the main file, in a listing of its group (see <see cref="RepoGroupListing.GetSlot"/> and
+/// <see cref="RepoGroupListing.GetMainSlot"/>).
 /// </summary>
 /// <param name="Kind">What the slot holds.</param>
-/// <param name="Name">The name of the data file or alias in the slot; <see langword="null"/> if it holds neither.</param>
+/// <param name="Name">The name of the data file or alias in the slot; <see langword="null"/> if it holds neither. For a duplicate, the first of the
+/// two entries in ordinal order.</param>
 /// <param name="DataName">The name of the data file the variant resolves to: its own, or the one its alias names, for a variant that exists;
 /// <see langword="null"/> otherwise.</param>
 /// <param name="SourceVariantId">For an alias, the variant whose data file it names, or <see langword="null"/> for the main file.</param>
 /// <param name="SourceExtension">For an alias, the extension of the data file it names.</param>
+/// <param name="OtherName">For a duplicate, the second of the two entries in ordinal order; <see langword="null"/> otherwise.</param>
 internal readonly record struct RepoVariantSlot(
     RepoVariantSlotKind Kind,
     string? Name = null,
     string? DataName = null,
     string? SourceVariantId = null,
-    string? SourceExtension = null)
+    string? SourceExtension = null,
+    string? OtherName = null)
 {
     /// <summary>
     /// Gets a value indicating whether the variant exists: a data file, or an alias whose data file is there.
@@ -185,19 +198,31 @@ internal readonly record struct RepoVariantSlot(
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>The rule.</b> A group that has the whole-file delete marker does not exist (see <see cref="RepoGroups.List"/>). A variant that has a delete
-/// marker, <c>{variant}.del</c>, does not exist. Otherwise the variant is its data file <c>{variant}{ext}</c> or its alias
-/// <c>{variant}.{source}.{sourceExt}.alias</c>, which names the data file it resolves to; the source is <c>$main</c> or a variant ID, and an alias
-/// never names another alias. A data file that a retired variant left stays for as long as an alias names it, and is then that alias's backing
+/// <b>The rule.</b> A group that has the whole-file delete marker does not exist (see <see cref="RepoGroups.List(RepoLayout, Guid, List{string})"/>).
+/// A variant that has a delete marker, <c>{variant}.del</c>, does not exist. Otherwise the variant is its data file <c>{variant}{ext}</c> or its
+/// alias <c>{variant}.{source}.{sourceExt}.alias</c>, which names the data file it resolves to; the source is <c>$main</c> or a variant ID, and an
+/// alias never names another alias. A data file that a retired variant left stays for as long as an alias names it, and is then that alias's backing
 /// file and nothing else's (decision 30). Everything else of a retired variant, its delete marker last, and a format version 2 rebase marker, is
-/// leftover, which the tidy removes (see <see cref="RepoGroupTidy"/>).</para>
+/// leftover, which the tidy removes (see <see cref="RepoGroupTidy"/>) and no reader reads.</para>
 /// <para>
-/// <b>A reader lists the whole group once</b> and applies the rule to that listing, so it sees a delete marker without a second look. An alias whose
-/// data file is not in the listing is dangling only if a second listing shows the same alias with its data file still missing, as the fetch of
-/// format version 2.3 reads a slot until it is steady (see <see cref="ReadSteady"/>). With no promotion in format version 3 nothing renames an alias
-/// during a retirement, so only damage or another instance's change across a change of owner makes that second listing differ.</para>
+/// <b>What format version 2 leaves in a group is read as it stands</b> (the plan's section 12): its data files and aliases are the generation 0
+/// forms; a delete marker whose data file is still there is a retired variant; a retired source whose aliases were never promoted is the backing file
+/// of those aliases, hidden by its delete marker; a rebase marker, at any point of an interrupted promotion, is not read; and an alias that holds the
+/// bytes of a copy that a crash cut short is still an alias, since an alias is known by its name and not by its length. Format version 2 never
+/// leaves a data file and an alias of one variant, so every promotion that it left unfinished reads as one of those states.</para>
 /// <para>
-/// Two data files or aliases of one variant are damage, and reading that slot throws, as format version 2 does.</para>
+/// <b>A reader lists the whole group once</b> and applies the rule to that listing, so it sees a delete marker without a second look. A listing is
+/// not one moment, though: it reads the entries one after another while the group can change. So a slot that looks damaged in one listing, an alias
+/// whose data file is not in it or two entries of one variant, is damage only if the next listing shows the same, as the fetch of format version 2.3
+/// reads a slot until it is steady (see <see cref="ReadSteady"/>). An add makes a listing show either: it moves a data file in before the aliases that
+/// name it, so a listing can read the place of the data file before its move and the alias after its own; and it removes a malformed or dangling
+/// alias before it moves the new entry into that slot, so a listing can read the old entry before its removal and the new one after its move. The
+/// next listing starts after both were read, and shows the data file, or the new entry alone. With no promotion in format version 3 nothing renames
+/// or removes the data file of an alias that is not retired, so otherwise only damage, or another instance's change across a change of owner, makes
+/// two listings differ.</para>
+/// <para>
+/// <b>Nothing here throws for damage or raises anything:</b> a slot says what it holds, and the caller decides what to make of it and reports it (see
+/// <see cref="RepoGroupDamage"/>).</para>
 /// <para>
 /// One instance is reused for the listings of one operation, so that its lists are not allocated again. Not thread-safe.</para>
 /// </remarks>
@@ -206,13 +231,21 @@ internal sealed class RepoGroupListing
     private readonly List<string> _names = [];
     private readonly List<RepoGroupEntry> _entries = [];
 
-    // The names of the aliases that the listing before could not resolve, of the variants that a steady read was asked for.
-    private readonly HashSet<string> _previousUnresolved = new(StringComparer.Ordinal);
+    // The slots that a steady read cannot take a listing for steady on, in the listing before and in this one: aliases whose data file is not in the
+    // listing, and duplicates.
+    private HashSet<RepoVariantSlot> _previousUnsteady = [];
+    private HashSet<RepoVariantSlot> _unsteady = [];
 
     /// <summary>
     /// Gets the <see cref="FileId.Guid"/> of the file whose group was listed last.
     /// </summary>
     public Guid FileGuid { get; private set; }
+
+    /// <summary>
+    /// Gets or sets the test hook that is called with the file's GUID after each listing, so that a test can change the group between the listings of
+    /// a steady read as an operation that is under way would. <see langword="null"/> in all production use.
+    /// </summary>
+    internal Action<Guid>? ListedHook { get; set; }
 
     /// <summary>
     /// Gets what the last listing found where the group would be. Its entries are there only if it is <see cref="RepoGroupState.Live"/>.
@@ -230,82 +263,78 @@ internal sealed class RepoGroupListing
     public RepoGroupEntry this[int index] => _entries[index];
 
     /// <summary>
-    /// Lists the group of a file once, through <see cref="RepoGroups.List"/>, and reads its entries.
+    /// Lists the group of a file once, through <see cref="RepoGroups.List(RepoLayout, Guid, List{string})"/>, and reads its entries.
     /// </summary>
     /// <exception cref="IOException">The group is there and could not be listed.</exception>
-    public RepoGroupState Read(RepoGroups groups, Guid fileGuid)
+    public RepoGroupState Read(RepoLayout layout, Guid fileGuid)
     {
         FileGuid = fileGuid;
         _names.Clear();
         _entries.Clear();
 
-        State = groups.List(fileGuid, _names);
+        State = RepoGroups.List(layout, fileGuid, _names);
 
         foreach (string name in _names)
             _entries.Add(RepoGroupEntry.Parse(name));
 
+        ListedHook?.Invoke(fileGuid);
         return State;
     }
 
     /// <summary>
-    /// Lists the group of a file until the slots of the specified variants are steady: until every alias among them whose data file is not in a
-    /// listing was without it, under the same name, in the listing before. A listing in which every such alias resolves is the result at once.
+    /// Lists the group of a file until the slot of the main file and the slots of the specified variants are steady: until every one of them that
+    /// holds an alias whose data file is not in the listing, or two entries, held the same in the listing before. A listing in which none of them does
+    /// is the result at once.
     /// </summary>
+    /// <param name="layout">The layout of the repository.</param>
+    /// <param name="fileGuid">The <see cref="FileId.Guid"/> of the file.</param>
+    /// <param name="variantIds">The normalized IDs of the variants, or <see langword="null"/> for every variant that has an entry in the group.</param>
     /// <remarks>
+    /// <para>
     /// Every repeat means that the group changed between two listings, so there is no bound on them: only something that changes the group without
-    /// end keeps this going. After it, <see cref="GetSlot"/> answers <see cref="RepoVariantSlotKind.DanglingAlias"/> for an alias of those variants
-    /// whose data file is missing.
+    /// end keeps this going. After it, <see cref="GetSlot"/> answers <see cref="RepoVariantSlotKind.DanglingAlias"/> or
+    /// <see cref="RepoVariantSlotKind.Duplicate"/> for a slot of those variants only if the listing before held the same, and so does
+    /// <see cref="GetMainSlot"/> for two main files.</para>
+    /// <para>
+    /// The slot of the main file is read the same way because a listing can show two main files for a moment: the add of a file whose ID another
+    /// process has given a file already moves its main file into that file's group, and removes it again as soon as the move has succeeded (see
+    /// <see cref="RepoFileAdd"/>).</para>
     /// </remarks>
     /// <exception cref="IOException">The group is there and could not be listed.</exception>
-    public RepoGroupState ReadSteady(RepoGroups groups, Guid fileGuid, IEnumerable<string> variantIds)
+    public RepoGroupState ReadSteady(RepoLayout layout, Guid fileGuid, IEnumerable<string>? variantIds)
     {
-        _previousUnresolved.Clear();
-        bool hasPrevious = false;
+        _previousUnsteady.Clear();
 
         while (true)
         {
-            if (Read(groups, fileGuid) is not RepoGroupState.Live)
+            if (Read(layout, fileGuid) is not RepoGroupState.Live || CollectUnsteady(variantIds))
                 return State;
 
-            bool isSteady = true;
-
-            foreach (string variantId in variantIds)
-            {
-                var slot = GetSlot(variantId);
-
-                if (slot.Kind is RepoVariantSlotKind.DanglingAlias && !(hasPrevious && _previousUnresolved.Contains(slot.Name!)))
-                {
-                    isSteady = false;
-                    break;
-                }
-            }
-
-            if (isSteady)
-                return State;
-
-            _previousUnresolved.Clear();
-            hasPrevious = true;
-
-            foreach (string variantId in variantIds)
-            {
-                if (GetSlot(variantId) is { Kind: RepoVariantSlotKind.DanglingAlias } slot)
-                    _previousUnresolved.Add(slot.Name!);
-            }
+            (_previousUnsteady, _unsteady) = (_unsteady, _previousUnsteady);
         }
     }
 
     /// <summary>
-    /// Returns the name of the main file in the last listing, or <see langword="null"/> if there is none.
+    /// Returns what the slot of the main file holds in the last listing: <see cref="RepoVariantSlotKind.Data"/> with its name,
+    /// <see cref="RepoVariantSlotKind.Missing"/>, or <see cref="RepoVariantSlotKind.Duplicate"/> with the two main files of the listing whose names
+    /// come first in ordinal order. A listing of a group that is not <see cref="RepoGroupState.Live"/> holds nothing.
     /// </summary>
-    public string? GetMainName()
+    public RepoVariantSlot GetMainSlot()
     {
-        foreach (var entry in _entries)
+        int found = -1;
+        int other = -1;
+
+        for (int i = 0; i < _entries.Count; i++)
         {
-            if (entry.Kind is RepoGroupEntryKind.Main)
-                return entry.Name;
+            if (_entries[i].Kind is RepoGroupEntryKind.Main)
+                NoteEntry(i, ref found, ref other);
         }
 
-        return null;
+        if (found < 0)
+            return new(RepoVariantSlotKind.Missing);
+
+        string name = _entries[found].Name;
+        return other >= 0 ? new(RepoVariantSlotKind.Duplicate, name, OtherName: _entries[other].Name) : new(RepoVariantSlotKind.Data, name, name);
     }
 
     /// <summary>
@@ -325,14 +354,16 @@ internal sealed class RepoGroupListing
 
     /// <summary>
     /// Returns what the slot of a variant holds in the last listing, by the rule of the plan's 8.3. A listing of a group that is not
-    /// <see cref="RepoGroupState.Live"/> holds nothing.
+    /// <see cref="RepoGroupState.Live"/> holds nothing. A delete marker makes the variant <see cref="RepoVariantSlotKind.Retired"/> whatever else of it
+    /// is in the listing, two entries of it included. Of more entries than one, the slot names the two whose names come first in ordinal order,
+    /// whatever the order in which the file system lists them.
     /// </summary>
     /// <param name="variantId">The normalized variant ID.</param>
-    /// <exception cref="RepoCorruptedException">The variant has two data files or aliases in the listing.</exception>
     public RepoVariantSlot GetSlot(string variantId)
     {
         bool isRetired = false;
         int found = -1;
+        int other = -1;
 
         for (int i = 0; i < _entries.Count; i++)
         {
@@ -342,30 +373,19 @@ internal sealed class RepoGroupListing
                 continue;
 
             if (entry.Kind is RepoGroupEntryKind.DeleteMarker)
-            {
                 isRetired = true;
-            }
-            else if (found < 0)
-            {
-                found = i;
-            }
             else
-            {
-                // SEAM (the change-over of the public types): format version 2 raises the corruption event for a duplicate entry of a variant here. It
-                // is the call's own event (see RepoEvents).
-                throw new RepoCorruptedException(
-                    $"Multiple data files found for '{variantId}' in file group of file ID '{FileGuid:D}': '{_entries[found].Name}', '{entry.Name}'. " +
-                    $"This indicates repository corruption.");
-            }
+                NoteEntry(i, ref found, ref other);
         }
 
-        string? name = found < 0 ? null : _entries[found].Name;
-
         if (isRetired)
-            return new(RepoVariantSlotKind.Retired, name);
+            return new(RepoVariantSlotKind.Retired, found < 0 ? null : _entries[found].Name);
 
         if (found < 0)
             return new(RepoVariantSlotKind.Missing);
+
+        if (other >= 0)
+            return new(RepoVariantSlotKind.Duplicate, _entries[found].Name, OtherName: _entries[other].Name);
 
         var slot = _entries[found];
 
@@ -377,5 +397,75 @@ internal sealed class RepoGroupListing
             RepoGroupEntryKind.Alias => new(RepoVariantSlotKind.DanglingAlias, slot.Name, null, slot.AliasSourceVariantId, slot.AliasSourceExtension),
             _ => new(RepoVariantSlotKind.MalformedAlias, slot.Name),
         };
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> if the entry at the specified index is the first of the listing that belongs to its variant, so that a caller
+    /// that goes through the entries reads each variant once. An entry that belongs to no variant is never the first.
+    /// </summary>
+    public bool IsFirstOfItsVariant(int index)
+    {
+        if (_entries[index].VariantId is not { } variantId)
+            return false;
+
+        for (int i = 0; i < index; i++)
+        {
+            if (string.Equals(_entries[i].VariantId, variantId, StringComparison.Ordinal))
+                return false;
+        }
+
+        return true;
+    }
+
+    // Keeps, of the entries of one slot, the two whose names come first in ordinal order: the first of them in found and the second in other.
+    private void NoteEntry(int index, ref int found, ref int other)
+    {
+        string name = _entries[index].Name;
+
+        if (found < 0)
+        {
+            found = index;
+        }
+        else if (string.CompareOrdinal(name, _entries[found].Name) < 0)
+        {
+            other = found;
+            found = index;
+        }
+        else if (other < 0 || string.CompareOrdinal(name, _entries[other].Name) < 0)
+        {
+            other = index;
+        }
+    }
+
+    // Notes the slots of the last listing that it cannot be taken for steady on, and returns true if each of them was the same in the listing before.
+    private bool CollectUnsteady(IEnumerable<string>? variantIds)
+    {
+        _unsteady.Clear();
+        bool isSteady = NoteIfUnsteady(GetMainSlot());
+
+        if (variantIds is not null)
+        {
+            foreach (string variantId in variantIds)
+                isSteady &= NoteIfUnsteady(GetSlot(variantId));
+        }
+        else
+        {
+            for (int i = 0; i < _entries.Count; i++)
+            {
+                if (IsFirstOfItsVariant(i))
+                    isSteady &= NoteIfUnsteady(GetSlot(_entries[i].VariantId!));
+            }
+        }
+
+        return isSteady;
+    }
+
+    private bool NoteIfUnsteady(RepoVariantSlot slot)
+    {
+        if (slot.Kind is not (RepoVariantSlotKind.DanglingAlias or RepoVariantSlotKind.Duplicate))
+            return true;
+
+        _unsteady.Add(slot);
+        return _previousUnsteady.Contains(slot);
     }
 }

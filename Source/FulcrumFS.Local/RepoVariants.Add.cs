@@ -35,17 +35,24 @@ internal sealed partial class RepoVariants
     /// <item>The floor of free space (see <see cref="RepoOwner.EnsureFreeSpaceForAdd"/>), and the lock is made sure of.</item>
     /// <item>The locks of the variants it creates and of its source are taken, in ordinal order, and only if they are free.</item>
     /// <item>The group is read: the file must exist, no variant it creates may exist, and none may be retired and not yet tidied away; the source must
-    /// exist. A malformed or dangling alias in the slot of a variant it creates is an empty slot.</item>
+    /// exist. A malformed or dangling alias in the slot of a variant it creates is an empty slot. Two entries of one of those variants, or of the
+    /// source, fail the add.</item>
     /// <item>The pipelines run in working directories of their own, under no file lock, and their data files are flushed there.</item>
     /// <item>The lock is made sure of again, ownership is confirmed, and the file's lock is taken.</item>
     /// <item>Under it the group is read again. A variant that has come to exist, or an alias whose data file has gone, makes the add start again from
     /// its source. Then a touch is written for each variant it creates, a malformed or dangling alias in their slots is removed, and the files are
     /// moved in, which is the commit point. The group is tidied, and the file's lock given back.</item>
+    /// <item>What the owner has queued is raised, and then the damage that the add found in the group, as its own corruption event: a malformed or
+    /// dangling alias, or two entries of one variant, in a slot that it read (see <see cref="RepoEvents.RaiseOwnCorruption"/>). What a handler of the
+    /// latter throws comes out of an add that succeeded, which stands all the same.</item>
     /// </list>
     /// </remarks>
     /// <exception cref="ArgumentException">The pipeline's tree names a variant twice, or a variant ID is longer than a touch can carry
     /// (<see cref="TouchMarker.MaxVariantIdLength"/>). Nothing was done.</exception>
-    /// <exception cref="RepoFileNotFoundException">The file, or its source variant, does not exist.</exception>
+    /// <exception cref="RepoFileNotFoundException">The file, or its source variant, does not exist. A source that is a malformed or dangling alias does
+    /// not exist.</exception>
+    /// <exception cref="RepoCorruptedException">A variant that the add creates, or its source, has two entries in the group. Nothing was done.
+    /// </exception>
     /// <exception cref="InvalidOperationException">A variant that the add creates exists already.</exception>
     /// <exception cref="RepoVariantPendingCleanupException">A variant that the add creates is retired and its leftover has not been tidied away yet,
     /// which a later run does.</exception>
@@ -114,67 +121,95 @@ internal sealed partial class RepoVariants
         Func<ProgressValue, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
+        // The damage that the add finds in the group, each once, which it raises at its end as its own corruption event.
+        var found = new List<RepoGroupDamage>();
+        IReadOnlyList<RepoFileInfo>? result;
+
         try
         {
-            variantId = Utilities.VariantId.Normalize(variantId);
-            sourceVariantId = sourceVariantId is null ? null : Utilities.VariantId.Normalize(sourceVariantId);
-
-            var listing = new RepoGroupListing();
-
-            for (int restarts = 0; ; restarts++)
-            {
-                if (restarts > MaxRestarts)
-                {
-                    throw new IOException(
-                        $"File ID '{fileId}' kept changing under the add of variant '{variantId}', which started again {MaxRestarts} times and then gave " +
-                        $"up. Retry the operation.");
-                }
-
-                cancellationToken.ThrowIfCancellationRequested();
-
-                var pipeline = SelectPipeline(fileId, sourceVariantId, selector, listing);
-                var declared = GetDeclaredVariants(fileId.Guid, variantId, pipeline);
-
-                // A get-or-add whose variants all exist returns them from one read, with no lock. A read that finds a variant missing, or a slot that is
-                // not steady, goes on to take the locks.
-                if (mode is AddMode.GetOrAdd && TryGetExisting(fileId, declared, listing) is { } found)
-                    return found;
-
-                // The floor of free space: the first thing an add does before its pipeline writes anything to the working directory (decision 119).
-                _owner.EnsureFreeSpaceForAdd();
-                await _owner.EnsureLockAsync(cancellationToken).ConfigureAwait(false);
-
-                var attempt = await AddLockedAsync(fileId, variantId, sourceVariantId, pipeline, declared, mode, listing, progressCallback, cancellationToken)
-                    .ConfigureAwait(false);
-
-                if (!attempt.IsRestart)
-                    return attempt.Result;
-            }
+            result = await AddWithRestartsAsync(fileId, variantId, sourceVariantId, selector, mode, found, progressCallback, cancellationToken)
+                .ConfigureAwait(false);
         }
-        finally
+        catch
         {
             _owner.Events.RaiseQueued();
+            _owner.Events.RaiseOwnCorruption(found, isCallFailing: true);
+            throw;
+        }
+
+        _owner.Events.RaiseQueued();
+        _owner.Events.RaiseOwnCorruption(found, isCallFailing: false);
+
+        return result;
+    }
+
+    private async Task<IReadOnlyList<RepoFileInfo>?> AddWithRestartsAsync(
+        FileId fileId,
+        string variantId,
+        string? sourceVariantId,
+        IFileProcessingPipelineSelector selector,
+        AddMode mode,
+        List<RepoGroupDamage> found,
+        Func<ProgressValue, ValueTask>? progressCallback,
+        CancellationToken cancellationToken)
+    {
+        variantId = Utilities.VariantId.Normalize(variantId);
+        sourceVariantId = sourceVariantId is null ? null : Utilities.VariantId.Normalize(sourceVariantId);
+
+        var listing = new RepoGroupListing();
+
+        for (int restarts = 0; ; restarts++)
+        {
+            if (restarts > MaxRestarts)
+            {
+                throw new IOException(
+                    $"File ID '{fileId}' kept changing under the add of variant '{variantId}', which started again {MaxRestarts} times and then gave " +
+                    $"up. Retry the operation.");
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var pipeline = SelectPipeline(fileId, sourceVariantId, selector, listing, found);
+            var declared = GetDeclaredVariants(fileId.Guid, variantId, pipeline);
+
+            // A get-or-add whose variants all exist returns them from one read, with no lock. A read that finds a variant missing, or a slot that is
+            // not steady, goes on to take the locks.
+            if (mode is AddMode.GetOrAdd && TryGetExisting(fileId, declared, listing, found) is { } existing)
+                return existing;
+
+            // The floor of free space: the first thing an add does before its pipeline writes anything to the working directory (decision 119).
+            _owner.EnsureFreeSpaceForAdd();
+            await _owner.EnsureLockAsync(cancellationToken).ConfigureAwait(false);
+
+            var attempt = await AddLockedAsync(
+                fileId, variantId, sourceVariantId, pipeline, declared, mode, listing, found, progressCallback, cancellationToken).ConfigureAwait(false);
+
+            if (!attempt.IsRestart)
+                return attempt.Result;
         }
     }
 
     // The pipeline of the variant: the provider's, or the one that the selector chooses by the extension of the data file that the source resolves to,
     // which is read without a lock.
-    private FileProcessingPipeline SelectPipeline(FileId fileId, string? sourceVariantId, IFileProcessingPipelineSelector selector, RepoGroupListing listing)
+    private FileProcessingPipeline SelectPipeline(
+        FileId fileId, string? sourceVariantId, IFileProcessingPipelineSelector selector, RepoGroupListing listing, List<RepoGroupDamage> found)
     {
         if (selector is IFileProcessingPipelineProvider provider)
             return provider.GetPipeline();
 
-        if (listing.ReadSteady(_owner.Groups, fileId.Guid, sourceVariantId is null ? [] : [sourceVariantId]) is not RepoGroupState.Live)
+        if (listing.ReadSteady(_owner.Layout, fileId.Guid, sourceVariantId is null ? [] : [sourceVariantId]) is not RepoGroupState.Live)
             throw CreateFileNotFoundException(fileId);
 
-        var source = ResolveSource(fileId, sourceVariantId, listing);
+        var source = ResolveSource(fileId, sourceVariantId, listing, found);
         return selector.GetPipeline(source.Extension);
     }
 
-    // The infos of every declared variant if all of them exist, from a steady read of the group; otherwise null.
-    private List<RepoFileInfo>? TryGetExisting(FileId fileId, List<string> declared, RepoGroupListing listing)
+    // The infos of every declared variant if all of them exist, from a steady read of the group; otherwise null. A slot that holds a malformed or a
+    // dangling alias is one that does not exist here: the add under the locks reads it again and reports it. A slot that holds two entries fails the
+    // add here, as it does under the locks, before the add looks at the free space or waits for a lock.
+    private List<RepoFileInfo>? TryGetExisting(FileId fileId, List<string> declared, RepoGroupListing listing, List<RepoGroupDamage> found)
     {
-        if (listing.ReadSteady(_owner.Groups, fileId.Guid, declared) is not RepoGroupState.Live)
+        if (listing.ReadSteady(_owner.Layout, fileId.Guid, declared) is not RepoGroupState.Live)
             return null;
 
         var infos = new List<RepoFileInfo>(declared.Count);
@@ -182,6 +217,9 @@ internal sealed partial class RepoVariants
         foreach (string declaredId in declared)
         {
             var slot = listing.GetSlot(declaredId);
+
+            if (slot.Kind is RepoVariantSlotKind.Duplicate)
+                throw RepoGroupDamage.AddFromSlot(found, fileId, declaredId, slot)!.Value.CreateException();
 
             if (!slot.Exists)
                 return null;
@@ -192,18 +230,27 @@ internal sealed partial class RepoVariants
         return infos;
     }
 
-    // The data file that the source resolves to in the listing, with the variant whose data file it is and its extension: what an alias names.
-    private (IAbsoluteFilePath File, string RootVariantId, string Extension) ResolveSource(FileId fileId, string? sourceVariantId, RepoGroupListing listing)
+    // The data file that the source resolves to in the listing, with the variant whose data file it is and its extension: what an alias names. A source
+    // that holds damage is noted, for the add's own corruption event.
+    private (IAbsoluteFilePath File, string RootVariantId, string Extension) ResolveSource(
+        FileId fileId, string? sourceVariantId, RepoGroupListing listing, List<RepoGroupDamage> found)
     {
         if (sourceVariantId is null)
         {
-            string main = listing.GetMainName() ?? throw CreateFileNotFoundException(fileId);
-            var file = GetGroupFile(fileId.Guid, main);
+            var main = listing.GetMainSlot();
 
+            if (main.Kind is RepoVariantSlotKind.Duplicate)
+                throw RepoGroupDamage.AddFromSlot(found, fileId, null, main)!.Value.CreateException();
+
+            if (main.Kind is not RepoVariantSlotKind.Data)
+                throw CreateFileNotFoundException(fileId);
+
+            var file = GetGroupFile(fileId.Guid, main.Name!);
             return (file, FileRepoPaths.MainFileName, file.Extension);
         }
 
         var slot = listing.GetSlot(sourceVariantId);
+        var damage = RepoGroupDamage.AddFromSlot(found, fileId, sourceVariantId, slot);
 
         switch (slot.Kind)
         {
@@ -217,12 +264,13 @@ internal sealed partial class RepoVariants
                 return (GetGroupFile(fileId.Guid, slot.DataName!), slot.SourceVariantId ?? FileRepoPaths.MainFileName, slot.SourceExtension!);
 
             case RepoVariantSlotKind.DanglingAlias:
-                // SEAM (the change-over of the public types): the corruption event of a dangling alias is the call's own.
                 throw new RepoFileNotFoundException($"File ID '{fileId}' source variant '{sourceVariantId}' alias points to missing data file.");
 
+            case RepoVariantSlotKind.Duplicate:
+                throw damage!.Value.CreateException();
+
             default:
-                // Missing, retired, or a malformed alias, whose corruption event is the call's own as well (SEAM, the change-over of the public types). A
-                // retired source does not exist: it is unreadable from the moment it is retired (decision 66).
+                // Missing, retired, or a malformed alias. A retired source does not exist: it is unreadable from the moment it is retired (decision 66).
                 throw new RepoFileNotFoundException($"File ID '{fileId}' or its source variant '{sourceVariantId}' was not found.");
         }
     }
@@ -236,6 +284,7 @@ internal sealed partial class RepoVariants
         List<string> declared,
         AddMode mode,
         RepoGroupListing listing,
+        List<RepoGroupDamage> found,
         Func<ProgressValue, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
@@ -261,25 +310,29 @@ internal sealed partial class RepoVariants
 
         try
         {
-            if (listing.ReadSteady(_owner.Groups, fileGuid, lockIds) is not RepoGroupState.Live)
+            if (listing.ReadSteady(_owner.Layout, fileGuid, lockIds) is not RepoGroupState.Live)
                 throw CreateGroupNotFoundException(fileId);
 
-            // The slots of the variants that the add creates: those that exist are kept by a get-or-add and collide otherwise, and a malformed or
-            // dangling alias is an empty slot whose alias is removed before the move.
+            // The slots of the variants that the add creates: those that exist are kept by a get-or-add and collide otherwise, a malformed or dangling
+            // alias is an empty slot whose alias is removed before the move, and two entries fail the add before anything is written. The damage is
+            // noted for the add's own corruption event.
             Dictionary<string, RepoVariantSlot>? existing = null;
             List<string>? broken = null;
 
             foreach (string declaredId in declared)
             {
                 var slot = listing.GetSlot(declaredId);
+                var damage = RepoGroupDamage.AddFromSlot(found, fileId, declaredId, slot);
 
                 switch (slot.Kind)
                 {
                     case RepoVariantSlotKind.Retired:
                         throw CreatePendingCleanupException(fileId, declaredId, listing);
 
+                    case RepoVariantSlotKind.Duplicate:
+                        throw damage!.Value.CreateException();
+
                     case RepoVariantSlotKind.MalformedAlias or RepoVariantSlotKind.DanglingAlias:
-                        // SEAM (the change-over of the public types): the corruption event of a malformed or dangling alias is the call's own.
                         (broken ??= []).Add(slot.Name!);
                         break;
 
@@ -301,7 +354,7 @@ internal sealed partial class RepoVariants
                 }
             }
 
-            var source = ResolveSource(fileId, sourceVariantId, listing);
+            var source = ResolveSource(fileId, sourceVariantId, listing, found);
             var add = new RepoVariantAdd(_owner, fileId, progressCallback, cancellationToken);
 
             try
@@ -341,6 +394,8 @@ internal sealed partial class RepoVariants
 
                     StepHook?.Invoke(RepoVariantStep.AddTouched, fileGuid);
 
+                    // A broken alias that something outside the library holds open can stay listed after this, where the file system removes a
+                    // name only once its last handle is closed: the slot then reads as two entries until that handle is closed.
                     if (broken is not null)
                     {
                         foreach (string name in broken)
@@ -374,7 +429,7 @@ internal sealed partial class RepoVariants
     // file that one of its aliases names has gone, so that what the pipelines made of the old source says nothing about the new one.
     private bool CheckLocked(FileId fileId, RepoVariantAdd add, List<string>? broken, RepoGroupListing listing)
     {
-        if (listing.Read(_owner.Groups, fileId.Guid) is not RepoGroupState.Live)
+        if (listing.Read(_owner.Layout, fileId.Guid) is not RepoGroupState.Live)
             throw CreateGroupNotFoundException(fileId);
 
         foreach (var (variantId, name) in add.GetExistingEntries())
@@ -387,8 +442,11 @@ internal sealed partial class RepoVariants
         {
             var slot = listing.GetSlot(entry.VariantId);
 
-            if (slot.Kind is not RepoVariantSlotKind.Missing && !(broken is not null && slot.Name is not null && broken.Contains(slot.Name) && !slot.Exists))
+            if (slot.Kind is not RepoVariantSlotKind.Missing && !(slot.Kind is RepoVariantSlotKind.MalformedAlias or RepoVariantSlotKind.DanglingAlias &&
+                broken is not null && broken.Contains(slot.Name!)))
+            {
                 return false;
+            }
 
             if (entry.IsAlias && !listing.HasDataFile(entry.Target) && !IsNewDataFile(add, entry.Target))
                 return false;
