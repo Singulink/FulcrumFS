@@ -138,6 +138,21 @@ internal sealed class RepoOwnerOptions
     public long MinimumFreeSpace { get; init; } = DefaultMinimumFreeSpace;
 
     /// <summary>
+    /// Gets a value indicating whether the owner upgrades a repository of format version 1 or 2 that it opens to format version 3, in place (see
+    /// <see cref="RepoUpgrade"/>). The default is <see langword="false"/>: such a repository is refused, and nothing in it is changed.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// An upgrade that is under way is always carried on, whatever this says: the repository is of format version 3 already, no library of an earlier
+    /// format opens it, and only finishing the upgrade makes it usable by an instance that is not allowed to upgrade.</para>
+    /// <para>
+    /// SEAM (the change-over of the public types): this is what <see cref="FileRepoOptions.MinimumFormatVersion"/> says. Whoever builds the public
+    /// options sets it from there: <see langword="true"/> for format version 3 or the latest, which a repository of version 3 requires, so that the
+    /// host says once that it no longer needs the repository to stay readable by FulcrumFS 2.x. The message of the refusal names that option.</para>
+    /// </remarks>
+    public bool AllowUpgrade { get; init; }
+
+    /// <summary>
     /// Throws if a setting is out of range.
     /// </summary>
     public void Validate()

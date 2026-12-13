@@ -49,6 +49,13 @@ internal enum RepoOwnerNoticeKind
     /// each time the length passes the size, and not again until a run has brought it back under.
     /// </summary>
     HousekeepingOverdue,
+
+    /// <summary>
+    /// An upgrade read a committed journal of format version 2 in the cleanup directory that failed validation. Its well-formed lines were written as
+    /// a lost file, so that its files are indeterminate and not unaccounted for, and the journal was removed. <see cref="RepoOwnerNotice.CleanupEntry"/>
+    /// names it.
+    /// </summary>
+    DamagedCleanupJournal,
 }
 
 /// <summary>
@@ -100,6 +107,12 @@ internal readonly struct RepoOwnerNotice
     public JournalWaitingFileName WaitingFile { get; private init; }
 
     /// <summary>
+    /// Gets the name of the entry of the cleanup directory of format version 2, for <see cref="RepoOwnerNoticeKind.DamagedCleanupJournal"/>;
+    /// <see langword="null"/> otherwise.
+    /// </summary>
+    public string? CleanupEntry { get; private init; }
+
+    /// <summary>
     /// Gets the failure of the read, for the notices about a file that could not be read; <see langword="null"/> otherwise.
     /// </summary>
     public Exception? Error { get; }
@@ -145,6 +158,11 @@ internal readonly struct RepoOwnerNotice
     {
         return new(RepoOwnerNoticeKind.HousekeepingOverdue) { Overdue = overdue };
     }
+
+    internal static RepoOwnerNotice ForDamagedCleanupJournal(string cleanupEntry)
+    {
+        return new(RepoOwnerNoticeKind.DamagedCleanupJournal) { CleanupEntry = cleanupEntry };
+    }
 }
 
 /// <summary>
@@ -155,7 +173,9 @@ internal readonly struct RepoOwnerNotice
 /// <see cref="IsFirstSession"/>; and the warning about indeterminate files that are unresolved, from
 /// <see cref="JournalSessionStartResult.LostFiles"/> and <see cref="JournalSessionStartResult.OldestLostFileAge"/>, when the count crosses the
 /// threshold; and <c>HousekeepingOverdue</c>, from the time of the last completed run that the repository records
-/// (<see cref="HousekeepingOverdue"/>). The files of the journal that the start found damaged are notices of their own, queued before this one.
+/// (<see cref="HousekeepingOverdue"/>). The files of the journal that the start found damaged are notices of their own, queued before this one. So
+/// are the committed journals of format version 2 that an upgrade made before the start found damaged; what the upgrade did is in
+/// <see cref="Upgrade"/>.
 /// </remarks>
 internal sealed class RepoSessionStart
 {
@@ -166,7 +186,8 @@ internal sealed class RepoSessionStart
         int tempEntriesLeft,
         bool isCleanupCutShort = false,
         DateTimeOffset? lastCompletedRun = null,
-        DateTimeOffset utcNow = default)
+        DateTimeOffset utcNow = default,
+        RepoUpgradeResult? upgrade = null)
     {
         Number = number;
         SessionId = sessionId;
@@ -174,6 +195,7 @@ internal sealed class RepoSessionStart
         TempEntriesLeft = tempEntriesLeft;
         IsCleanupCutShort = isCleanupCutShort;
         LastCompletedRun = lastCompletedRun;
+        Upgrade = upgrade;
 
         if (lastCompletedRun is { } lastRun && utcNow - lastRun > RepoHousekeepingSchedule.OverdueAge)
             HousekeepingOverdue = new(RepoHousekeepingOverdueReason.LastRunTooOld, lastRun, null);
@@ -228,6 +250,12 @@ internal sealed class RepoSessionStart
     /// is in the working directory and takes space until a run clears it.
     /// </summary>
     public bool IsCleanupCutShort { get; }
+
+    /// <summary>
+    /// Gets what the upgrade that the take made before this start did, or <see langword="null"/> if the repository needed none: it was of format
+    /// version 3 with no upgrade under way. An upgrade that left entries it could not convert yet is not complete, and the next take carries it on.
+    /// </summary>
+    public RepoUpgradeResult? Upgrade { get; }
 
     /// <summary>
     /// Gets a value indicating whether the start left something that it could not finish and that a run has to try again soon: a rollback that

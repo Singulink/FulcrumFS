@@ -185,7 +185,7 @@ internal sealed class RepoLayout
     {
         if (IsRepository)
         {
-            // Nothing is created in a repository of another format version, or in one that an upgrade or a detach has not finished with.
+            // Nothing is created in a repository of another format version, or in one that a detach has not finished with.
             ReadInfoFile();
         }
         else
@@ -203,21 +203,22 @@ internal sealed class RepoLayout
     }
 
     /// <summary>
-    /// Reads the info file and makes sure that it describes a repository that an instance of this library can own: of format version 3, with no upgrade
-    /// and no detach under way.
+    /// Reads the info file and makes sure that it describes a repository that an instance of this library can own: of format version 3, with no detach
+    /// under way. An upgrade may be under way: the owner carries it on before it gets here (see <see cref="RepoUpgrade"/>), and one that is still under
+    /// way has left entries that it could not convert yet, which do not keep the repository from being used.
     /// </summary>
     /// <exception cref="DirectoryNotFoundException">The base directory does not exist or is not a repository.</exception>
     /// <exception cref="InvalidDataException">The info file is malformed.</exception>
-    /// <exception cref="NotSupportedException">The repository has another format version, or an upgrade or a detach of it is under way, neither of which
-    /// is built yet (see the remarks).</exception>
+    /// <exception cref="NotSupportedException">The repository has another format version, or a detach of it is under way, which is not built yet (see
+    /// the remarks).</exception>
     /// <remarks>
     /// <para>
-    /// <b>Open (to settle with the owner of the project).</b> Three refusals here stand in for work of later slices and are the smallest thing that is
+    /// <b>Open (to settle with the owner of the project).</b> Three refusals here stand in for work of later slices or are the smallest thing that is
     /// safe meanwhile:</para>
     /// <list type="bullet">
-    /// <item>A repository of format version 1 or 2 is refused. The change-over of the public types converts it in place (section 12 of the plan).</item>
-    /// <item>A repository whose info file says that an upgrade or a detach is under way is refused. Whoever builds the upgrade and the detach resumes
-    /// them here instead.</item>
+    /// <item>A repository of format version 1 or 2 is refused. The owner upgrades one before it reads the info file here, if it is allowed to, and
+    /// refuses it with a message of its own if not.</item>
+    /// <item>A repository whose info file says that a detach is under way is refused. Whoever builds the detach resumes it here instead.</item>
     /// <item>A repository of a newer format version is refused whatever its <c>clean-compat-version</c> says, because the info file of a newer
     /// version is not interpreted beyond its versions, and an owner has to know whether a backup policy is attached.</item>
     /// </list>
@@ -225,6 +226,32 @@ internal sealed class RepoLayout
     /// Whether a policy that the info file says is attached can be read from <c>backup/policy</c> is not checked: nothing reads a policy yet.</para>
     /// </remarks>
     public InfoFile ReadInfoFile()
+    {
+        var info = ReadAnyInfoFile();
+
+        if (info.Versions.Format != InfoFile.SupportedVersion)
+        {
+            throw new NotSupportedException(
+                $"The FulcrumFS repository at '{BaseDirectory.PathDisplay}' has format version {info.Versions.Format}. Only format version " +
+                $"{InfoFile.SupportedVersion} can be opened by this type.");
+        }
+
+        if (info.IsDetaching)
+        {
+            throw new NotSupportedException(
+                $"The FulcrumFS repository at '{BaseDirectory.PathDisplay}' has a detach under way, which this type cannot resume.");
+        }
+
+        return info;
+    }
+
+    /// <summary>
+    /// Reads the info file of a repository of any format version that this library reads, 1 to 3, with no look at its flags: what an upgrade reads.
+    /// </summary>
+    /// <exception cref="DirectoryNotFoundException">The base directory does not exist or is not a repository.</exception>
+    /// <exception cref="InvalidDataException">The info file is malformed.</exception>
+    /// <exception cref="NotSupportedException">The repository has a format version newer than this library supports.</exception>
+    public InfoFile ReadAnyInfoFile()
     {
         InfoFileReadResult result;
 
@@ -251,23 +278,7 @@ internal sealed class RepoLayout
                 throw new InvalidDataException($"The info file of the FulcrumFS repository at '{BaseDirectory.PathDisplay}' cannot be read: {result.Problem}");
         }
 
-        var info = result.File!;
-
-        if (info.Versions.Format != InfoFile.SupportedVersion)
-        {
-            throw new NotSupportedException(
-                $"The FulcrumFS repository at '{BaseDirectory.PathDisplay}' has format version {info.Versions.Format}. Only format version " +
-                $"{InfoFile.SupportedVersion} can be opened by this type.");
-        }
-
-        if (info.IsUpgrading || info.IsDetaching)
-        {
-            throw new NotSupportedException(
-                $"The FulcrumFS repository at '{BaseDirectory.PathDisplay}' has an {(info.IsUpgrading ? "upgrade" : "detach")} under way, which this " +
-                "type cannot resume.");
-        }
-
-        return info;
+        return result.File!;
     }
 
     /// <summary>

@@ -58,7 +58,8 @@ internal sealed partial class RepoOwner
     /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
     /// <exception cref="DirectoryNotFoundException">The base directory is not a repository. It is thrown only as the inner exception of a
     /// <see cref="TimeoutException"/>, because a volume that is away looks the same.</exception>
-    /// <exception cref="NotSupportedException">The repository cannot be owned by this library (see <see cref="RepoLayout.ReadInfoFile"/>).</exception>
+    /// <exception cref="NotSupportedException">The repository cannot be owned by this library (see <see cref="RepoLayout.ReadInfoFile"/>), or is of
+    /// format version 1 or 2 and <see cref="RepoOwnerOptions.AllowUpgrade"/> is not set.</exception>
     /// <exception cref="InvalidDataException">The info file is malformed.</exception>
     public ValueTask EnsureLockAsync(CancellationToken cancellationToken = default)
     {
@@ -135,6 +136,11 @@ internal sealed partial class RepoOwner
     /// <b>A take that was under way and was not asked to create is not this caller's</b> when <paramref name="create"/> is set. If it comes to
     /// hold the lock, the repository is there and is open. If it fails, what it failed with is not thrown and not waited after: the caller's own
     /// take, which creates, is made at once. The bound covers the wait for the one and the other.</para>
+    /// <para>
+    /// <b>An upgrade is waited for past the bound.</b> A take upgrades a repository of format version 1 or 2 if
+    /// <see cref="RepoOwnerOptions.AllowUpgrade"/> is set, and carries an upgrade that is under way on (see <see cref="RepoUpgrade"/>). If the bound
+    /// runs out while a take is upgrading, the open waits for that take, and then for the lock as at first, with a new bound. An operation does not:
+    /// it times out, and the take goes on.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException"><paramref name="create"/> is set and the base directory contains content that does not belong to a
     /// repository. Thrown at once.</exception>
@@ -143,8 +149,8 @@ internal sealed partial class RepoOwner
     /// <exception cref="IOException">Another instance held the repository lock, or another I/O error occurred, at the last take that finished within
     /// the usual access wait.</exception>
     /// <exception cref="TimeoutException">No take finished within the usual access wait.</exception>
-    /// <exception cref="NotSupportedException">The repository cannot be owned by this library (see <see cref="RepoLayout.ReadInfoFile"/>). Thrown at
-    /// once.</exception>
+    /// <exception cref="NotSupportedException">The repository cannot be owned by this library (see <see cref="RepoLayout.ReadInfoFile"/>), or is of
+    /// format version 1 or 2 and <see cref="RepoOwnerOptions.AllowUpgrade"/> is not set. Thrown at once.</exception>
     /// <exception cref="InvalidDataException">The info file is malformed. Thrown at once.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled while the caller waited.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
@@ -153,7 +159,41 @@ internal sealed partial class RepoOwner
         cancellationToken.ThrowIfCancellationRequested();
         Volatile.Write(ref _lastAccessTimestamp, _time.GetTimestamp());
 
-        ThrowUnlessOpened(await WaitForTakeAsync(_options.AccessWait, create, tryAgain: true, cancellationToken).ConfigureAwait(false));
+        var result = await WaitForTakeAsync(_options.AccessWait, create, tryAgain: true, cancellationToken).ConfigureAwait(false);
+
+        // An upgrade is not bounded by the access wait: it converts the whole cleanup directory of format version 2. An open that runs out of time
+        // while a take upgrades waits for that take, and then waits again as at first, so that a host that opens the repository at startup finds it
+        // upgraded when the open returns. A take that stops part way, at a failure or a dispose, is carried on by the next take.
+        while (result.Status is RepoLockStatus.TimedOut && await WaitForUpgradeAsync(cancellationToken).ConfigureAwait(false))
+            result = await WaitForTakeAsync(_options.AccessWait, create, tryAgain: true, cancellationToken).ConfigureAwait(false);
+
+        ThrowUnlessOpened(result);
+    }
+
+    // Waits for the take that is under way if it is upgrading the repository, and returns false at once if not. A dispose of the instance ends the
+    // wait, as it ends that take at its next entry.
+    private async ValueTask<bool> WaitForUpgradeAsync(CancellationToken cancellationToken)
+    {
+        Task? take;
+
+        lock (_sync)
+            take = GetUpgradingTakeLocked();
+
+        if (take is null)
+            return false;
+
+        using var waitCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+
+        try
+        {
+            await take.WaitAsync(waitCancellation.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Disposed: the wait that follows says so.
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -322,11 +362,13 @@ internal sealed partial class RepoOwner
     // stops closes what it opened.
     //
     // What that covers, exactly. The write of a session ID is what makes every other instance start over, and the journal's first change is
-    // what ends the transactions in memory, so those two are never begun for an instance that is disposed. Two stretches are not looked at:
+    // what ends the transactions in memory, so those two are never begun for an instance that is disposed. An upgrade of a repository of format
+    // version 1 or 2 looks at the cancellation before each entry it converts, and one that stops is carried on by the next take. Two stretches
+    // are not looked at:
     //
-    // - Between the look after the lock file is opened and the write of the session ID, the take creates or repairs the layout if it was asked
-    //   to, reads the info file, makes sure of the directories and opens the session file, which creates it empty if it is missing. None of that
-    //   writes an ID or touches the journal, and all of it is under the lock, which the take holds exclusively.
+    // - Between the upgrade and the write of the session ID, the take creates or repairs the layout if it was asked to, reads the info file,
+    //   makes sure of the directories and opens the session file, which creates it empty if it is missing. None of that writes an ID or touches
+    //   the journal, and all of it is under the lock, which the take holds exclusively.
     // - Once the journal's session start has made its first change, it goes on to put its carry in place and to finish the rollbacks of that
     //   carry whatever the token says, until one of its waits observes the token or it returns to the look that follows it here. By then the
     //   session ID is written, so any other instance starts over in any case, and the take still holds the lock, so nobody else is in the
@@ -374,11 +416,23 @@ internal sealed partial class RepoOwner
             else if (!Layout.IsRepository)
                 Layout.ReadInfoFile();
 
+            RefuseUpgradeBeforeTheLock();
+
             cancellationToken.ThrowIfCancellationRequested();
             lockFile = RepoLockFile.Open(Layout.LockFilePath);
             _takeHasLock = true;
             StepHook?.Invoke(RepoOwnerStep.LockOpened);
             cancellationToken.ThrowIfCancellationRequested();
+
+            // 1. Stop a run that is in progress, and wait for it to return. The next one starts from the state on disk. Nothing bounds this wait but
+            //    the run, which observes its cancellation; the callers of the take are bounded by their own waits. It is the first step of the
+            //    session start (the plan's 5.5), made here because an upgrade that is carried on writes into the journal directory, where a run of
+            //    the session that has just ended would still remove temporary files and empty day folders.
+            await StopRunAsync().ConfigureAwait(false);
+
+            // A repository of format version 1 or 2 is upgraded, or refused, and an upgrade that is under way carried on, before anything else
+            // reads the info file. What the upgrade did is handed on with what the session start finds.
+            var upgrade = Upgrade(cancellationToken);
 
             if (create)
                 Layout.CreateOrRepair(_time.GetUtcNow().UtcDateTime);
@@ -391,11 +445,7 @@ internal sealed partial class RepoOwner
             long began = _time.GetTimestamp();
 
             // Every take starts a new session, in the order of the plan's 5.5. There is no session to go on with: the lock is given up only when
-            // the session has ended. So the take never reads the session file, whatever it holds.
-
-            // 1. Stop a run that is in progress, and wait for it to return. The next one starts from the state on disk. Nothing bounds this wait but
-            //    the run, which observes its cancellation; the callers of the take are bounded by their own waits.
-            await StopRunAsync().ConfigureAwait(false);
+            // the session has ended. So the take never reads the session file, whatever it holds. Step 1 was made above.
 
             // 2. Write and flush a new session ID, always a new value. From here every other instance's ownership check reads a value it did not
             //    write, and fails, even if this start never finishes. A write that fails, or whose outcome is not known, fails the take, which is
@@ -410,7 +460,7 @@ internal sealed partial class RepoOwner
             session = null;
 
             // 3 to 9. What the start found is queued, and a run noted as due, by the start itself, before it is noted as finished.
-            await StartSessionAsync(hold, info, tookAt, cancellationToken).ConfigureAwait(false);
+            await StartSessionAsync(hold, info, tookAt, upgrade, cancellationToken).ConfigureAwait(false);
 
             StepHook?.Invoke(RepoOwnerStep.TakeCompleting);
 
@@ -478,7 +528,7 @@ internal sealed partial class RepoOwner
     // longer than that would make the first operation after an open time out. What is never cut short is the move of each group out of the files
     // directory, which is what makes its file go for every reader. What is left to delete is in the working directory, and the next run, which
     // the start makes due sooner for it, clears that.
-    private async ValueTask StartSessionAsync(Hold hold, InfoFile info, long tookAt, CancellationToken cancellationToken)
+    private async ValueTask StartSessionAsync(Hold hold, InfoFile info, long tookAt, RepoUpgradeResult? upgrade, CancellationToken cancellationToken)
     {
         // The reading of the clock at which the deleting stops. The time is counted in the clock's own units, and never runs past what a reading holds.
         double cleanupTicks = _sessionStartCleanupWait.TotalSeconds * _time.TimestampFrequency;
@@ -533,12 +583,13 @@ internal sealed partial class RepoOwner
         // plan's 7.7). Whatever the file holds that is not such a time counts as none, and costs one early run.
         var utcNow = _time.GetUtcNow();
         var lastCompletedRun = RepoLastRunFile.Read(Layout.LastRunFilePath, utcNow);
-        var sessionStart = new RepoSessionStart(number, hold.SessionId, journal, tempEntriesLeft, isCleanupCutShort, lastCompletedRun, utcNow);
+        var sessionStart = new RepoSessionStart(number, hold.SessionId, journal, tempEntriesLeft, isCleanupCutShort, lastCompletedRun, utcNow, upgrade);
 
         // The count of the lost files is judged here, where it is made, and not where the notice is raised: takes are made one after the other.
         Events.NoteLostFiles(journal.LostFiles, journal.OldestLostFileAge);
 
         EnqueueSessionStart(sessionStart);
+        NoteUpgradeHandedOn();
         Volatile.Write(ref _lastSessionStart, sessionStart);
         NoteRunDue(sessionStart.LeftUnfinishedWork ? RepoRunDue.SessionStarted | RepoRunDue.SessionStartLeftWork : RepoRunDue.SessionStarted);
 

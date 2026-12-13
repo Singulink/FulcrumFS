@@ -158,7 +158,6 @@ public sealed class RepoOwnerSessionTests
     [TestMethod]
     [DataRow("version=2\nread-compat-version=1\nclean-compat-version=2\ncreated=2026-01-01T00:00:00.0000000Z\n", typeof(NotSupportedException))]
     [DataRow("version=4\nread-compat-version=3\nclean-compat-version=3\n", typeof(NotSupportedException))]
-    [DataRow("version=3\nread-compat-version=3\nclean-compat-version=3\nid=0f8fad5b-d9cb-469f-a165-70867728950e\nupgrading=true\n", typeof(NotSupportedException))]
     [DataRow("version=3\nread-compat-version=3\nclean-compat-version=3\nid=0f8fad5b-d9cb-469f-a165-70867728950e\ndetaching=true\n", typeof(NotSupportedException))]
     [DataRow("version=3\nread-compat-version=3\nclean-compat-version=3\nid=not-an-id\n", typeof(InvalidDataException))]
     [DataRow("this is not an info file\n", typeof(InvalidDataException))]

@@ -106,9 +106,9 @@ internal sealed class RepoEvents
 
     /// <summary>
     /// Gets or sets the handler of a report of a file of the journal that holds damage or cannot be read: a segment or a carry, a lost file or a
-    /// waiting file (see <see cref="RepoOwnerNotice.Kind"/>, which is never <see cref="RepoOwnerNoticeKind.SessionStarted"/> or
-    /// <see cref="RepoOwnerNoticeKind.HousekeepingOverdue"/> here). Such a report is
-    /// queued, and an exception from the handler is listed in the next run's result.
+    /// waiting file, or a committed journal of format version 2 that an upgrade found damaged (see <see cref="RepoOwnerNotice.Kind"/>, which is never
+    /// <see cref="RepoOwnerNoticeKind.SessionStarted"/> or <see cref="RepoOwnerNoticeKind.HousekeepingOverdue"/> here). Such a report is queued, and
+    /// an exception from the handler is listed in the next run's result.
     /// </summary>
     /// <remarks>
     /// SEAM (the change-over of the public types): the corruption that a call finds itself in a group (a fetch, an add, a rollback, a variant
@@ -123,6 +123,18 @@ internal sealed class RepoEvents
     /// how many of the instance's transactions ended with the session before, abandoned or lost, and what the start made of the journal.
     /// </summary>
     public Action<RepoSessionStart>? SessionRestarted { get; set; }
+
+    /// <summary>
+    /// Gets or sets the handler of the report of an upgrade of a repository of format version 1 or 2 (the plan's section 12), which the take that made
+    /// it hands on with what the session start that followed it found (see <see cref="RepoSessionStart.Upgrade"/>). It is raised for every take that
+    /// upgraded or carried an upgrade on, before the events of that session start, the first session's included.
+    /// </summary>
+    /// <remarks>
+    /// SEAM (the change-over of the public types): what the public repository surfaces of it, which is at least whether the upgrade is complete and
+    /// the entries it left, so that a host can see that something keeps the cleanup directory, the unrecognized entries among them. The damaged
+    /// committed journals are reported through <see cref="CorruptionDetected"/> as well, as their own notices.
+    /// </remarks>
+    public Action<RepoUpgradeResult>? RepositoryUpgraded { get; set; }
 
     /// <summary>
     /// Gets or sets the handler of the warning that indeterminate files are unresolved (the plan's 5.6): the number of lost files is at or over
@@ -360,6 +372,9 @@ internal sealed class RepoEvents
     // What a session start found. The files of its input that it found damaged are notices of their own.
     private void RaiseSessionStart(RepoSessionStart sessionStart, ref List<Exception>? thrown)
     {
+        if (sessionStart.Upgrade is { } upgrade)
+            Raise(RepositoryUpgraded, upgrade, ref thrown);
+
         if (!sessionStart.IsFirstSession)
             Raise(SessionRestarted, sessionStart, ref thrown);
 

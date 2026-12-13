@@ -834,9 +834,9 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     // what an ownership check does (see ConfirmOwnership).
     // What a file is queued under: the kind of the report and the name of the file. A notice holds one name, and the others are the default.
     private readonly record struct FileNoticeKey(
-        RepoOwnerNoticeKind Kind, JournalFileName JournalFile, JournalLostFileName LostFile, JournalWaitingFileName WaitingFile)
+        RepoOwnerNoticeKind Kind, JournalFileName JournalFile, JournalLostFileName LostFile, JournalWaitingFileName WaitingFile, string? CleanupEntry)
     {
-        public FileNoticeKey(RepoOwnerNotice notice) : this(notice.Kind, notice.JournalFile, notice.LostFile, notice.WaitingFile) { }
+        public FileNoticeKey(RepoOwnerNotice notice) : this(notice.Kind, notice.JournalFile, notice.LostFile, notice.WaitingFile, notice.CleanupEntry) { }
     }
 
     private sealed class Hold(RepoOwner owner, RepoLockFile lockFile, SessionFile session, Guid sessionId, long confirmedTimestamp) : IJournalLockHold

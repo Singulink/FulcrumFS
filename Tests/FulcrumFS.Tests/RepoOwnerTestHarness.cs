@@ -50,10 +50,12 @@ internal sealed class RepoOwnerTestHarness
     //
     // The floor of free space is off unless a test sets one, so that no test depends on how full the volume of the machine is. The removal rule is
     // Manual unless a test gives one: nothing is removed that a test did not ask for. So is the schedule: no run is made that a test did not ask for.
+    //
+    // A repository of format version 1 or 2 is upgraded only by an owner that the test allows to.
     public RepoOwner NewOwner(
         IAbsoluteDirectoryPath? baseDirectory = null, TimeSpan? accessWait = null, TimeSpan? sessionStartCleanupWait = null,
         TimeSpan? takeRetryDelay = null, long minimumFreeSpace = 0, JournalEngineOptions? journal = null, RepoRemovalRule? removalRule = null,
-        IRepoIndeterminateFileResolver? resolver = null, RepoHousekeepingSchedule? schedule = null)
+        IRepoIndeterminateFileResolver? resolver = null, RepoHousekeepingSchedule? schedule = null, bool allowUpgrade = false)
     {
         var options = new RepoOwnerOptions
         {
@@ -67,6 +69,7 @@ internal sealed class RepoOwnerTestHarness
             HealthCheckInterval = TimeSpan.FromHours(1),
             MinimumFreeSpace = minimumFreeSpace,
             Journal = journal,
+            AllowUpgrade = allowUpgrade,
         };
 
         return new RepoOwner(baseDirectory ?? BaseDirectory, Time, options);
