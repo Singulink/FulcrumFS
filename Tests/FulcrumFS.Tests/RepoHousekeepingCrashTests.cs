@@ -122,6 +122,7 @@ public sealed class RepoHousekeepingCrashTests
         RepoHousekeepingStep.LostFileResolving or
         RepoHousekeepingStep.ResolutionMoving or
         RepoHousekeepingStep.Resolved or
+        RepoHousekeepingStep.ResolvedLostFileDeleting or
         RepoHousekeepingStep.FlaggedLostFileDeleting);
 
     // Makes the workload, makes the run, which is interrupted at the specified point if one is given, moves the clock, lets the repository

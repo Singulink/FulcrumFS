@@ -93,7 +93,13 @@ internal sealed partial class RepoHousekeeping
     private static RepoHousekeepingScheduler GetScheduler(TimeProvider timeProvider, RepoHousekeepingScheduler? scheduler)
     {
         if (scheduler is null)
-            return ReferenceEquals(timeProvider, TimeProvider.System) ? RepoHousekeepingScheduler.Shared : new RepoHousekeepingScheduler(timeProvider);
+        {
+            // A scheduler made here for another clock would set a real timer by readings of a clock that may never move.
+            if (!ReferenceEquals(timeProvider, TimeProvider.System))
+                throw new ArgumentException("A housekeeping on a clock other than the system's needs a scheduler on that clock.", nameof(scheduler));
+
+            return RepoHousekeepingScheduler.Shared;
+        }
 
         if (!ReferenceEquals(scheduler.Clock, timeProvider))
             throw new ArgumentException("The scheduler must be on the clock that the housekeeping is on.", nameof(scheduler));
@@ -207,11 +213,12 @@ internal sealed partial class RepoHousekeeping
                 if (isSessionStart)
                     MakeDueAfterSessionStart(reason, now);
 
-                // A commit under AtCommit that left something: at once, but not sooner than the settling time after the last run ended.
+                // A commit under AtCommit that left something: at once, but not sooner than the settling time after the last run ended, and not
+                // before a backoff is over: while runs fail, what a commit leaves must not bring one a minute.
                 if ((reason & RepoRunDue.LeftByRemovalAtCommit) is not 0)
                 {
                     lock (_scheduleSync)
-                        MakeDueLocked(now, isAfterBackoff: false);
+                        MakeDueLocked(now, isAfterBackoff: true);
                 }
 
                 // Rule 1: something to consume makes a run due one interval later, unless one is due sooner. While one is, this is one look.
@@ -331,6 +338,17 @@ internal sealed partial class RepoHousekeeping
         _entry.SetDue(next);
     }
 
+    // A turn ended without a run that set the next due time: a call whose callers had all left before its turn came, or one that never came to
+    // its steps. A scheduled run that fell due meanwhile was turned away for it, and its due time has left the scheduler, so it is set again.
+    private void OnTurnEndedWithoutRun()
+    {
+        if (_entry is null)
+            return;
+
+        lock (_scheduleSync)
+            ArmLocked();
+    }
+
     // A run has entered its steps: it serves what was due.
     private void OnStepsEntered()
     {
@@ -366,15 +384,14 @@ internal sealed partial class RepoHousekeeping
 
     // ACTS BY PATH: fulcrumfs.lastrun is created or written in place, at the end of a run that made its steps. The check that covers it is the one
     // of a long step: it begins here unless the last confirmation is younger than the recheck interval, which after the consume step's two checks
-    // it usually is. A check that fails ends the session and the run, which then writes nothing. The write itself is never flushed and never fails
-    // the run: a time that is lost costs one early run.
-    private bool TryRecordLastRun()
+    // it usually is. A session that has ended, or a check that fails, writes nothing. Neither that nor a write that fails changes how the run
+    // ended: its steps were made under their own checks, and a time that is lost costs one early run. The write is never flushed.
+    private void RecordLastRun()
     {
         if (_session.IsEnded || !_owner.ConfirmOwnership(_options.OwnershipRecheckInterval) || _session.IsEnded)
-            return false;
+            return;
 
         RepoLastRunFile.Write(_owner.Layout.LastRunFilePath, _time.GetUtcNow());
-        return true;
     }
 
     // Works out when the next run is due by what this run found and how it ended, and says so in its result. Made while the run has the turn, once it
@@ -420,8 +437,8 @@ internal sealed partial class RepoHousekeeping
                     break;
 
                 case RepoRunOutcome.Canceled:
-                    // One interval later, with no doubling: nothing failed.
-                    candidate = now + GetLength(Spread(Interval));
+                    // One interval later, with no doubling: nothing failed. A backoff that is in force stays.
+                    candidate = Math.Max(now + GetLength(Spread(Interval)), _backoffUntil);
                     break;
 
                 default:
@@ -440,7 +457,8 @@ internal sealed partial class RepoHousekeeping
             _dueAt = due;
             SetCheckLocked(now);
 
-            result.NextRunDue = due is NotDue ? null : ToSystemTime(due, now);
+            // As the property says it: a run that waits for a take of the lock has no time at which it is made.
+            result.NextRunDue = due is NotDue || _isWaitingForTake ? null : ToSystemTime(due, now);
         }
     }
 
@@ -499,7 +517,16 @@ internal sealed partial class RepoHousekeeping
 
                     foreach (var day in waitingDays)
                     {
-                        var from = day.Date > utcNow.Date ? utcNow : day.NotDueBefore == default ? day.Date : day.NotDueBefore;
+                        // A time from a name is due one second later, as the cut-off counts it (see RepoRunCutOff.GetFirstDueInstant).
+                        DateTime from;
+
+                        if (day.Date > utcNow.Date)
+                            from = utcNow;
+                        else if (day.NotDueBefore == default)
+                            from = day.Date;
+                        else
+                            from = RepoRunCutOff.GetFirstDueInstant(day.NotDueBefore);
+
                         var dueAt = from + _removalRule.Age;
 
                         if (dueAt < oldest)
@@ -550,14 +577,15 @@ internal sealed partial class RepoHousekeeping
 
         long settled = now + GetLength(RepoHousekeepingSchedule.SettlingTime);
 
-        // A run is due by then already: the look would change nothing.
-        if (Volatile.Read(ref _dueAt) <= settled)
+        // A run is due by then already, or a backoff lasts longer: the look would change nothing.
+        if (Volatile.Read(ref _dueAt) <= settled || Volatile.Read(ref _backoffUntil) > settled)
             return;
 
+        // Not before a backoff is over: runs that fail consume nothing, so the lines pass the size because of them.
         if (_journal.UnconsumedLength > RepoHousekeepingSchedule.OverdueJournalLength)
         {
             lock (_scheduleSync)
-                MakeDueLocked(settled, isAfterBackoff: false);
+                MakeDueLocked(settled, isAfterBackoff: true);
         }
     }
 

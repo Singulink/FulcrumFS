@@ -111,8 +111,9 @@ internal enum RepoResolutionSkipReason
     NoResolver,
 
     /// <summary>
-    /// A lost file was there and could not be read, so nothing was resolved: a lost file left out of the map of unresolved files could be the one
-    /// that shows that a file is not safe to ask about.
+    /// A lost file was there and could not be read, or is damaged while it is not yet old enough to be resolved, so nothing was resolved: a lost
+    /// file left out of the map of unresolved files, or one whose lines are not all there, could be the one that shows that a file is not safe to
+    /// ask about.
     /// </summary>
     LostFileUnreadable,
 

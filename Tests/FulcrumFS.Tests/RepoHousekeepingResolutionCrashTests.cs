@@ -101,7 +101,8 @@ public sealed class RepoHousekeepingResolutionCrashTests
         RepoHousekeepingStep.LostFileMoving or
         RepoHousekeepingStep.WaitingFileMoving or
         RepoHousekeepingStep.WaitingFileDeleting or
-        RepoHousekeepingStep.LostFileDeleting);
+        RepoHousekeepingStep.LostFileDeleting or
+        RepoHousekeepingStep.ResolvedLostFileDeleting);
 
     // Makes the workload, makes the run, which is interrupted at the specified point if one is given, lets the repository settle, and returns what
     // it holds then.

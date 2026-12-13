@@ -73,6 +73,46 @@ public sealed class RepoHousekeepingScheduleTests
     }
 
     [TestMethod]
+    public async Task LastRun_IsNotWrittenByARunWhoseSessionEndedAfterItsSteps_AndThatRunStaysCompleted()
+    {
+        await using var h = await RepoHousekeepingTestHarness.CreateAsync();
+        await h.CommittedAsync(adds: 1);
+
+        // Something else ends the session once the run has consumed its input: the steps were made under their own checks.
+        h.At(RepoHousekeepingStep.Consumed, () => RepoOwnerTestHarness.FailHealthCheck(h.Owner));
+
+        var result = await h.RunAsync(RepoRunCutOff.None);
+
+        (result.Outcome, result.HasCut).ShouldBe((RepoRunStepsOutcome.Completed, true));
+        RepoLastRunFile.Read(h.Layout.LastRunFilePath, h.Time.UtcNow).ShouldBeNull();
+    }
+
+    [TestMethod]
+    public async Task LastRun_FileThatIsReadOnly_IsMadeWritable_AndTakesTheTimeOfTheRun()
+    {
+        await using var h = await RepoHousekeepingTestHarness.CreateAsync();
+        string path = h.Layout.LastRunFilePath.PathExport;
+
+        await h.RunToCompletionAsync(RepoRunCutOff.None);
+        RepoLastRunFile.Read(h.Layout.LastRunFilePath, h.Time.UtcNow).ShouldBe(Start);
+
+        // As a restore or a copy can leave it.
+        File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.ReadOnly);
+
+        try
+        {
+            h.Time.Advance(Second);
+            await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+            RepoLastRunFile.Read(h.Layout.LastRunFilePath, h.Time.UtcNow).ShouldBe(Start + Second);
+        }
+        finally
+        {
+            File.SetAttributes(path, File.GetAttributes(path) & ~FileAttributes.ReadOnly);
+        }
+    }
+
+    [TestMethod]
     public async Task LastRun_ThatCannotBeWritten_FailsNothing_AndCountsAsNoneAtTheNextOpen()
     {
         await using var h = await RepoHousekeepingTestHarness.CreateAsync();
@@ -351,6 +391,63 @@ public sealed class RepoHousekeepingScheduleTests
     }
 
     [TestMethod]
+    public async Task Backoff_ThatIsInForce_IsNotCutShort_ByARemovalAtCommitThatLeftSomething_ByLinesPastTheSize_OrByACancelledRun()
+    {
+        await using var f = await Fixture.OpenAsync(removalRule: RepoRemovalRule.AtCommit);
+        var gate = new RepoOwnerTestHarness.Gate();
+        bool holds = false;
+
+        f.Run.StepHook = (step, _) =>
+        {
+            if (step is not RepoHousekeepingStep.CheckedAndFinished)
+                return;
+
+            if (holds)
+                gate.Enter();
+            else
+                throw new IOException("The volume went away for a moment.");
+        };
+
+        // Three runs in a row fail: the next is four intervals away.
+        for (int i = 0; i < 3; i++)
+            await f.AdvanceToNextRunAsync();
+
+        var backedOffUntil = f.Results[^1].NextRunDue.ShouldNotBeNull();
+
+        (f.Results[^1].Outcome, f.Results[^1].ConsecutiveFailures).ShouldBe((RepoRunOutcome.Failed, 3));
+        backedOffUntil.ShouldBeGreaterThanOrEqualTo(f.Time.UtcNow + (Interval * 4));
+
+        // A commit under AtCommit that left something would bring a run at once.
+        await f.AdvanceAsync(Settling + Second);
+        await f.DeleteAsync(holdLock: true);
+        f.Run.NextRunDue.ShouldBe(backedOffUntil);
+
+        // Lines past the size would bring one after the settling time. Runs that fail consume nothing, so they are what lets the lines grow.
+        var transaction = f.Owner.Journal.Begin();
+
+        while (f.Owner.Journal.UnconsumedLength <= RepoHousekeepingSchedule.OverdueJournalLength)
+            f.Owner.Journal.Delete(transaction, Guid.NewGuid()).ShouldBe(JournalDeleteResult.Recorded);
+
+        f.Owner.NoteRunDue(RepoRunDue.LeftByOperation);
+        f.Run.NextRunDue.ShouldBe(backedOffUntil);
+
+        // A called run whose only caller leaves is followed one interval later, which is sooner than the backoff.
+        holds = true;
+
+        using var leaving = new CancellationTokenSource();
+        var call = f.Run.RunAsync(leaving.Token);
+
+        gate.WaitUntilReached();
+        await leaving.CancelAsync();
+        gate.Open();
+
+        await Should.ThrowAsync<OperationCanceledException>(() => call);
+        await RepoOwnerTestHarness.WaitUntilAsync(() => f.Results.Count is 4);
+
+        (f.Results[^1].Outcome, f.Results[^1].NextRunDue, f.Run.NextRunDue).ShouldBe((RepoRunOutcome.Canceled, backedOffUntil, backedOffUntil));
+    }
+
+    [TestMethod]
     public async Task StagedTransaction_ThatHangs_IsEndedAsLostByARunOnceItIsOverAge_AndAnAttemptThatStartsLaterMovesTheCheck()
     {
         await using var f = await Fixture.OpenAsync(interval: TimeSpan.FromDays(7));
@@ -439,8 +536,8 @@ public sealed class RepoHousekeepingScheduleTests
             await f.AdvanceToNextRunAsync();
         }
 
-        f.Time.UtcNow.ShouldBeGreaterThanOrEqualTo(deletedAt + delay);
-        f.Time.UtcNow.ShouldBeLessThanOrEqualTo(deletedAt + delay + (Interval * 1.1));
+        // The run that is made when the deletion becomes due removes it: one second after the delay, as the cut-off counts a deletion's time.
+        f.Time.UtcNow.ShouldBe(deletedAt + delay + Second);
     }
 
     // Lost transactions, with a resolver and without
@@ -454,7 +551,9 @@ public sealed class RepoHousekeepingScheduleTests
         await using var h = await RepoHousekeepingTestHarness.CreateAsync(resolver: resolver, schedule: RepoHousekeepingSchedule.Every(Interval));
 
         var lostAt = h.Time.UtcNow;
-        var oldEnoughAt = lostAt + h.Journal.LongestDatabaseCommit;
+
+        // A wait that is counted from the name of a lost file is one second longer, for the fraction of a second that the name leaves out.
+        var oldEnoughAt = lostAt + h.Journal.LongestDatabaseCommit + Second;
         h.WriteLost(JournalTransactionId.Create(), lostAt.UtcDateTime, false, JournalLine.Add(h.CreateFile()));
 
         // The run that follows the open finds the lost file, which the resolver cannot be asked about yet.
@@ -913,6 +1012,37 @@ public sealed class RepoHousekeepingScheduleTests
         f.Run.NextRunDue.ShouldBe(f.Time.UtcNow + Settling);
         f.Owner.Events.RaiseQueued();
         f.Overdue.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public void Scheduler_CreatesItsTimerWithNoExecutionContext_AndLeavesTheFlowOfItsCreatorAsItWas()
+    {
+        var timers = new ContextWatchingClock();
+
+        _ = new RepoHousekeepingScheduler(timers);
+
+        (timers.WasFlowSuppressedAtCreation, ExecutionContext.IsFlowSuppressed()).ShouldBe((true, false));
+    }
+
+    [TestMethod]
+    public async Task Housekeeping_OnAClockOtherThanTheSystems_NeedsASchedulerOnThatClock_UnderAScheduleThatMakesRuns()
+    {
+        var repo = new RepoOwnerTestHarness();
+        await using var owner = repo.NewOwner(schedule: RepoHousekeepingSchedule.Every(Interval));
+
+        Should.Throw<ArgumentException>(() => new RepoHousekeeping(owner, repo.Time)).ParamName.ShouldBe("scheduler");
+    }
+
+    // A clock that notes whether the flow of the execution context was suppressed when a timer was created on it.
+    private sealed class ContextWatchingClock : TimeProvider
+    {
+        public bool WasFlowSuppressedAtCreation { get; private set; }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            WasFlowSuppressedAtCreation = ExecutionContext.IsFlowSuppressed();
+            return base.CreateTimer(callback, state, dueTime, period);
+        }
     }
 
     // Moves the clock of a housekeeping harness on, and waits for the runs that this started to return.

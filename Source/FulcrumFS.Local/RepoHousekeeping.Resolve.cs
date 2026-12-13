@@ -26,6 +26,20 @@ internal sealed partial class RepoHousekeeping
     private readonly List<JournalLostFileName> _lostFlaggedNow = [];
     private bool _hasFlaggedEveryLostFile;
 
+    // The lost files that the resolver failed on in this session, which a later run puts to it after the others, so that one lost file that it
+    // fails on every time does not keep it from being asked about the rest; and those that were resolved and could not be deleted, of which a
+    // later run only tries the deletion again, so that the resolver is not asked about them on every run. Both are kept for the session, as the
+    // flags are: a new session resolves such a lost file once more, which is harmless (the plan's 7.6).
+    private readonly HashSet<JournalLostFileName> _lostResolverFailed = [];
+    private readonly HashSet<JournalLostFileName> _lostResolvedNotDeleted = [];
+
+    // The files of the block that is being filled: a lost file can list a file twice (the plan's 5.3), and puts it to the resolver once in a
+    // block.
+    private readonly HashSet<Guid> _blockFiles = [];
+
+    // What the time in the name of a lost file is cut down to.
+    private static readonly TimeSpan NameTimeResolution = TimeSpan.FromSeconds(1);
+
     // Whether the run listed the lost files for the map that it builds before its deletions.
     private bool _hasListedLostForMap;
 
@@ -173,6 +187,13 @@ internal sealed partial class RepoHousekeeping
         MarkLostFilesThatWaitOnOthers();
         StepHook?.Invoke(RepoHousekeepingStep.LostFilesMapped, null);
 
+        // What is remembered of lost files that have gone since is dropped.
+        if (_lostResolverFailed.Count > 0)
+            _lostResolverFailed.IntersectWith(_lostAll);
+
+        if (_lostResolvedNotDeleted.Count > 0)
+            _lostResolvedNotDeleted.IntersectWith(_lostAll);
+
         for (int i = 0; i < _map.LostFileCount; i++)
         {
             var lostFile = _map.LostFiles[i];
@@ -180,22 +201,59 @@ internal sealed partial class RepoHousekeeping
             if (!lostFile.IsDue)
                 continue;
 
-            if (lostFile.IsWaiting)
+            if (_lostResolvedNotDeleted.Contains(lostFile.Name))
+            {
+                if (!DeleteResolvedLostFile(i))
+                    return false;
+            }
+            else if (lostFile.IsWaiting)
             {
                 result.LostFilesWaiting++;
-                continue;
             }
+        }
 
-            if (_blockSize is 0 && !await TakeBlockSizeAsync().ConfigureAwait(false))
+        // Two passes: the lost files that the resolver failed on in an earlier run of the session come after the others. The first failure of a
+        // run ends its asking, so a resolver that is down costs one failed call a run.
+        bool hasStopped = false;
+
+        for (int pass = 0; pass < 2 && !hasStopped; pass++)
+        {
+            bool isSecondTry = pass is 1;
+
+            if (isSecondTry && _lostResolverFailed.Count is 0)
                 break;
 
-            var resolution = await ResolveLostFileAsync(i).ConfigureAwait(false);
+            for (int i = 0; i < _map.LostFileCount && !hasStopped; i++)
+            {
+                var lostFile = _map.LostFiles[i];
 
-            if (resolution is Resolution.SessionEnded)
-                return false;
+                if (!lostFile.IsDue || lostFile.IsWaiting || lostFile.IsGone || _lostResolvedNotDeleted.Contains(lostFile.Name) ||
+                    _lostResolverFailed.Contains(lostFile.Name) != isSecondTry)
+                {
+                    continue;
+                }
 
-            if (resolution is Resolution.ResolverFailed)
-                break;
+                if (_blockSize is 0 && !await TakeBlockSizeAsync().ConfigureAwait(false))
+                {
+                    hasStopped = true;
+                    break;
+                }
+
+                var resolution = await ResolveLostFileAsync(i).ConfigureAwait(false);
+
+                if (resolution is Resolution.SessionEnded)
+                    return false;
+
+                if (resolution is Resolution.ResolverFailed)
+                {
+                    _lostResolverFailed.Add(lostFile.Name);
+                    hasStopped = true;
+                }
+                else if (resolution is Resolution.Resolved or Resolution.Gone)
+                {
+                    _lostResolverFailed.Remove(lostFile.Name);
+                }
+            }
         }
 
         if (_oldestBlockingBegan is not long.MaxValue)
@@ -215,6 +273,9 @@ internal sealed partial class RepoHousekeeping
     // Whether a lost transaction has been lost for at least the longest database commit (the plan's 5.6): one that this session made lost by the
     // monotonic clock, from the reading that the journal keeps, so that a system clock that jumps forward cannot shorten the wait; one that was
     // lost already when the session started by the system clock, from the time in the name of its lost file, which is the time of its L.
+    //
+    // The time in a name is cut down to the second, so a wait that is counted from a name is one second longer: a transaction that became lost at
+    // the end of a second has then still been lost for the whole wait, as a deletion's time gets one second for the same reason (the plan's 7.4).
     private bool IsOldEnough(JournalLostFileName name, DateTime utcNow) => GetTimeUntilOldEnough(name, utcNow) <= TimeSpan.Zero;
 
     private TimeSpan GetTimeUntilOldEnough(JournalLostFileName name, DateTime utcNow)
@@ -224,7 +285,7 @@ internal sealed partial class RepoHousekeeping
         if (_journal.TryGetLostTimestamp(name.Transaction, out long since))
             return wait - _time.GetElapsedTime(since);
 
-        return wait - (utcNow - name.Time);
+        return wait + NameTimeResolution - (utcNow - name.Time);
     }
 
     // For the schedule (the plan's 7.7): a lost file that the resolver cannot be asked about yet makes a run due when it becomes old enough. Noted
@@ -248,6 +309,10 @@ internal sealed partial class RepoHousekeeping
     // file for ever (the plan's 5.6). A name that is taken gets the next second. A lost file that cannot be renamed keeps its name for the next
     // run. Returns false if the session has ended.
     //
+    // A lost file of a transaction that this session made lost is not renamed: its wait is counted by the monotonic clock, and its name holds
+    // the time at which it became lost by a clock that was right then. Renaming it while the clock is wrong would write the wrong time into
+    // the name, for a later session to count a shorter wait from. If its name is still ahead in a later session, that session renames it.
+    //
     // ACTS BY PATH, inside the journal: a lost file is renamed. Covered by a check that is made before it unless the last confirmation is younger
     // than the recheck interval. No more is needed: a lost file that an instance without the lock renames is still the same lost file, which the
     // owner waits for no longer than it would have.
@@ -257,7 +322,7 @@ internal sealed partial class RepoHousekeeping
         {
             var name = _lostAll[i];
 
-            if (name.Time <= utcNow)
+            if (name.Time <= utcNow || _journal.TryGetLostTimestamp(name.Transaction, out _))
                 continue;
 
             if (!ConfirmOwnershipWhenDue())
@@ -294,7 +359,8 @@ internal sealed partial class RepoHousekeeping
 
     // Reads every lost file of the last listing into the map of unresolved files, with the time of the second step, which marks each for whether it
     // is old enough and due, and marks a due one that lists a file which an unfinished transaction is adding as one that waits. A lost file that has
-    // gone is skipped. Returns false if one is there and could not be read.
+    // gone is skipped. Returns false if one is there and could not be read, or is damaged while it is not yet old enough: what such a lost file
+    // lists is not known, and it could be the one that shows that a file is not safe to ask about.
     private bool MapLostFiles(DateTime utcNow)
     {
         _map.Clear();
@@ -351,6 +417,11 @@ internal sealed partial class RepoHousekeeping
                 _owner.ReportDamagedLostFile(name);
                 CountDamagedLostFile(name);
             }
+
+            // The second step, and a lost file that is not old enough yet: its well-formed lines are not all of its lines, so the files that it
+            // holds back are not known. Nothing is resolved until it is old enough, when it is resolved by its well-formed lines (the plan's 5.1).
+            if (utcNow is not null && !_map.LostFiles[index].IsOldEnough && (reader.IsDamaged || reader.HasTornTail))
+                return FileReading.Left;
 
             while (reader.TryRead(out var line))
             {
@@ -565,6 +636,10 @@ internal sealed partial class RepoHousekeeping
                         return Resolution.Left;
 
                     default:
+                        // A file that the block holds already is asked about once, and gets one line.
+                        if (!_blockFiles.Add(line.FileGuid))
+                            break;
+
                         _block![_blockCount++] = new FileId(line.FileGuid);
 
                         if (_blockCount == _blockSize && !await AskAsync().ConfigureAwait(false))
@@ -751,7 +826,10 @@ internal sealed partial class RepoHousekeeping
                 result.FilesDropped += _counts.Dropped;
 
                 if (!end.IsLostFileDeleted)
+                {
                     result.ResolvedLostFilesNotDeleted++;
+                    _lostResolvedNotDeleted.Add(name);
+                }
 
                 return Resolution.Resolved;
 
@@ -769,6 +847,46 @@ internal sealed partial class RepoHousekeeping
                 end.Move.ThrowIfFailed();
                 throw new IOException($"The waiting file of the resolution of the lost file '{name}' could not be moved into place ({end.Move.Status}).");
         }
+    }
+
+    // Tries again to delete a lost file that an earlier run of the session resolved and could not delete. The waiting file of its answers is in
+    // place, so the resolver is not asked again. Returns false if the session has ended.
+    //
+    // ACTS BY PATH, inside the journal: a lost file is deleted. Covered by a check that is made here unless the last confirmation is younger than
+    // the recheck interval. A lost file that was resolved is of no further use to any owner.
+    private bool DeleteResolvedLostFile(int index)
+    {
+        var name = _map.LostFiles[index].Name;
+
+        if (!ConfirmOwnershipWhenDue())
+            return false;
+
+        JournalLostFileChange change;
+
+        try
+        {
+            StepHook?.Invoke(RepoHousekeepingStep.ResolvedLostFileDeleting, name.ToString());
+            change = _journal.DeleteLostFile(name, forgetLostTimestamp: !HasOtherLostFile(index));
+        }
+        catch (Exception ex) when (IsFileSystemFailure(ex))
+        {
+            change = JournalLostFileChange.Failed;
+        }
+
+        if (change is JournalLostFileChange.SessionEnded)
+            return false;
+
+        if (change is JournalLostFileChange.Made)
+        {
+            _map.LostFiles[index].IsGone = true;
+            _lostResolvedNotDeleted.Remove(name);
+        }
+        else
+        {
+            _result.ResolvedLostFilesNotDeleted++;
+        }
+
+        return true;
     }
 
     // Whether another lost file of the same transaction is in the map and not gone: the monotonic reading of when the transaction became lost is
@@ -831,6 +949,7 @@ internal sealed partial class RepoHousekeeping
             Array.Clear(block, 0, _blockCount);
 
         _blockCount = 0;
+        _blockFiles.Clear();
     }
 
     // 3.6. Builds the map of unresolved files again, if the run has deletions to carry out (the plan's 7.1 step 3.6): from the directory of the lost

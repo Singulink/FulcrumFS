@@ -13,6 +13,7 @@ public sealed class RepoHousekeepingResolutionTests
     private const RepoIndeterminateResolution Delete = RepoIndeterminateResolution.Delete;
 
     private static readonly TimeSpan Timeout = RepoOwnerTestHarness.Timeout;
+    private static readonly TimeSpan Second = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan Minute = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan Hour = TimeSpan.FromHours(1);
     private static readonly TimeSpan Day = TimeSpan.FromDays(1);
@@ -72,14 +73,15 @@ public sealed class RepoHousekeepingResolutionTests
     }
 
     [TestMethod]
-    public async Task Resolve_LostFileFromBeforeTheSession_IsOldEnoughByTheTimeInItsName()
+    public async Task Resolve_LostFileFromBeforeTheSession_IsOldEnoughByTheTimeInItsName_PlusTheSecondThatANameLeavesOut()
     {
         var resolver = new TestFileResolver();
         await using var h = await CreateAsync(resolver: resolver);
         var wait = h.Journal.LongestDatabaseCommit;
         var file = h.CreateFile();
 
-        h.WriteLost(JournalTransactionId.Create(), h.UtcNow - wait + Second, false, JournalLine.Add(file));
+        // The time in a name is cut down to the second, so the wait from a name is one second longer: this one is a second short of it.
+        h.WriteLost(JournalTransactionId.Create(), h.UtcNow - wait, false, JournalLine.Add(file));
 
         var inside = await h.RunToCompletionAsync(RepoRunCutOff.None);
 
@@ -110,13 +112,231 @@ public sealed class RepoHousekeepingResolutionTests
         (first.LostFilesRenamedFromAhead, first.LostFilesDue).ShouldBe((1, 0));
         h.LostFiles().ShouldBe([LostName(tx, renamedAt)]);
 
-        h.Time.Advance(wait - Second);
+        h.Time.Advance(wait);
         (await h.RunToCompletionAsync(RepoRunCutOff.None)).LostFilesDue.ShouldBe(0);
 
         h.Time.Advance(Second);
         (await h.RunToCompletionAsync(RepoRunCutOff.None)).LostFilesResolved.ShouldBe(1);
 
         resolver.Asked.ShouldBe([file]);
+    }
+
+    [TestMethod]
+    public async Task Resolve_AfterARestart_CountsTheWaitFromTheWholeSecondOfTheName_AndNeverAsksBeforeTheWaitIsOver()
+    {
+        var resolver = new TestFileResolver();
+        var h = await CreateAsync(resolver: resolver);
+
+        try
+        {
+            var wait = h.Journal.LongestDatabaseCommit;
+
+            // Lost nine tenths into a second: the name of the lost file holds the start of that second.
+            h.Time.Advance(TimeSpan.FromMilliseconds(900));
+            var lostAt = h.UtcNow;
+
+            await h.LostAsync(adds: 1);
+            await h.RunToCompletionAsync(RepoRunCutOff.None);
+            h.LostFiles().ShouldHaveSingleItem();
+
+            // A new process has no monotonic reading, and goes by the name.
+            h = await h.RestartAsync();
+
+            h.Time.Advance(wait - TimeSpan.FromMilliseconds(500));
+            (await h.RunToCompletionAsync(RepoRunCutOff.None)).LostFilesDue.ShouldBe(0);
+            (h.UtcNow < lostAt + wait, resolver.Calls.Count).ShouldBe((true, 0));
+
+            h.Time.Advance(Second);
+            (await h.RunToCompletionAsync(RepoRunCutOff.None)).LostFilesResolved.ShouldBe(1);
+        }
+        finally
+        {
+            await h.DisposeAsync();
+        }
+    }
+
+    [TestMethod]
+    public async Task Resolve_NameThatAStepOfTheClockPutAhead_IsNotRenamed_ForATransactionThatThisSessionMadeLost()
+    {
+        var resolver = new TestFileResolver();
+        await using var h = await CreateAsync(resolver: resolver);
+        var wait = h.Journal.LongestDatabaseCommit;
+
+        // Made lost while the clock was right, and its lost file written under that time.
+        var tx = await h.LostAsync(adds: 1);
+        await h.RunToCompletionAsync(RepoRunCutOff.None);
+        string name = h.LostFiles().ShouldHaveSingleItem();
+
+        // The clock steps back an hour: the name is ahead of it now. Renaming it would write the wrong time into the name, for a session after
+        // the clock is put right to count a shorter wait from. The wait of this session goes by the monotonic clock in any case.
+        h.Time.UtcNow -= Hour;
+
+        var behind = await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+        (behind.LostFilesRenamedFromAhead, behind.LostFilesDue).ShouldBe((0, 0));
+        h.LostFiles().ShouldBe([name]);
+
+        h.Time.Advance(wait);
+        (await h.RunToCompletionAsync(RepoRunCutOff.None)).LostFilesResolved.ShouldBe(1);
+        resolver.Asked.ShouldBe([tx.File]);
+    }
+
+    [TestMethod]
+    public async Task Resolve_StagedTransactionThatARunMadeLost_WaitsByTheMonotonicClock_WhateverTheSystemClockDoes()
+    {
+        var resolver = new TestFileResolver();
+        await using var h = await CreateAsync(resolver: resolver);
+        var wait = h.Journal.LongestDatabaseCommit;
+        var staged = new JournalTransactionId(51);
+        var file = h.CreateFile();
+
+        // The lines of an instance that had lost the lock: a staged transaction, whose database commit may be in flight. A run makes it lost.
+        h.WriteSegment(2, JournalSegmentLine.Add(staged, file), JournalSegmentLine.Staged(staged));
+        await h.OpenAsync(adds: 1);
+
+        var made = await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+        (made.AbandonedMadeLost, made.LostFilesWritten, h.Journal.TryGetLostTimestamp(staged, out _)).ShouldBe((1, 1, true));
+
+        // The system clock jumps a day ahead, and the monotonic clock does not: the transaction has not been lost for the wait.
+        h.Time.UtcNow += Day;
+
+        var jumped = await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+        (jumped.LostFilesDue, resolver.Calls.Count).ShouldBe((0, 0));
+
+        h.Time.Advance(wait);
+        (await h.RunToCompletionAsync(RepoRunCutOff.None)).LostFilesResolved.ShouldBe(1);
+        resolver.Asked.ShouldBe([file]);
+    }
+
+    // A resolver that fails on one lost file, a lost file that cannot be deleted, a file listed twice, and damage
+
+    [TestMethod]
+    public async Task Resolve_ResolverThatFailsOnOneLostFileEveryTime_IsStillAskedAboutTheOthers_AndFailsOnceARun()
+    {
+        var failure = new InvalidOperationException("No row can be read for this file.");
+        var resolver = new TestFileResolver();
+        await using var h = await CreateAsync(resolver: resolver);
+
+        var (bad, good) = (h.CreateFile(), h.CreateFile());
+        resolver.Answer = id => id == bad ? throw failure : Keep;
+
+        string badName = h.WriteLost(JournalTransactionId.Create(), h.UtcNow - Day, false, JournalLine.Add(bad));
+        h.WriteLost(JournalTransactionId.Create(), h.UtcNow - Day, false, JournalLine.Add(good));
+
+        // Whichever of the two the listing gives first: the one that fails goes after the others from the second run on.
+        var first = await h.RunToCompletionAsync(RepoRunCutOff.None);
+        var second = await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+        (first.ResolverFailure, second.ResolverFailure).ShouldBe((failure, failure));
+        (first.LostFilesResolved + second.LostFilesResolved).ShouldBe(1);
+        h.LostFiles().ShouldBe([badName]);
+        resolver.Asked.Count(id => id == good).ShouldBe(1);
+
+        // Nothing but the one that fails is left, and it is asked about once a run.
+        int calls = resolver.Calls.Count;
+        var third = await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+        (third.ResolverFailure, third.ResolutionSkipped, resolver.Calls.Count).ShouldBe((failure, RepoResolutionSkipReason.ResolverFailed, calls + 1));
+
+        resolver.Answer = _ => Keep;
+        var answered = await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+        (answered.ResolverFailure, answered.LostFilesResolved, h.LostFiles().Count).ShouldBe((null, 1, 0));
+    }
+
+    [TestMethod]
+    public async Task Resolve_LostFileThatCannotBeDeletedAfterItsResolution_IsNotResolvedAgainInTheSession_OnlyDeleted()
+    {
+        RepoOwnerTestHarness.RequireWindows("A handle that does not share deletion keeps a deletion out");
+
+        var resolver = new TestFileResolver { Answer = _ => Delete };
+        await using var h = await CreateAsync(resolver: resolver);
+        var file = h.CreateFile();
+        string name = h.WriteLost(JournalTransactionId.Create(), h.UtcNow - Day, false, JournalLine.Add(file));
+
+        FileStream? held = null;
+
+        h.At(
+            RepoHousekeepingStep.ResolutionMoving,
+            () => held = File.Open(h.Directory.LostDirectory.CombineFile(name, PathOptions.None).PathExport, FileMode.Open, FileAccess.Read, FileShare.Read));
+
+        try
+        {
+            var first = await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+            (first.LostFilesResolved, first.ResolvedLostFilesNotDeleted, resolver.Calls.Count).ShouldBe((1, 1, 1));
+            h.LostFiles().ShouldBe([name]);
+            h.WaitingFiles().Count.ShouldBe(1);
+
+            // While it is held, a run tries the deletion again and asks nothing: one waiting file, however many runs.
+            for (int i = 0; i < 3; i++)
+            {
+                var again = await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+                (again.LostFilesResolved, again.ResolvedLostFilesNotDeleted, resolver.Calls.Count).ShouldBe((0, 1, 1));
+            }
+
+            h.LostFiles().ShouldBe([name]);
+            h.WaitingFiles().Count.ShouldBe(1);
+        }
+        finally
+        {
+            held?.Dispose();
+        }
+
+        held.ShouldNotBeNull();
+
+        var released = await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+        (released.ResolvedLostFilesNotDeleted, resolver.Calls.Count, h.LostFiles().Count, h.WaitingFiles().Count).ShouldBe((0, 1, 0, 1));
+    }
+
+    [TestMethod]
+    public async Task Resolve_LostFileThatListsAFileTwice_PutsItToTheResolverOnceInABlock()
+    {
+        var resolver = new TestFileResolver { Answer = _ => Delete };
+        await using var h = await CreateAsync(resolver: resolver);
+        var (twice, once) = (h.CreateFile(), h.CreateFile());
+
+        // A transaction that deleted a file again after its deletions had been written out leaves two lines for it (the plan's 5.3).
+        h.WriteLost(JournalTransactionId.Create(), h.UtcNow - Day, false, JournalLine.Delete(twice), JournalLine.Add(once), JournalLine.Delete(twice));
+
+        var result = await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+        (result.LostFilesResolved, result.FilesResolvedDeleted).ShouldBe((1, 2));
+        resolver.Calls.ShouldHaveSingleItem().ShouldBe([twice, once]);
+        h.WaitingDeletions().Order().ShouldBe(new[] { twice, once }.Order());
+    }
+
+    [TestMethod]
+    public async Task Resolve_DamagedLostFileThatIsNotOldEnough_KeepsTheStepFromResolvingAnything_UntilItIsOldEnough()
+    {
+        var resolver = new TestFileResolver();
+        await using var h = await CreateAsync(resolver: resolver);
+        var wait = h.Journal.LongestDatabaseCommit;
+        var (shared, own) = (h.CreateFile(), h.CreateFile());
+
+        h.WriteLost(JournalTransactionId.Create(), h.UtcNow - Day, false, JournalLine.Add(own), JournalLine.Delete(shared));
+        string young = h.WriteLost(JournalTransactionId.Create(), h.UtcNow, false, JournalLine.Add(shared));
+
+        // Damage in the young one: content that a write cut short by a crash cannot explain. Its line that names the shared file could be among
+        // what the damage took, so what it holds back is not known.
+        File.WriteAllBytes(
+            h.Directory.LostDirectory.CombineFile(young, PathOptions.None).PathExport,
+            [.. RecordContent(JournalLine.Add(own)), .. "garbage\n"u8, .. RecordContent(JournalLine.Add(own))[^39..]]);
+
+        var held = await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+        (held.ResolutionSkipped, held.LostFilesDue, held.DamagedLostFiles, held.LostFilesResolved, resolver.Calls.Count)
+            .ShouldBe((RepoResolutionSkipReason.LostFileUnreadable, 1, 1, 0, 0));
+
+        // Once it is old enough no database commit of its transaction can land, and both are resolved, the damaged one by its well-formed lines.
+        h.Time.Advance(wait + Second);
+        var resolved = await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+        (resolved.LostFilesDue, resolved.LostFilesResolved, h.LostFiles().Count).ShouldBe((2, 2, 0));
     }
 
     // The two conditions under which a lost file waits
@@ -170,7 +390,7 @@ public sealed class RepoHousekeepingResolutionTests
         h.LostFiles().ShouldBe(new[] { old, young }.Order(StringComparer.Ordinal));
 
         // The young one's database commit can no longer land once it is old enough itself, and both are resolved.
-        h.Time.Advance(wait);
+        h.Time.Advance(wait + Second);
         var resolved = await h.RunToCompletionAsync(RepoRunCutOff.None);
 
         (resolved.LostFilesDue, resolved.LostFilesWaiting, resolved.LostFilesResolved).ShouldBe((2, 0, 2));

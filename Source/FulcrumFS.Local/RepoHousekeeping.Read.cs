@@ -53,6 +53,10 @@ internal sealed partial class RepoHousekeeping
 
     // What changes in memory once the carry is in place: the lost transactions that are forgotten, and the rollbacks that are entered.
     private readonly List<JournalTransactionId> _forgetLost = [];
+
+    // The staged transactions that the run found in its input with no line that ends them, and made lost itself: this session made them lost,
+    // so the journal takes a monotonic reading for each once the carry is in place.
+    private readonly List<JournalTransactionId> _madeLost = [];
     private readonly List<JournalTransactionId> _rollbacks = [];
     private readonly List<(JournalTransactionId Transaction, Guid File)> _rollbackFiles = [];
 
@@ -432,6 +436,7 @@ internal sealed partial class RepoHousekeeping
 
                     case JournalReadState.Staged:
                         plan = PlanLostFile(id, _utcNow, hasLostLine: false);
+                        _madeLost.Add(id);
                         result.AbandonedMadeLost++;
                         break;
 

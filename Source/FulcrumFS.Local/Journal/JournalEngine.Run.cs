@@ -214,6 +214,10 @@ internal sealed partial class JournalEngine
     /// </summary>
     /// <param name="lost">The IDs of the transactions whose lost files are written, and of those that the run read as committed although the
     /// session holds them as lost.</param>
+    /// <param name="madeLost">The IDs of the staged transactions that the run made lost itself, having found them in lines that no instance in
+    /// memory wrote. The monotonic time of this call is taken as the time at which this session made each lost (see
+    /// <see cref="TryGetLostTimestamp"/>), which is no earlier than the run decided it, so that a system clock that jumps forward cannot shorten
+    /// the wait before its files are resolved: the instance that staged it may have a database commit in flight.</param>
     /// <param name="rollbacks">The IDs of the transactions that the run carried with a <c>U</c> line because they were unfinished, not staged
     /// and not in memory.</param>
     /// <param name="rollbackFiles">The files that the lines of those transactions list as added.</param>
@@ -232,6 +236,7 @@ internal sealed partial class JournalEngine
     /// </remarks>
     public (int Forgotten, int Entered) NoteCarryInPlace(
         ReadOnlySpan<JournalTransactionId> lost,
+        ReadOnlySpan<JournalTransactionId> madeLost,
         ReadOnlySpan<JournalTransactionId> rollbacks,
         ReadOnlySpan<(JournalTransactionId Transaction, Guid File)> rollbackFiles,
         bool carryHoldsWork,
@@ -248,6 +253,14 @@ internal sealed partial class JournalEngine
 
         int forgotten = ForgetLostLocked(lost);
         int entered = 0;
+
+        if (madeLost.Length > 0)
+        {
+            long now = _time.GetTimestamp();
+
+            foreach (var id in madeLost)
+                _lostSince.TryAdd(id, now);
+        }
 
         foreach (var id in rollbacks)
         {

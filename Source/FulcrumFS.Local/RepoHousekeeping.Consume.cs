@@ -380,6 +380,7 @@ internal sealed partial class RepoHousekeeping
         // next run. Memory only, in one hold of the journal lock.
         _journal.NoteCarryInPlace(
             CollectionsMarshal.AsSpan(_forgetLost),
+            CollectionsMarshal.AsSpan(_madeLost),
             CollectionsMarshal.AsSpan(_rollbacks),
             CollectionsMarshal.AsSpan(_rollbackFiles),
             _carryHoldsWork,

@@ -203,7 +203,9 @@ internal sealed partial class RepoHousekeeping
 
         if (isDropped)
         {
+            OnTurnEndedWithoutRun();
             PassTurn(call);
+
             return null;
         }
 
@@ -241,6 +243,8 @@ internal sealed partial class RepoHousekeeping
 
         if (result is null)
         {
+            OnTurnEndedWithoutRun();
+
             if (call.Trigger is RepoRunTrigger.Scheduled)
             {
                 // Nobody waits for the completion of a scheduled run, so what was thrown comes out of the call that made it.

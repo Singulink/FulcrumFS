@@ -26,6 +26,7 @@ internal sealed class RepoHousekeepingScheduler
 {
     // The longest time the timer is set for at once. A due time further away is reached in steps, each of which finds nothing due yet.
     private static readonly TimeSpan MaxTimerDue = TimeSpan.FromDays(1);
+    private static readonly TimeSpan OneMillisecond = TimeSpan.FromMilliseconds(1);
 
     private static RepoHousekeepingScheduler? _shared;
 
@@ -60,7 +61,23 @@ internal sealed class RepoHousekeepingScheduler
 
         _clock = clock;
         _maxRunsAtOnce = maxRunsAtOnce;
-        _timer = (timers ?? clock).CreateTimer(static state => ((RepoHousekeepingScheduler)state!).OnTimer(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+
+        // A timer keeps the execution context of whoever creates it, and every scheduled run of every repository of the process would then
+        // run under what was ambient where the first repository happened to be made: a request's scope, an activity. So it is created with
+        // none, and the runs that it starts have none.
+        bool isFlowSuppressed = ExecutionContext.IsFlowSuppressed();
+        var flow = isFlowSuppressed ? default : ExecutionContext.SuppressFlow();
+
+        try
+        {
+            _timer = (timers ?? clock).CreateTimer(
+                static state => ((RepoHousekeepingScheduler)state!).OnTimer(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+        finally
+        {
+            if (!isFlowSuppressed)
+                flow.Undo();
+        }
     }
 
     /// <summary>
@@ -262,9 +279,10 @@ internal sealed class RepoHousekeepingScheduler
             if (due > MaxTimerDue)
                 due = MaxTimerDue;
 
-            // A due time that a reading of the clock rounds to nothing is still in the future: the timer comes back for it.
-            if (due == TimeSpan.Zero && next > now)
-                due = TimeSpan.FromTicks(1);
+            // A due time less than a millisecond away is still in the future, and a timer of the system counts in whole milliseconds: one that
+            // is set for less fires at once, finds nothing due and is set again, until the time has come. So it is set for a whole one.
+            if (due < OneMillisecond && next > now)
+                due = OneMillisecond;
 
             _timer.Change(due, Timeout.InfiniteTimeSpan);
         }

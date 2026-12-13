@@ -94,6 +94,15 @@ internal readonly struct RepoRunCutOff : IEquatable<RepoRunCutOff>
     };
 
     /// <summary>
+    /// Returns the first instant of a cut-off at which a deletion that was committed at the specified time, or a waiting file whose name holds it,
+    /// is due (see <see cref="IsDue"/>): one second after it. What works out when a deletion becomes due goes by this, so that it and the cut-off
+    /// cannot come apart.
+    /// </summary>
+    /// <param name="writtenTime">The time of the line that committed the deletion, or the time in the name of the waiting file.</param>
+    public static DateTime GetFirstDueInstant(DateTime writtenTime) =>
+        writtenTime.Ticks > DateTime.MaxValue.Ticks - TimeSpan.TicksPerSecond ? DateTime.MaxValue : writtenTime.AddTicks(TimeSpan.TicksPerSecond);
+
+    /// <summary>
     /// Returns <see langword="true"/> if a day folder of the specified date can hold a waiting file that is due, so that a run opens it.
     /// </summary>
     /// <param name="date">The date of the day folder, in UTC.</param>

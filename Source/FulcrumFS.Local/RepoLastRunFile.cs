@@ -90,6 +90,16 @@ internal static class RepoLastRunFile
         Encoding.ASCII.GetBytes(chars, content);
         content[TimeLength] = (byte)'\n';
 
+        if (TryWrite(file, content))
+            return true;
+
+        // A file that a restore or a copy left read-only can be read and not written: every run would then leave the old time, and a week
+        // later every open would report housekeeping as overdue while runs complete. The attribute is taken off and the write made once more.
+        return TryMakeWritable(file) && TryWrite(file, content);
+    }
+
+    private static bool TryWrite(IAbsoluteFilePath file, ReadOnlySpan<byte> content)
+    {
         try
         {
             using var handle = file.OpenHandle(FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read | FileShare.Delete);
@@ -99,6 +109,24 @@ internal static class RepoLastRunFile
             if (RandomAccess.GetLength(handle) is not ContentLength)
                 RandomAccess.SetLength(handle, ContentLength);
 
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryMakeWritable(IAbsoluteFilePath file)
+    {
+        try
+        {
+            var attributes = File.GetAttributes(file.PathExport);
+
+            if ((attributes & (FileAttributes.ReadOnly | FileAttributes.Directory)) is not FileAttributes.ReadOnly)
+                return false;
+
+            File.SetAttributes(file.PathExport, attributes & ~FileAttributes.ReadOnly);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

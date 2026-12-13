@@ -187,6 +187,11 @@ internal enum RepoHousekeepingStep
     LostFileDeleting,
 
     /// <summary>
+    /// A lost file that an earlier run of the session resolved and could not delete is about to be deleted, in the second step.
+    /// </summary>
+    ResolvedLostFileDeleting,
+
+    /// <summary>
     /// The waiting files that were carried out and the lost files of late commits have been deleted, and no day folder has been removed yet.
     /// </summary>
     FilesDeleted,
@@ -510,8 +515,8 @@ internal sealed partial class RepoHousekeeping
             result.Outcome = await RunEnteredAsync().ConfigureAwait(false);
 
             // The time of the last completed run is recorded by every run that made its steps (the plan's 7.7), still inside them.
-            if (result.MadeItsSteps && !TryRecordLastRun())
-                result.Outcome = GetEndedOutcome(session, result);
+            if (result.MadeItsSteps)
+                RecordLastRun();
 
             if (result.Outcome is not RepoRunStepsOutcome.Completed)
                 AbandonTemporaryFiles();
@@ -598,6 +603,8 @@ internal sealed partial class RepoHousekeeping
             _waitingLeftAfterActing.Clear();
             _lostLeftAfterActing.Clear();
             _lostFlagged.Clear();
+            _lostResolverFailed.Clear();
+            _lostResolvedNotDeleted.Clear();
             _hasFlaggedEveryLostFile = false;
             _memorySession = session;
         }
@@ -912,6 +919,7 @@ internal sealed partial class RepoHousekeeping
         _openedDays.Clear();
         _carriedFiles.Clear();
         _forgetLost.Clear();
+        _madeLost.Clear();
         _rollbacks.Clear();
         _rollbackFiles.Clear();
         _waitingToDelete.Clear();
