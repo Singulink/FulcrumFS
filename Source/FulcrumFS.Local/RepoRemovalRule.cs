@@ -46,9 +46,9 @@ internal enum RepoRemovalRuleKind
 /// Under a backup policy the rule does nothing: a deleted file leaves the files directory at the first run after its deletion commits, and the gate
 /// and the retention keep it. Variants have no rule.</para>
 /// <para>
-/// SEAM (the plan's 7.7, slice B5): the schedule works out from the rule when deletions that wait make a run due: under <see cref="After"/> when
+/// The schedule works out from the rule when deletions that wait make a run due (see <see cref="RepoHousekeeping"/>): under <see cref="After"/> when
 /// the oldest becomes due, under <see cref="OnceBackedUp"/> one interval later, and under <see cref="Manual"/> never, since no scheduled run can
-/// release them.</para>
+/// release them. Under <see cref="AtCommit"/> a commit that left something it could not remove makes a run due at once.</para>
 /// </remarks>
 internal sealed class RepoRemovalRule
 {

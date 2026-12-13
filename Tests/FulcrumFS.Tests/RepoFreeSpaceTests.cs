@@ -272,11 +272,11 @@ public sealed class RepoFreeSpaceTests
     [TestMethod]
     public void Floor_Is256MegabytesUnlessItIsSet_AndCannotBeNegative()
     {
-        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual }.MinimumFreeSpace.ShouldBe(256L * 1024 * 1024);
+        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, Schedule = RepoHousekeepingSchedule.Manual }.MinimumFreeSpace.ShouldBe(256L * 1024 * 1024);
         RepoOwnerOptions.DefaultMinimumFreeSpace.ShouldBe(256L * 1024 * 1024);
         RepoOwner.FreeSpaceReadingAge.ShouldBe(TimeSpan.FromSeconds(1));
 
-        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, MinimumFreeSpace = 0 }.Validate();
-        Should.Throw<ArgumentOutOfRangeException>(() => new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, MinimumFreeSpace = -1 }.Validate());
+        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, Schedule = RepoHousekeepingSchedule.Manual, MinimumFreeSpace = 0 }.Validate();
+        Should.Throw<ArgumentOutOfRangeException>(() => new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, Schedule = RepoHousekeepingSchedule.Manual, MinimumFreeSpace = -1 }.Validate());
     }
 }

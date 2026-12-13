@@ -196,6 +196,7 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
 
     private Guid _repositoryId;
     private int _runDue;
+    private RepoSessionStart? _lastSessionStart;
     private int _droppedNotices;
 
     // Whether a backup policy is attached, as the last session start read it from the info file.
@@ -281,6 +282,11 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     public IRepoIndeterminateFileResolver? IndeterminateFileResolver => _options.IndeterminateFileResolver;
 
     /// <summary>
+    /// Gets the housekeeping schedule of the instance (see <see cref="RepoOwnerOptions.Schedule"/>). The housekeeping over the owner goes by it.
+    /// </summary>
+    public RepoHousekeepingSchedule Schedule => _options.Schedule;
+
+    /// <summary>
     /// Gets the in-process lock between a removal at commit and an attach of a backup policy (the plan's 5.4 and 9.1). It prefers commits: a commit
     /// enters it in read mode whenever it is not held in write mode, ahead of any writer that is waiting.
     /// </summary>
@@ -358,6 +364,12 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     public int SessionCount => Volatile.Read(ref _sessionCount);
 
     /// <summary>
+    /// Gets what the last session start found, or <see langword="null"/> before the first. It is set before the start notes a run as due, so the
+    /// schedule finds there the time of the last completed run that the start read.
+    /// </summary>
+    public RepoSessionStart? LastSessionStart => Volatile.Read(ref _lastSessionStart);
+
+    /// <summary>
     /// Gets the session ID that the instance wrote when it last took the lock, or <see langword="null"/> while it does not hold the lock.
     /// </summary>
     public Guid? SessionId => _hold?.SessionId;
@@ -397,9 +409,18 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
 
     /// <summary>
     /// Gets or sets what the schedule wants to be told when something makes a run due. It is called from whatever thread noted it, possibly inside the
-    /// take, so it must not throw, do I/O or run application code. <see langword="null"/> until a schedule is built.
+    /// take, so it must not throw, do I/O or run application code; it may look at the journal in memory, under the journal lock, which nothing that
+    /// notes holds. <see langword="null"/> until a schedule is built.
     /// </summary>
     public Action<RepoRunDue>? RunDueNoted { get; set; }
+
+    /// <summary>
+    /// Gets or sets what the schedule wants to be told when a transaction has been staged, which may start a check for staged transactions that
+    /// are over age (the plan's 7.7, rule 2). It is called from the thread of the commit once its staging is confirmed, outside every lock, so it
+    /// must not throw, do I/O or run application code, and should cost no more than a comparison while a check is set. <see langword="null"/>
+    /// until a schedule is built.
+    /// </summary>
+    public Action? StagingNoted { get; set; }
 
     /// <summary>
     /// Gets or sets the test hook that is called at each <see cref="RepoOwnerStep"/>. <see langword="null"/> in all production use.
@@ -471,9 +492,21 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     }
 
     /// <summary>
-    /// Returns what has been noted as making a run due, and forgets it. The schedule calls this when it works out when the next run is due.
+    /// Returns what has been noted as making a run due, and forgets it. The schedule goes by what it is told as each is noted
+    /// (<see cref="RunDueNoted"/>), so nothing of it takes this; it says what was noted since the last take of it.
     /// </summary>
     public RepoRunDue TakeRunDue() => (RepoRunDue)Interlocked.Exchange(ref _runDue, 0);
+
+    /// <summary>
+    /// Notes that a transaction has been staged and its staging confirmed (see <see cref="StagingNoted"/>). Does no I/O and never throws.
+    /// </summary>
+    public void NoteStaged() => StagingNoted?.Invoke();
+
+    /// <summary>
+    /// Queues the notice that the housekeeping is overdue, for the next operation to raise (see <see cref="RepoEvents.HousekeepingOverdue"/>). It is
+    /// queued once while one is queued. It never throws and runs nothing of the application.
+    /// </summary>
+    public void EnqueueHousekeepingOverdue(RepoHousekeepingOverdue overdue) => EnqueueFileNotice(RepoOwnerNotice.ForHousekeepingOverdue(overdue));
 
     /// <summary>
     /// Enters a run: the steps of a housekeeping run in the repository, of which there is one at a time. It never takes the lock.
@@ -724,9 +757,9 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     // asynchronous method of the run, whose flow ends with it: what is noted here is not seen by the run's own flow once the callback has returned.
     internal void NoteCallout(RepoRunCallout callout) => _callout.Value = callout;
 
-    // Queues the report of a file. Called from inside the work of the journal or of a run, so it never throws and runs nothing of the application.
-    // A file that is queued already under the same kind is not queued again: it stays damaged or unreadable until something mends it, and is
-    // reported each time it is read.
+    // Queues the report of a file, or the notice that the housekeeping is overdue. Called from inside the work of the journal or of a run, so it
+    // never throws and runs nothing of the application. A file that is queued already under the same kind is not queued again: it stays damaged
+    // or unreadable until something mends it, and is reported each time it is read. An overdue notice names no file, so one is queued at a time.
     private void EnqueueFileNotice(RepoOwnerNotice notice)
     {
         var key = new FileNoticeKey(notice);

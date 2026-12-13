@@ -111,6 +111,62 @@ internal sealed partial class JournalEngine
     }
 
     /// <summary>
+    /// Gets the length of the lines that no run has consumed, in bytes, as <see cref="JournalRunWork.UnconsumedLength"/> counts it; zero before
+    /// the first session start. Nothing is read from disk.
+    /// </summary>
+    public long UnconsumedLength
+    {
+        get {
+            if (_session is not { } session)
+                return 0;
+
+            using var journal = session.EnterLock();
+            return _closedInputLength + GetLineLength(journal.ActiveSegment);
+        }
+    }
+
+    /// <summary>
+    /// Gets the earliest monotonic time, in the readings of the journal's clock, at which a transaction that is staged now can be over age and
+    /// ended as lost by a run (see <see cref="EndOverAgeStaged"/>), or <see langword="null"/> if none is staged. Nothing is read from disk.
+    /// </summary>
+    /// <remarks>
+    /// The age is counted from the start of the transaction's last database commit attempt, or from its staging if none has started (the plan's
+    /// 5.6). An attempt that starts later moves the time on, so the schedule asks again when the time comes rather than keep what it was told
+    /// (the plan's 7.7, rule 2). A transaction is over age once its age is more than the longest database commit, so the time returned is the
+    /// first reading that is past that by at least one tick of a <see cref="TimeSpan"/>.
+    /// </remarks>
+    public long? EarliestOverAgeTimestamp
+    {
+        get {
+            if (_session is not { } session)
+                return null;
+
+            long? earliest = null;
+
+            using (var journal = session.EnterLock())
+            {
+                if (journal.IsEnded)
+                    return null;
+
+                foreach (var transaction in _registry.Transactions)
+                {
+                    if (transaction.State is JournalTransactionState.Staged && (earliest is not { } e || transaction.AttemptTimestamp < e))
+                        earliest = transaction.AttemptTimestamp;
+                }
+            }
+
+            if (earliest is not { } start)
+                return null;
+
+            // Rounded up, so that the reading that is returned is over age by the journal's own measure.
+            var age = _options.LongestDatabaseCommit + TimeSpan.FromTicks(1);
+            long length = (long)Math.Ceiling(age.Ticks * (double)_time.TimestampFrequency / TimeSpan.TicksPerSecond);
+
+            return start + length;
+        }
+    }
+
+    /// <summary>
     /// Returns the number of late commits that failed since the last call, and starts the count again. A run takes it for its result.
     /// </summary>
     /// <remarks>

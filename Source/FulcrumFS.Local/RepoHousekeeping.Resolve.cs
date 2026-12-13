@@ -141,8 +141,13 @@ internal sealed partial class RepoHousekeeping
 
         foreach (var name in _lostAll)
         {
-            if (IsOldEnough(name, now) && !_journal.IsLateCommitNoted(name.Transaction))
+            if (_journal.IsLateCommitNoted(name.Transaction))
+                continue;
+
+            if (IsOldEnough(name, now))
                 due++;
+            else
+                NoteWhenOldEnough(name, now);
         }
 
         result.LostFilesDue = due;
@@ -210,14 +215,33 @@ internal sealed partial class RepoHousekeeping
     // Whether a lost transaction has been lost for at least the longest database commit (the plan's 5.6): one that this session made lost by the
     // monotonic clock, from the reading that the journal keeps, so that a system clock that jumps forward cannot shorten the wait; one that was
     // lost already when the session started by the system clock, from the time in the name of its lost file, which is the time of its L.
-    private bool IsOldEnough(JournalLostFileName name, DateTime utcNow)
+    private bool IsOldEnough(JournalLostFileName name, DateTime utcNow) => GetTimeUntilOldEnough(name, utcNow) <= TimeSpan.Zero;
+
+    private TimeSpan GetTimeUntilOldEnough(JournalLostFileName name, DateTime utcNow)
     {
         var wait = _journal.LongestDatabaseCommit;
 
         if (_journal.TryGetLostTimestamp(name.Transaction, out long since))
-            return _time.GetElapsedTime(since) >= wait;
+            return wait - _time.GetElapsedTime(since);
 
-        return utcNow - name.Time >= wait;
+        return wait - (utcNow - name.Time);
+    }
+
+    // For the schedule (the plan's 7.7): a lost file that the resolver cannot be asked about yet makes a run due when it becomes old enough. Noted
+    // for each such lost file that the second step lists, and for each that the run writes itself, which no listing of this run holds. Without a
+    // resolver nothing is noted: lost transactions then make no run due, since nothing will answer.
+    private void NoteWhenOldEnough(JournalLostFileName name, DateTime utcNow)
+    {
+        if (_resolver is null)
+            return;
+
+        var remaining = GetTimeUntilOldEnough(name, utcNow);
+
+        if (remaining < TimeSpan.Zero)
+            remaining = TimeSpan.Zero;
+
+        if (_result.NextLostFileDueIn is not { } soonest || remaining < soonest)
+            _result.NextLostFileDueIn = remaining;
     }
 
     // Renames each lost file whose name is dated ahead of the clock to the current time, so that a clock that was once wrong cannot hold a lost

@@ -158,6 +158,8 @@ internal sealed partial class RepoHousekeeping
     /// Makes a scheduled housekeeping run, with the cut-off that the removal rule gives, unless a run has the turn: a called run that is under way
     /// sets the next due time, and nothing is started (the plan's 7.7).
     /// </summary>
+    /// <param name="place">The place that the scheduler gave the run, which it gives up once it is over and before its events are raised; or
+    /// <see langword="null"/> for a run that the scheduler did not start.</param>
     /// <returns>The result of the run, or <see langword="null"/> if a run had the turn or the instance was disposed before the run entered its
     /// steps: no run started then, and nothing is kept or reported. A run that did not start because the instance does not hold the lock has a
     /// result, <see cref="RepoRunOutcome.NotOwner"/>.</returns>
@@ -166,9 +168,9 @@ internal sealed partial class RepoHousekeeping
     /// when one of its own ownership checks fails, where it ends as <see cref="RepoRunOutcome.OwnershipLost"/>. It is cancelled only by a dispose
     /// and by the end of its session. Calls that come while it has the turn wait for it.
     /// </remarks>
-    public async Task<RepoRunResult?> TryRunScheduledAsync()
+    public async Task<RepoRunResult?> TryRunScheduledAsync(RepoHousekeepingScheduler.Place? place = null)
     {
-        var call = new RunCall(null, RepoRunTrigger.Scheduled);
+        var call = new RunCall(null, RepoRunTrigger.Scheduled) { Place = place };
 
         lock (_turnSync)
         {
@@ -213,7 +215,13 @@ internal sealed partial class RepoHousekeeping
             result = await MakeRunAsync(call).ConfigureAwait(false);
 
             if (result is not null)
+            {
+                // The place is given up before anything is raised, and before the result is kept, which says whether the run overran.
+                if (call.Place is { } place)
+                    result.Overran = place.Release();
+
                 Record(result);
+            }
         }
         catch (Exception ex)
         {
@@ -223,6 +231,8 @@ internal sealed partial class RepoHousekeeping
         }
         finally
         {
+            call.Place?.Release();
+
             lock (_turnSync)
                 call.IsDone = true;
 
@@ -408,6 +418,9 @@ internal sealed partial class RepoHousekeeping
         result.DeletionDaysWaiting = _resultDays.Count;
         result.OldestDeletionDayWaiting = _resultDays.Count > 0 ? _resultDays[0].Date : null;
 
+        // Each run works out when the next is due, and says so (the plan's 7.7).
+        ScheduleNext(result, work, _resultDays);
+
         _resultDays.Clear();
         _lastRun = result;
     }
@@ -464,6 +477,9 @@ internal sealed partial class RepoHousekeeping
         public RepoRunCutOff? CutOff { get; } = cutOff;
 
         public RepoRunTrigger Trigger { get; } = trigger;
+
+        // The place that the scheduler gave a scheduled run, or null.
+        public RepoHousekeepingScheduler.Place? Place { get; init; }
 
         public TaskCompletionSource<RepoRunResult> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 

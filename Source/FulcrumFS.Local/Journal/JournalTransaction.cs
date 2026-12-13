@@ -182,6 +182,12 @@ internal sealed class JournalTransaction
     public int PendingDeletionCount => _deletions?.Count ?? 0;
 
     /// <summary>
+    /// Gets or sets a value indicating whether deletions of the transaction were written out early, past the threshold, and dropped from memory.
+    /// Removal at commit works from memory only, so it leaves those for a run.
+    /// </summary>
+    public bool WroteDeletionsOut { get; internal set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether a run has reported the transaction to the backup while it was staged. From the moment the mark is
     /// set, a rollback of the transaction goes through a run. Read and set under the journal lock.
     /// </summary>

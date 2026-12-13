@@ -139,6 +139,13 @@ internal sealed class RepoRunStepsResult
     public int LostFilesRenamedFromAhead { get; internal set; }
 
     /// <summary>
+    /// Gets or sets how long it was, when the run looked, until the first lost file that was not yet old enough to be resolved becomes old enough:
+    /// among those that the second step listed and those that the run wrote. <see langword="null"/> if there was none, or if the instance has no
+    /// resolver. The schedule makes a run due then (the plan's 7.7).
+    /// </summary>
+    public TimeSpan? NextLostFileDueIn { get; internal set; }
+
+    /// <summary>
     /// Gets or sets the number of lost files that were due and that wait for a later run, because a file that they list can still come to be
     /// referenced: an unfinished transaction is adding it, or another lost file that lists it is not old enough yet. The resolver was asked
     /// nothing about them.

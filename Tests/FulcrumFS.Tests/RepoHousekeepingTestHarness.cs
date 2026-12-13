@@ -14,13 +14,17 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
 
     private readonly RepoHousekeepingOptions? _options;
 
-    private RepoHousekeepingTestHarness(RepoOwnerTestHarness owners, RepoOwner owner, RepoHousekeepingOptions? options)
+    private RepoHousekeepingTestHarness(
+        RepoOwnerTestHarness owners, RepoOwner owner, RepoHousekeepingOptions? options, RepoHousekeepingScheduler? scheduler = null)
     {
         _options = options;
 
         Owners = owners;
         Owner = owner;
-        Run = new RepoHousekeeping(owner, owners.Time, options);
+
+        // Under a schedule that makes runs, a scheduler of the harness's own, whose timer fires only when the test moves the clock.
+        Scheduler = owner.Schedule.IsManual ? null : scheduler ?? new RepoHousekeepingScheduler(owners.Time, owners.Time.ManualTimers);
+        Run = new RepoHousekeeping(owner, owners.Time, options, scheduler: Scheduler);
     }
 
     public RepoOwnerTestHarness Owners { get; }
@@ -28,6 +32,9 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
     public RepoOwner Owner { get; }
 
     public RepoHousekeeping Run { get; }
+
+    // The scheduler of the run, under a schedule that makes runs; null under the manual schedule.
+    public RepoHousekeepingScheduler? Scheduler { get; }
 
     public JournalEngine Journal => Owner.Journal;
 
@@ -46,11 +53,13 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
 
     // A new repository whose owner holds the lock and has started its first session of the journal. The owner, and so the run, has the manual
     // removal rule unless the test gives another: the run takes the cut-off that a test hands it. It has no resolver unless the test gives one.
+    // The schedule is the manual one unless the test gives another, so that no run is made that a test did not ask for.
     public static async Task<RepoHousekeepingTestHarness> CreateAsync(
-        RepoHousekeepingOptions? options = null, RepoRemovalRule? removalRule = null, IRepoIndeterminateFileResolver? resolver = null)
+        RepoHousekeepingOptions? options = null, RepoRemovalRule? removalRule = null, IRepoIndeterminateFileResolver? resolver = null,
+        RepoHousekeepingSchedule? schedule = null)
     {
         var owners = new RepoOwnerTestHarness();
-        var owner = owners.NewOwner(removalRule: removalRule, resolver: resolver);
+        var owner = owners.NewOwner(removalRule: removalRule, resolver: resolver, schedule: schedule);
 
         await owner.OpenAsync(create: true);
         RepoOwnerTestHarness.DrainNotices(owner);
@@ -60,9 +69,10 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
 
     // A harness over an owner that a test made itself, on the directory of the owners' harness or on another path that leads to it. The run goes
     // by the owner's removal rule.
-    public static RepoHousekeepingTestHarness Over(RepoOwnerTestHarness owners, RepoOwner owner, RepoHousekeepingOptions? options = null)
+    public static RepoHousekeepingTestHarness Over(
+        RepoOwnerTestHarness owners, RepoOwner owner, RepoHousekeepingOptions? options = null, RepoHousekeepingScheduler? scheduler = null)
     {
-        return new RepoHousekeepingTestHarness(owners, owner, options);
+        return new RepoHousekeepingTestHarness(owners, owner, options, scheduler);
     }
 
     public ValueTask DisposeAsync() => Owner.DisposeAsync();
@@ -76,12 +86,12 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
     {
         await Owner.DisposeAsync();
 
-        var owner = Owners.NewOwner(removalRule: Owner.RemovalRule, resolver: Owner.IndeterminateFileResolver);
+        var owner = Owners.NewOwner(removalRule: Owner.RemovalRule, resolver: Owner.IndeterminateFileResolver, schedule: Owner.Schedule);
         configure?.Invoke(owner);
 
         await owner.OpenAsync(create: false);
 
-        return new RepoHousekeepingTestHarness(Owners, owner, _options);
+        return new RepoHousekeepingTestHarness(Owners, owner, _options, Scheduler);
     }
 
     // The same owner after its session has ended at a failed ownership check: its next operation takes the lock again, which starts a session.

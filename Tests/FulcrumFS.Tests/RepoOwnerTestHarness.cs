@@ -49,16 +49,17 @@ internal sealed class RepoOwnerTestHarness
     // clock that does not move would never be spent.
     //
     // The floor of free space is off unless a test sets one, so that no test depends on how full the volume of the machine is. The removal rule is
-    // Manual unless a test gives one: nothing is removed that a test did not ask for.
+    // Manual unless a test gives one: nothing is removed that a test did not ask for. So is the schedule: no run is made that a test did not ask for.
     public RepoOwner NewOwner(
         IAbsoluteDirectoryPath? baseDirectory = null, TimeSpan? accessWait = null, TimeSpan? sessionStartCleanupWait = null,
         TimeSpan? takeRetryDelay = null, long minimumFreeSpace = 0, JournalEngineOptions? journal = null, RepoRemovalRule? removalRule = null,
-        IRepoIndeterminateFileResolver? resolver = null)
+        IRepoIndeterminateFileResolver? resolver = null, RepoHousekeepingSchedule? schedule = null)
     {
         var options = new RepoOwnerOptions
         {
             RemovalRule = removalRule ?? RepoRemovalRule.Manual,
             IndeterminateFileResolver = resolver,
+            Schedule = schedule ?? RepoHousekeepingSchedule.Manual,
             AccessWait = accessWait ?? Timeout,
             SessionStartWait = TimeSpan.Zero,
             SessionStartCleanupWait = sessionStartCleanupWait,
@@ -74,11 +75,13 @@ internal sealed class RepoOwnerTestHarness
     // An owner on the system clock, for the tests of waits that have to run out, set up as an application sets it up but for the waits: the
     // session start has the budget that the owner works out from the access wait, unless the test gives one.
     public RepoOwner NewRealTimeOwner(
-        TimeSpan accessWait, TimeSpan? healthCheckInterval = null, TimeSpan? sessionStartWait = null, RepoRemovalRule? removalRule = null)
+        TimeSpan accessWait, TimeSpan? healthCheckInterval = null, TimeSpan? sessionStartWait = null, RepoRemovalRule? removalRule = null,
+        RepoHousekeepingSchedule? schedule = null)
     {
         var options = new RepoOwnerOptions
         {
             RemovalRule = removalRule ?? RepoRemovalRule.Manual,
+            Schedule = schedule ?? RepoHousekeepingSchedule.Manual,
             AccessWait = accessWait,
             SessionStartWait = sessionStartWait,
             TakeRetryDelay = TimeSpan.FromMilliseconds(10),

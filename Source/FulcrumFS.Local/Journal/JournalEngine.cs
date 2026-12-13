@@ -582,6 +582,7 @@ internal sealed partial class JournalEngine
                     return JournalDeleteResult.SessionEnded;
 
                 transaction.HasLines = true;
+                transaction.WroteDeletionsOut = true;
             }
         }
         finally

@@ -353,16 +353,25 @@ internal sealed partial class RepoHousekeeping
     /// <param name="options">The settings, or <see langword="null"/> for the defaults.</param>
     /// <param name="transactions">What begins the transactions of the owner, whose count of failures of the classifier each result reports from;
     /// <see langword="null"/> if the results report none.</param>
+    /// <param name="scheduler">The scheduler that makes the scheduled runs, which must be on <paramref name="timeProvider"/>, or
+    /// <see langword="null"/> for the one of the process on the system clock, or one of the instance's own on another clock. Not used under the
+    /// manual schedule.</param>
     /// <remarks>
+    /// <para>
     /// The removal rule, which gives every run its cut-off, is the owner's (<see cref="RepoOwner.RemovalRule"/>): it is a setting of the instance
-    /// rather than of its housekeeping, which the commit reads as well for the removal at commit. So is the resolver of indeterminate files
-    /// (<see cref="RepoOwner.IndeterminateFileResolver"/>), which the warning of a session start names before any run is made.
+    /// rather than of its housekeeping, which the commit reads as well for the removal at commit. So are the resolver of indeterminate files
+    /// (<see cref="RepoOwner.IndeterminateFileResolver"/>), which the warning of a session start names before any run is made, and the
+    /// schedule (<see cref="RepoOwner.Schedule"/>).</para>
+    /// <para>
+    /// Construction does no I/O and makes nothing due: an instance that is never opened is never run. One that the owner has opened already is
+    /// scheduled as its session start makes it.</para>
     /// </remarks>
     public RepoHousekeeping(
         RepoOwner owner,
         TimeProvider timeProvider,
         RepoHousekeepingOptions? options = null,
-        RepoTransactionFactory? transactions = null)
+        RepoTransactionFactory? transactions = null,
+        RepoHousekeepingScheduler? scheduler = null)
     {
         options ??= new RepoHousekeepingOptions();
         options.Validate();
@@ -375,8 +384,20 @@ internal sealed partial class RepoHousekeeping
         _journal = owner.Journal;
         _transactions = transactions;
         _resolver = owner.IndeterminateFileResolver;
+        _schedule = owner.Schedule;
 
         Deletions = new RepoDeletions(owner);
+
+        if (!_schedule.IsManual)
+        {
+            _entry = GetScheduler(timeProvider, scheduler).Register(this);
+            owner.StagingNoted += OnStagingNoted;
+        }
+
+        owner.RunDueNoted += OnRunDueNoted;
+
+        if (owner.IsLockHeld && owner.LastSessionStart is { } sessionStart)
+            OnRunDueNoted(sessionStart.LeftUnfinishedWork ? RepoRunDue.SessionStarted | RepoRunDue.SessionStartLeftWork : RepoRunDue.SessionStarted);
     }
 
     /// <summary>
@@ -485,7 +506,12 @@ internal sealed partial class RepoHousekeeping
             _callerToken = cancellationToken;
             _session = session;
 
+            OnStepsEntered();
             result.Outcome = await RunEnteredAsync().ConfigureAwait(false);
+
+            // The time of the last completed run is recorded by every run that made its steps (the plan's 7.7), still inside them.
+            if (result.MadeItsSteps && !TryRecordLastRun())
+                result.Outcome = GetEndedOutcome(session, result);
 
             if (result.Outcome is not RepoRunStepsOutcome.Completed)
                 AbandonTemporaryFiles();
@@ -533,6 +559,9 @@ internal sealed partial class RepoHousekeeping
 
             // Inside the steps, which a session start waits for, so that the counts of the lost files are noted in the order they were made.
             NoteLostFileCount();
+
+            if (session is not null)
+                OnStepsLeft();
 
             EndRun();
             linked?.Dispose();

@@ -528,12 +528,18 @@ internal sealed partial class RepoOwner
         // What the start found is handed on, and a run noted as due, before the start is noted as finished: the input has been consumed, so a later
         // start would not find again what this one found, and nothing would hand it on.
         int number = _sessionCount + 1;
-        var sessionStart = new RepoSessionStart(number, hold.SessionId, journal, tempEntriesLeft, isCleanupCutShort);
+
+        // The time of the last completed run, which says when the run that follows the start is due and whether the housekeeping is overdue (the
+        // plan's 7.7). Whatever the file holds that is not such a time counts as none, and costs one early run.
+        var utcNow = _time.GetUtcNow();
+        var lastCompletedRun = RepoLastRunFile.Read(Layout.LastRunFilePath, utcNow);
+        var sessionStart = new RepoSessionStart(number, hold.SessionId, journal, tempEntriesLeft, isCleanupCutShort, lastCompletedRun, utcNow);
 
         // The count of the lost files is judged here, where it is made, and not where the notice is raised: takes are made one after the other.
         Events.NoteLostFiles(journal.LostFiles, journal.OldestLostFileAge);
 
         EnqueueSessionStart(sessionStart);
+        Volatile.Write(ref _lastSessionStart, sessionStart);
         NoteRunDue(sessionStart.LeftUnfinishedWork ? RepoRunDue.SessionStarted | RepoRunDue.SessionStartLeftWork : RepoRunDue.SessionStarted);
 
         // 9. Note in memory that the start has finished. The session has started, under the ID written at step 2.

@@ -40,19 +40,35 @@ internal sealed partial class RepoTransaction
     // It needs a C line that is confirmed: a commit that stands and holds a deletion has had its C, or the lone C of its late commit, confirmed
     // before it returned. A late commit that failed confirmed nothing and removes nothing. The deletions that were written out early are not read
     // back from the journal.
+    //
+    // A commit that left something it could not remove makes a run due at once, but not sooner than the settling time after the last run ended
+    // (the plan's 5.4 and 7.7): a deleted file must not stay readable for an interval because a lock was held. A commit that removed everything it
+    // deleted makes none of its own; its lines make a run due by the first rule, as every commit's do.
     private async ValueTask RemoveAtCommitAsync(JournalTransaction journal, JournalCommitResult result)
     {
         if (_owner.RemovalRule.Kind is not RepoRemovalRuleKind.AtCommit ||
             result.Outcome is not (JournalCommitOutcome.Committed or JournalCommitOutcome.CommittedLate) ||
-            !journal.HasDeletions ||
-            journal.PendingDeletionCount is 0)
+            !journal.HasDeletions)
         {
             return;
         }
 
+        if (!await TryRemoveAllAtCommitAsync(journal).ConfigureAwait(false))
+            _owner.NoteRunDue(RepoRunDue.LeftByRemovalAtCommit);
+    }
+
+    // Returns false if the commit left a deletion that it could not carry out: one written out early, one past the cap, one whose file's lock
+    // was held or whose group could not be moved, and all that follow a failed check, or every one when the removal was not made. Under a
+    // policy the rule does nothing, so nothing is left by it.
+    private async ValueTask<bool> TryRemoveAllAtCommitAsync(JournalTransaction journal)
+    {
+        // Only deletions that were written out early: none of them is in memory.
+        if (journal.PendingDeletionCount is 0)
+            return _owner.HasBackupPolicy;
+
         // An instance that is disposed removes nothing more.
         if (!_owner.TryEnterRemoval())
-            return;
+            return false;
 
         try
         {
@@ -62,20 +78,24 @@ internal sealed partial class RepoTransaction
 
             // An attach held the lock for longer than the usual access wait: the commit does not wait longer, and leaves its deletions for a run.
             if (!policyHold.IsEntered)
-                return;
+                return false;
 
             // The session first, and whether a policy is attached after it, both inside the hold: a session start sets what it loaded of the
             // policy before it hands its session out, so the look at the policy is never older than the session that the removal acts in.
             // Under a policy a commit removes nothing: the first run after the deletion moves the group to the retained directory for the gate.
-            if (_owner.JournalSession is not { } session || _owner.HasBackupPolicy)
-                return;
+            if (_owner.JournalSession is not { } session)
+                return false;
 
-            await RemoveHeldAsync(journal, session).ConfigureAwait(false);
+            if (_owner.HasBackupPolicy)
+                return true;
+
+            return await RemoveHeldAsync(journal, session).ConfigureAwait(false) && !journal.WroteDeletionsOut;
         }
         catch
         {
             // Nothing in here is expected to throw but the wait that a dispose cancels. Whatever did, the commit stands, and what was not
             // removed is left for a run.
+            return false;
         }
         finally
         {
@@ -94,22 +114,29 @@ internal sealed partial class RepoTransaction
     // The checks are made against the hold that the instance has when the removal starts, and the session that was started under it: a hold that
     // is given up meanwhile ends that session, and a later hold is never taken for it. For a late commit that came after a take, that is the
     // session in which its C was written, or a later one, whose start read that line.
-    private async ValueTask RemoveHeldAsync(JournalTransaction journal, JournalSession session)
+    //
+    // Returns whether it carried out every deletion that the transaction holds in memory.
+    private async ValueTask<bool> RemoveHeldAsync(JournalTransaction journal, JournalSession session)
     {
         var deletions = journal.Deletions;
         int count = Math.Min(deletions.Count, MaxRemovedAtCommit);
+        bool isAllDone = count == deletions.Count;
 
         for (int i = 0; i < count; i++)
         {
             if (session.IsEnded || !_owner.ConfirmOwnership(RemovalRecheckInterval) || session.IsEnded)
-                return;
+                return false;
 
             // What it comes to is left as it is: a deletion that is not done stays in the journal, and the run that reads it carries it out. One
             // that is done is met again by that run, which finds the group gone.
             var fileGuid = deletions[i].FileGuid;
 
-            await _factory.Deletions.CarryOutAsync(
+            var outcome = await _factory.Deletions.CarryOutAsync(
                 fileGuid, isReleased: true, hasBackupPolicy: false, lockWait: TimeSpan.Zero, CancellationToken.None).ConfigureAwait(false);
+
+            isAllDone &= RepoDeletions.IsDone(outcome);
         }
+
+        return isAllDone;
     }
 }

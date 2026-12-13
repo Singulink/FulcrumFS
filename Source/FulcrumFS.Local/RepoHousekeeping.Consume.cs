@@ -480,6 +480,7 @@ internal sealed partial class RepoHousekeeping
             {
                 move.ThrowIfFailed();
                 result.LostFilesWritten++;
+                NoteWhenOldEnough(lost.Name, _utcNow);
             }
         }
 

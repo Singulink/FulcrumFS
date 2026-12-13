@@ -190,18 +190,20 @@ internal sealed class RepoRunResult
     public int ConsecutiveFailures { get; internal set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether a scheduled run gave its place up because it took longer than its interval or an hour.
+    /// Gets or sets a value indicating whether a scheduled run gave its place up because it took longer than its interval or an hour, whichever is
+    /// shorter (the plan's 7.7). It went on to its end all the same. Always <see langword="false"/> for a called run, which takes no place.
     /// </summary>
-    /// <remarks>
-    /// SEAM (the plan's 7.7, slice B5): the schedule sets it. A run gives no place up before the schedule is built.
-    /// </remarks>
     public bool Overran { get; internal set; }
 
     /// <summary>
-    /// Gets or sets when the next run is due by what this run found, or <see langword="null"/> if nothing is due until something changes.
+    /// Gets or sets when the next scheduled run is due by what this run found and how it ended, by the system clock (the plan's 7.7); or
+    /// <see langword="null"/> if nothing is due until something changes, under the manual schedule, after a run that ended as
+    /// <see cref="RepoRunOutcome.Disposed"/>, and after one that ended as <see cref="RepoRunOutcome.NotOwner"/>, whose run is made once a take
+    /// has started a session.
     /// </summary>
     /// <remarks>
-    /// SEAM (the plan's 7.7, slice B5): the schedule works it out and sets it.
+    /// It is worked out once, when the run ends: what is noted afterwards can make a run due sooner, and the check for staged transactions that
+    /// are over age, which is not a run, is not counted.
     /// </remarks>
     public DateTimeOffset? NextRunDue { get; internal set; }
 

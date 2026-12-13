@@ -276,10 +276,8 @@ internal sealed partial class RepoTransaction
         if (journal.HasLines)
             _owner.NoteRunDue(RepoRunDue.LeftByOperation);
 
-        // SEAM (the plan's 5.4 and 7.7, slice B5): under AtCommit the commit makes a run due at once, but not sooner than the settling time after
-        // the last run ended, so that what its removal at commit leaves (see RemoveAtCommitAsync) is not served for an interval. 5.4 says this
-        // of every such commit, and the row of 7.7 of one that left something it could not remove; the slice settles which.
-
+        // Under AtCommit, what the removal at commit could not remove makes a run due sooner, once the removal has been made (see
+        // RemoveAtCommitAsync).
         return Committed(result);
     }
 
@@ -324,6 +322,9 @@ internal sealed partial class RepoTransaction
 
         if (result.Outcome is not JournalStageOutcome.Staged)
             throw CreateEndedException(journal, result.Error);
+
+        // The check for staged transactions that are over age is set if none is (the plan's 7.7, rule 2): one comparison while one is.
+        _owner.NoteStaged();
     }
 
     // Makes sure of the repository lock for a commit before its database commit can run.

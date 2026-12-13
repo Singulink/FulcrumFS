@@ -22,6 +22,22 @@ internal sealed class RepoOwnerOptions
     public required RepoRemovalRule RemovalRule { get; init; }
 
     /// <summary>
+    /// Gets the housekeeping schedule of the instance: whether it makes its own runs, and the shortest time between two (the plan's 7.7; see
+    /// <see cref="RepoHousekeepingSchedule"/>). It is required here; the public option has a default.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It is a setting of the instance beside the removal rule, for the same reason: the owner holds it (<see cref="RepoOwner.Schedule"/>) for the
+    /// housekeeping over it, which makes the runs, and for what watches the lines that no run has consumed under
+    /// <see cref="RepoHousekeepingSchedule.Manual"/>.</para>
+    /// <para>
+    /// SEAM (the change-over of the public types): this is the public option <c>Housekeeping</c> of the plan, whose default is
+    /// <c>Every(15 minutes)</c> (<see cref="RepoHousekeepingSchedule.DefaultInterval"/>). Whoever builds the public options passes its value here.
+    /// </para>
+    /// </remarks>
+    public required RepoHousekeepingSchedule Schedule { get; init; }
+
+    /// <summary>
     /// Gets the usual access wait: the longest time an operation waits for the take of the repository lock, a session start that the take causes
     /// included. An open waits as long (see <see cref="RepoOwner.OpenAsync"/>). The repository passes
     /// <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/>.

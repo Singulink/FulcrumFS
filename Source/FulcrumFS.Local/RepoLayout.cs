@@ -11,7 +11,7 @@ namespace FulcrumFS;
 /// fulcrumfs.info      *  the format version, the repository ID and the flags (InfoFile)
 /// fulcrumfs.lock         created by the first instance that takes the lock, and never deleted
 /// fulcrumfs.session      created by the first instance that takes the lock (SessionFile)
-/// fulcrumfs.lastrun      written by a housekeeping run
+/// fulcrumfs.lastrun      written by a housekeeping run (RepoLastRunFile)
 /// files/              *  the groups, as in format version 2
 /// temp/               *  working directories, and groups on their way out (RepoTempDirectory)
 /// journal/            *  the journal: its segments and its carry (JournalDirectory)
@@ -52,6 +52,7 @@ internal sealed class RepoLayout
         InfoFilePath = baseDirectory.CombineFile(FileRepoPaths.InfoFileName, PathOptions.None);
         LockFilePath = baseDirectory.CombineFile(FileRepoPaths.RepoLockFileName, PathOptions.None);
         SessionFilePath = baseDirectory.CombineFile(SessionFile.FileName, PathOptions.None);
+        LastRunFilePath = baseDirectory.CombineFile(RepoLastRunFile.FileName, PathOptions.None);
         FilesDirectory = baseDirectory.CombineDirectory(FileRepoPaths.FilesDirectoryName, PathOptions.None);
         TempDirectory = baseDirectory.CombineDirectory(FileRepoPaths.TempDirectoryName, PathOptions.None);
         RetainedDirectory = baseDirectory.CombineDirectory(RetainedDirectoryName, PathOptions.None);
@@ -78,6 +79,11 @@ internal sealed class RepoLayout
     /// Gets the path of the session file.
     /// </summary>
     public IAbsoluteFilePath SessionFilePath { get; }
+
+    /// <summary>
+    /// Gets the path of the file that records the time of the last completed housekeeping run (see <see cref="RepoLastRunFile"/>).
+    /// </summary>
+    public IAbsoluteFilePath LastRunFilePath { get; }
 
     /// <summary>
     /// Gets the directory that holds the groups.

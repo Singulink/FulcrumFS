@@ -42,11 +42,18 @@ internal enum RepoOwnerNoticeKind
     /// <see cref="RepoOwnerNotice.WaitingFile"/> names it and <see cref="RepoOwnerNotice.Error"/> holds the failure.
     /// </summary>
     UnreadableWaitingFile,
+
+    /// <summary>
+    /// The housekeeping is overdue under <see cref="RepoHousekeepingSchedule.Manual"/>: the lines that no run has consumed have passed
+    /// <see cref="RepoHousekeepingSchedule.OverdueJournalLength"/> (the plan's 7.7). <see cref="RepoOwnerNotice.Overdue"/> says so. It is queued once
+    /// each time the length passes the size, and not again until a run has brought it back under.
+    /// </summary>
+    HousekeepingOverdue,
 }
 
 /// <summary>
-/// Something the owner found in the middle of its own work that the repository turns into an event later: what a session start found, and the
-/// reports of a file of the journal that holds damage or cannot be read.
+/// Something the owner found in the middle of its own work that the repository turns into an event later: what a session start found, the
+/// reports of a file of the journal that holds damage or cannot be read, and the housekeeping that is overdue under the manual schedule.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -102,6 +109,11 @@ internal readonly struct RepoOwnerNotice
     /// </summary>
     public RepoSessionStart? SessionStart { get; }
 
+    /// <summary>
+    /// Gets why the housekeeping is overdue, for <see cref="RepoOwnerNoticeKind.HousekeepingOverdue"/>; <see langword="null"/> otherwise.
+    /// </summary>
+    public RepoHousekeepingOverdue? Overdue { get; private init; }
+
     internal static RepoOwnerNotice ForSessionStart(RepoSessionStart sessionStart) => new(RepoOwnerNoticeKind.SessionStarted, null, sessionStart);
 
     internal static RepoOwnerNotice ForDamagedJournalFile(JournalFileName journalFile)
@@ -128,6 +140,11 @@ internal readonly struct RepoOwnerNotice
     {
         return new(RepoOwnerNoticeKind.UnreadableWaitingFile, error) { WaitingFile = waitingFile };
     }
+
+    internal static RepoOwnerNotice ForHousekeepingOverdue(RepoHousekeepingOverdue overdue)
+    {
+        return new(RepoOwnerNoticeKind.HousekeepingOverdue) { Overdue = overdue };
+    }
 }
 
 /// <summary>
@@ -137,18 +154,29 @@ internal readonly struct RepoOwnerNotice
 /// From this the events of the instance raise, once an operation's own work is done (see <see cref="RepoEvents"/>): <c>SessionRestarted</c>, unless
 /// <see cref="IsFirstSession"/>; and the warning about indeterminate files that are unresolved, from
 /// <see cref="JournalSessionStartResult.LostFiles"/> and <see cref="JournalSessionStartResult.OldestLostFileAge"/>, when the count crosses the
-/// threshold. SEAM (the plan's 7.7, slice B5): <c>HousekeepingOverdue</c>, from the time of the last completed run, which the schedule records. The
-/// files of the journal that the start found damaged are notices of their own, queued before this one.
+/// threshold; and <c>HousekeepingOverdue</c>, from the time of the last completed run that the repository records
+/// (<see cref="HousekeepingOverdue"/>). The files of the journal that the start found damaged are notices of their own, queued before this one.
 /// </remarks>
 internal sealed class RepoSessionStart
 {
-    internal RepoSessionStart(int number, Guid sessionId, JournalSessionStartResult journal, int tempEntriesLeft, bool isCleanupCutShort = false)
+    internal RepoSessionStart(
+        int number,
+        Guid sessionId,
+        JournalSessionStartResult journal,
+        int tempEntriesLeft,
+        bool isCleanupCutShort = false,
+        DateTimeOffset? lastCompletedRun = null,
+        DateTimeOffset utcNow = default)
     {
         Number = number;
         SessionId = sessionId;
         Journal = journal;
         TempEntriesLeft = tempEntriesLeft;
         IsCleanupCutShort = isCleanupCutShort;
+        LastCompletedRun = lastCompletedRun;
+
+        if (lastCompletedRun is { } lastRun && utcNow - lastRun > RepoHousekeepingSchedule.OverdueAge)
+            HousekeepingOverdue = new(RepoHousekeepingOverdueReason.LastRunTooOld, lastRun, null);
     }
 
     /// <summary>
@@ -206,10 +234,52 @@ internal sealed class RepoSessionStart
     /// it could not finish, or deleting that it cut short.
     /// </summary>
     public bool LeftUnfinishedWork => Journal.RollbacksUnfinished > 0 || IsCleanupCutShort;
+
+    /// <summary>
+    /// Gets the time of the last completed run, as the start read it from the repository (see <see cref="RepoLastRunFile"/>), or
+    /// <see langword="null"/> if none is recorded: no file, a file that could not be read or holds anything else, or a time later than the start.
+    /// </summary>
+    public DateTimeOffset? LastCompletedRun { get; }
+
+    /// <summary>
+    /// Gets why the housekeeping is overdue, if the start found it so: the last completed run is older than
+    /// <see cref="RepoHousekeepingSchedule.OverdueAge"/>; <see langword="null"/> otherwise. A repository that records no time is not overdue by
+    /// this: a lost time costs one early run and nothing else, and a new repository has none.
+    /// </summary>
+    public RepoHousekeepingOverdue? HousekeepingOverdue { get; }
 }
 
 /// <summary>
-/// Why a housekeeping run is due, as far as the owner and the operations over it know. The schedule reads it (see <see cref="RepoOwner.TakeRunDue"/>).
+/// Why the housekeeping of a repository is overdue (see <see cref="RepoHousekeepingOverdue"/>).
+/// </summary>
+internal enum RepoHousekeepingOverdueReason
+{
+    /// <summary>
+    /// A session start found that the last completed run is older than <see cref="RepoHousekeepingSchedule.OverdueAge"/>.
+    /// </summary>
+    LastRunTooOld,
+
+    /// <summary>
+    /// Under <see cref="RepoHousekeepingSchedule.Manual"/>, the lines that no run has consumed have passed
+    /// <see cref="RepoHousekeepingSchedule.OverdueJournalLength"/>. Under a schedule that makes runs, a run is made instead.
+    /// </summary>
+    JournalTooLong,
+}
+
+/// <summary>
+/// What the event that reports overdue housekeeping is told (see <see cref="RepoEvents.HousekeepingOverdue"/>).
+/// </summary>
+/// <param name="Reason">Why the housekeeping is overdue.</param>
+/// <param name="LastCompletedRun">The time of the last completed run that the repository records, for
+/// <see cref="RepoHousekeepingOverdueReason.LastRunTooOld"/>; <see langword="null"/> otherwise.</param>
+/// <param name="UnconsumedJournalLength">The length of the lines that no run has consumed, in bytes, for
+/// <see cref="RepoHousekeepingOverdueReason.JournalTooLong"/>; <see langword="null"/> otherwise.</param>
+internal readonly record struct RepoHousekeepingOverdue(
+    RepoHousekeepingOverdueReason Reason, DateTimeOffset? LastCompletedRun, long? UnconsumedJournalLength);
+
+/// <summary>
+/// Why a housekeeping run is due, as far as the owner and the operations over it know. The schedule is told of each as it is noted (see
+/// <see cref="RepoOwner.RunDueNoted"/>), and the owner keeps what was noted until it is taken (see <see cref="RepoOwner.TakeRunDue"/>).
 /// </summary>
 [Flags]
 internal enum RepoRunDue
@@ -236,4 +306,10 @@ internal enum RepoRunDue
     /// session ended. Two things that are not lines are noted in the same way: a variant operation, which writes a touch, and a change of policy.
     /// </summary>
     LeftByOperation = 4,
+
+    /// <summary>
+    /// A commit under <see cref="RepoRemovalRule.AtCommit"/> left something it could not remove (the plan's 5.4): a run is due at once, but not
+    /// sooner than the settling time after the last run ended.
+    /// </summary>
+    LeftByRemovalAtCommit = 8,
 }

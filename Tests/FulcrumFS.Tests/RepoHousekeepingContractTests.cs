@@ -42,7 +42,7 @@ public sealed class RepoHousekeepingContractTests
         (result.LateCommitsFailed, result.ClassifierFailureCount, result.LastClassifierFailure).ShouldBe((0, 0, null));
         result.Steps.ShouldNotBeNull().HasEntered.ShouldBeTrue();
 
-        // What a later slice fills is as a run without it leaves it.
+        // A run that left nothing makes no run due, a called run takes no place of the scheduler, and no resolver is set yet.
         (result.ResolutionSkipped, result.NextRunDue, result.Overran, result.EventHandlerExceptions.Count)
             .ShouldBe((RepoResolutionSkipReason.NoResolver, null, false, 0));
 

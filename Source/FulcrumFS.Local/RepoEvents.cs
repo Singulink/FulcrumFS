@@ -11,7 +11,8 @@ namespace FulcrumFS;
 /// turn, and not inside a take of the repository lock or a session start.</para>
 /// <para>
 /// <b>What the owner has queued</b> (see <see cref="RepoOwnerNotice"/>) is raised by the next operation that finishes its own work, through
-/// <see cref="RaiseQueued"/>: what a session start found, and the reports of a file of the journal that holds damage or cannot be read. The engine
+/// <see cref="RaiseQueued"/>: what a session start found, the reports of a file of the journal that holds damage or cannot be read, and the
+/// housekeeping that is overdue under the manual schedule. The engine
 /// tells its host of a file in the middle of its work and a session start finishes inside the take, and the host only queues; a session start goes
 /// on without the operation that caused it. The operations that raise what is queued are every call on a transaction and on its stage but
 /// <see cref="RepoTransactionStage.ReportFailure"/>, which is a failure hook that returns at once; a housekeeping run; and the dispose of the
@@ -36,8 +37,7 @@ namespace FulcrumFS;
 /// <b>What an operation pays.</b> An operation that finds nothing queued makes one volatile read and allocates nothing. Nothing is raised without a
 /// handler, but what is queued is taken all the same, and the warning about indeterminate files counts all the same.</para>
 /// <para>
-/// <b>Not raised here yet,</b> each with its seam: <c>HousekeepingOverdue</c>, from the time of the last completed run, which the schedule records
-/// (the plan's 7.7, slice B5); the
+/// <b>Not raised here yet,</b> each with its seam: the
 /// corruption that a fetch, an add, a rollback or a variant operation finds itself in a group, which is the call's own (the change-over of the
 /// public types: the internal add and rollback find none); and an event of other background work, such as an apply (phase 3), whose handler's
 /// exception is listed in the next run's result as one of a dispose is.</para>
@@ -105,7 +105,8 @@ internal sealed class RepoEvents
 
     /// <summary>
     /// Gets or sets the handler of a report of a file of the journal that holds damage or cannot be read: a segment or a carry, a lost file or a
-    /// waiting file (see <see cref="RepoOwnerNotice.Kind"/>, which is never <see cref="RepoOwnerNoticeKind.SessionStarted"/> here). Such a report is
+    /// waiting file (see <see cref="RepoOwnerNotice.Kind"/>, which is never <see cref="RepoOwnerNoticeKind.SessionStarted"/> or
+    /// <see cref="RepoOwnerNoticeKind.HousekeepingOverdue"/> here). Such a report is
     /// queued, and an exception from the handler is listed in the next run's result.
     /// </summary>
     /// <remarks>
@@ -156,9 +157,18 @@ internal sealed class RepoEvents
     /// </remarks>
     public Action<RepoRunResult>? HousekeepingRunCompleted { get; set; }
 
-    // SEAM (the plan's 7.7 and section 15, slice B5): HousekeepingOverdue. Raised after a session start, from the time of the last completed run that
-    // the repository records, and under the manual schedule when the lines that no run has consumed pass the size of the plan's 5.1. Neither needs a
-    // run. It is queued with what a session start found, or by the schedule, and raised as what is queued is.
+    /// <summary>
+    /// Gets or sets the handler of the event that reports overdue housekeeping (the plan's 7.7 and section 15): after a session start that found
+    /// the last completed run that the repository records older than <see cref="RepoHousekeepingSchedule.OverdueAge"/>, and under
+    /// <see cref="RepoHousekeepingSchedule.Manual"/> when the lines that no run has consumed pass
+    /// <see cref="RepoHousekeepingSchedule.OverdueJournalLength"/>.
+    /// </summary>
+    /// <remarks>
+    /// Neither needs a run, and neither is raised inside one or inside a lock: the first is raised with what the session start found, and the
+    /// second is queued by what watches the lines and raised as what is queued is. An exception from the handler is listed in the next run's
+    /// result.
+    /// </remarks>
+    public Action<RepoHousekeepingOverdue>? HousekeepingOverdue { get; set; }
 
     /// <summary>
     /// Gets the number of exceptions of handlers that wait for the next run's result.
@@ -339,6 +349,8 @@ internal sealed class RepoEvents
         {
             if (notice.SessionStart is { } sessionStart)
                 RaiseSessionStart(sessionStart, ref thrown);
+            else if (notice.Overdue is { } overdue)
+                Raise(HousekeepingOverdue, overdue, ref thrown);
             else
                 Raise(CorruptionDetected, notice, ref thrown);
         }
@@ -352,7 +364,8 @@ internal sealed class RepoEvents
 
         RaiseDueWarning(ref thrown);
 
-        // SEAM (the plan's 7.7 and section 15, slice B5): HousekeepingOverdue, from the time of the last completed run.
+        if (sessionStart.HousekeepingOverdue is { } overdue)
+            Raise(HousekeepingOverdue, overdue, ref thrown);
     }
 
     // Raises the warning that a count of the lost files has made due, if one is and nothing has raised it. It is taken before the handler is
