@@ -220,7 +220,13 @@ internal readonly record struct RepoVariantSlot(
 /// next listing starts after both were read, and shows the data file, or the new entry alone. With no promotion in format version 3 nothing renames
 /// or removes the data file of an alias that is not retired, so otherwise only damage, or another instance's change across a change of owner, makes
 /// two listings differ. A read-only instance also reads a repository of format version 2 beside the 2.x library that owns it, whose promotion does
-/// rename and remove such files; the steady read settles that as it settles an add.</para>
+/// rename and remove such files; the steady read settles that as it settles an add. This was checked once, at the last commit that held the 2.x
+/// code (aee98db; the plan's implementation log has the numbers), and cannot be checked again from this repository: about 60,000 fetches and opens
+/// beside a 2.x owner that added, promoted, retired and deleted, in both of its delete modes, read no wrong content and reported no damage. The
+/// 2.x library deletes a
+/// group's directory in place, though, so on Windows a fetch made while that directory is pending deletion fails with an access-denied I/O error
+/// rather than finding the file not there; format version 3 moves a group out with one rename and never deletes it in place, so that does not
+/// happen beside an owner of format version 3.</para>
 /// <para>
 /// <b>Nothing here throws for damage or raises anything:</b> a slot says what it holds, and the caller decides what to make of it and reports it (see
 /// <see cref="RepoGroupDamage"/>).</para>

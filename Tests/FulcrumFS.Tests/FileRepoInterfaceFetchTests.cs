@@ -4,9 +4,8 @@ using static FulcrumFS.FileRepoFetchTestHarness;
 
 namespace FulcrumFS;
 
-// The version 3 counterpart of FileRepoInterfaceImplementationFetchTests: the fetches of FileRepo through the interfaces hand out the local types, the
-// explicit members of those types give the same objects as their public ones, and every way of opening a file opens it with the options of its
-// access pattern. The sizes of fetched files are those of RepoFileInfo, which the version 2 class tests the same way.
+// The fetches of FileRepo through the interfaces hand out the local types, the explicit members of those types give the same objects as their
+// public ones, every way of opening a file opens it with the options of its access pattern, and a fetched file reads its size once.
 [PrefixTestClass]
 public sealed class FileRepoInterfaceFetchTests
 {
@@ -77,6 +76,39 @@ public sealed class FileRepoInterfaceFetchTests
     }
 
     [TestMethod]
+    public async Task OpenReadAsync_ReturnsTheStreamOfOpen_AndReportsFailuresThroughTheTask()
+    {
+        var owners = new RepoOwnerTestHarness();
+        await using var repo = await FileRepoTestHarness.CreateAsync(owners);
+        var fileId = await AddSampleFileAsync(repo);
+
+        RepoFileInfo info = await repo.GetAsync(fileId, TestContext.CancellationToken);
+        IRepoFile file = info;
+
+        await using (var stream = await file.OpenReadAsync(FileAccessPattern.Sequential, TestContext.CancellationToken))
+        {
+            var fileStream = stream.ShouldBeOfType<FileStream>();
+            fileStream.Name.ShouldBe(info.Path.PathExport);
+            fileStream.CanSeek.ShouldBeTrue();
+            fileStream.CanWrite.ShouldBeFalse();
+
+            // Opened with the sharing of Open, the file can be deleted while the stream is open.
+            info.Path.Delete();
+        }
+
+        // Opening never throws from the call itself: a cancellation or a failure to open completes the returned task instead.
+        using (var cts = new CancellationTokenSource())
+        {
+            await cts.CancelAsync();
+            file.OpenReadAsync(FileAccessPattern.Sequential, cts.Token).IsCanceled.ShouldBeTrue();
+        }
+
+        var failed = file.OpenReadAsync(FileAccessPattern.Sequential, TestContext.CancellationToken);
+        failed.IsFaulted.ShouldBeTrue();
+        failed.Exception!.InnerException.ShouldBeAssignableTo<IOException>();
+    }
+
+    [TestMethod]
     [DataRow(FileAccessPattern.Sequential)]
     [DataRow(FileAccessPattern.Random)]
     public async Task Open_EveryWay_OpensTheFileWithTheOptionsOfTheAccessPattern(FileAccessPattern accessPattern)
@@ -130,6 +162,62 @@ public sealed class FileRepoInterfaceFetchTests
             Entry(repo, fileId, "thumb.jpg").Exists.ShouldBeFalse();
             (await ReadAllAsync(stream, TestContext.CancellationToken)).ShouldBe([1, 2, 3]);
         }
+    }
+
+    [TestMethod]
+    public async Task Length_IsReadOnce_SoItIsStillKnownAfterTheFileIsRemoved_WhileAFreshInstanceThrows()
+    {
+        var owners = new RepoOwnerTestHarness();
+        await using var repo = await FileRepoTestHarness.CreateAsync(owners);
+        var fileId = await AddSampleFileAsync(repo);
+        long sampleLength = _sampleFile.Length;
+
+        // Two fetches of the same file: one reads the size before the file is removed, the other only after.
+        var read = await repo.GetAsync(fileId, TestContext.CancellationToken);
+        var fresh = await repo.GetAsync(fileId, TestContext.CancellationToken);
+
+        read.Length.ShouldBe(sampleLength);
+
+        await using (var stream = await ((IRepoFile)read).OpenReadAsync(FileAccessPattern.Random, TestContext.CancellationToken))
+            stream.Length.ShouldBe(read.Length);
+
+        read.Path.Delete();
+
+        // The size is kept once read; Path is the live view of the file on disk.
+        read.Length.ShouldBe(sampleLength);
+        Should.Throw<Exception>(() => read.Path.Length).ShouldBeAssignableTo<IOException>();
+        Should.Throw<Exception>(() => fresh.Length).ShouldBeAssignableTo<IOException>();
+    }
+
+    [TestMethod]
+    public async Task GetLengthAsync_ReadsTheSizeOnce_SoItIsStillKnownAfterTheFileIsRemoved()
+    {
+        var owners = new RepoOwnerTestHarness();
+        await using var repo = await FileRepoTestHarness.CreateAsync(owners);
+        var fileId = await AddSampleFileAsync(repo);
+        long sampleLength = _sampleFile.Length;
+
+        // Two fetches of the same file: one asks for its size before the file is removed, the other only after.
+        IRepoFile cached = await repo.GetAsync(fileId, TestContext.CancellationToken);
+        RepoFileInfo fresh = await repo.GetAsync(fileId, TestContext.CancellationToken);
+
+        (await cached.GetLengthAsync(TestContext.CancellationToken)).ShouldBe(sampleLength);
+
+        fresh.Path.Delete();
+
+        // The second call answers from the instance without touching the file system, which no longer has the file; so does the local Length.
+        (await cached.GetLengthAsync(TestContext.CancellationToken)).ShouldBe(sampleLength);
+        ((RepoFileInfo)cached).Length.ShouldBe(sampleLength);
+
+        // The instance that never read the size has to read it now and fails. Like opening, the failure completes the returned task instead of being thrown.
+        var failed = ((IRepoFile)fresh).GetLengthAsync(TestContext.CancellationToken).AsTask();
+        failed.IsFaulted.ShouldBeTrue();
+        failed.Exception!.InnerException.ShouldBeAssignableTo<IOException>();
+        Should.Throw<Exception>(() => fresh.Length).ShouldBeAssignableTo<IOException>();
+
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        cached.GetLengthAsync(cts.Token).AsTask().IsCanceled.ShouldBeTrue();
     }
 
     [TestMethod]

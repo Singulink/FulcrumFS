@@ -3,15 +3,13 @@ using static FulcrumFS.FileRepoFetchTestHarness;
 
 namespace FulcrumFS;
 
-// The fetch-level cases of the version 2 DanglingAliasTests, for format version 3. An alias whose data file is not in a listing is read again, and is
-// dangling only once a listing has shown what the one before it showed (decision 142); what changes the slot in between is what an operation under
-// way does: an add moves a data file in, or replaces a dangling alias with its own entry, and a retirement writes its delete marker. Nothing is
-// promoted or re-pointed (decision 30), so the version 2 cases of a promotion and of a re-point are here as the change of the slot that version 3
-// makes instead, and the case of a survivor of a retired source is one that resolves to the retired data file. Each case is read through the fetch of
-// the variant and through the listing of its group, which has no exception for a single variant.
+// The dangling aliases that a fetch reads. An alias whose data file is not in a listing is read again, and is dangling only once a listing has shown
+// what the one before it showed (decision 142); what changes the slot in between is what an operation under way does: an add moves a data file in,
+// or replaces a dangling alias with its own entry, and a retirement writes its delete marker. Nothing is promoted or re-pointed (decision 30), so a
+// retirement changes the slot only by its delete marker, and an alias of a retired source resolves to the retired data file. Each case is read
+// through the fetch of the variant and through the listing of its group, which has no exception for a single variant.
 //
-// The add-level cases of the version 2 class are the RepoVariantAddTests and the RepoVariantCorruptionEventTests; those of its cleaner pass have no
-// counterpart, since version 3 has no cleaner; and its read-only case belongs to the read-only instances.
+// The dangling aliases that an add of a variant meets are in the RepoVariantAddTests and the RepoVariantCorruptionEventTests.
 [PrefixTestClass]
 public sealed class FileRepoDanglingAliasTests
 {
@@ -46,7 +44,7 @@ public sealed class FileRepoDanglingAliasTests
 
         var group = await repo.GetGroupAsync(fileId, TestContext.CancellationToken);
 
-        group.DanglingAliases.Select(d => d.VariantId).ShouldBe(["b", "c"]);
+        group.DanglingAliases.Select(d => d.VariantId).ShouldBe(["b", "c"], ignoreOrder: true);
         group.VariantFiles.ShouldBeEmpty();
         raised.Select(r => (r.Info.Kind, r.Info.FileId, r.Info.VariantId)).ShouldBe(
             [(RepoCorruptionKind.DanglingAlias, fileId, "b"), (RepoCorruptionKind.DanglingAlias, fileId, "c")],

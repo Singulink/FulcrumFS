@@ -3,11 +3,10 @@ using static FulcrumFS.FileRepoFetchTestHarness;
 
 namespace FulcrumFS;
 
-// The version 3 counterpart of IFileRepoConformanceFetchTests: the fetches of a file, a group and a variant, the streams they open, the sizes of
-// fetched files and the corruption event, used only through IReadOnlyFileRepo and IFileRepo and the interfaces they return, to show that they are
-// enough for an application. The local FileRepo appears where a repository is made and disposed, where the files are added, which is through the
-// internal transactions of the instance until the public transaction is there, where the event's test damages a group by hand, and where the test
-// of sizes asks the local type, since the interface leaves that to the implementation.
+// The fetches of a file, a group and a variant, the streams they open, the sizes of fetched files and the corruption event, used only through
+// IReadOnlyFileRepo and IFileRepo and the interfaces they return, to show that they are enough for an application. The local FileRepo appears where a
+// repository is made and disposed, where the event's test damages a group by hand, and where the test of sizes asks the local type, since the
+// interface leaves that to the implementation.
 [PrefixTestClass]
 public sealed class RepoInterfaceConformanceFetchTests
 {
@@ -23,7 +22,7 @@ public sealed class RepoInterfaceConformanceFetchTests
         IReadOnlyFileRepo repo = local;
 
         byte[] sample = await File.ReadAllBytesAsync(_sampleFile.PathExport, TestContext.CancellationToken);
-        IRepoFileGroup added = await AddFileAsync(local, sample, ".jpg", cancellationToken: TestContext.CancellationToken);
+        IRepoFileGroup added = await AddFileThroughTheInterfaceAsync(local, sample, ".jpg", cancellationToken: TestContext.CancellationToken);
 
         var file = await repo.GetAsync(added.FileId, TestContext.CancellationToken);
         (file.FileId, file.VariantId, file.Extension).ShouldBe((added.FileId, null, ".jpg"));
@@ -58,7 +57,7 @@ public sealed class RepoInterfaceConformanceFetchTests
         // Larger than a stream's read buffer, so that the seeks land outside what the previous read buffered.
         byte[] mainContent = RandomNumberGenerator.GetBytes(20_000);
         byte[] variantContent = RandomNumberGenerator.GetBytes(10_000);
-        var fileId = (await AddFileAsync(local, mainContent, cancellationToken: TestContext.CancellationToken)).FileId;
+        var fileId = (await AddFileThroughTheInterfaceAsync(local, mainContent, cancellationToken: TestContext.CancellationToken)).FileId;
 
         await repo.AddVariantAsync(fileId, "thumb", VariantPipelines.RealData(variantContent), TestContext.CancellationToken);
 
@@ -87,7 +86,7 @@ public sealed class RepoInterfaceConformanceFetchTests
 
         byte[] mainContent = RandomNumberGenerator.GetBytes(20_000);
         byte[] variantContent = RandomNumberGenerator.GetBytes(10_000);
-        IRepoFileGroup added = await AddFileAsync(local, mainContent, cancellationToken: TestContext.CancellationToken);
+        IRepoFileGroup added = await AddFileThroughTheInterfaceAsync(local, mainContent, cancellationToken: TestContext.CancellationToken);
         var fileId = added.FileId;
 
         var addedThumb = await repo.AddVariantAsync(fileId, "thumb", VariantPipelines.RealData(variantContent), TestContext.CancellationToken);
@@ -128,7 +127,7 @@ public sealed class RepoInterfaceConformanceFetchTests
         await using var local = await FileRepoTestHarness.CreateAsync(owners);
         IFileRepo repo = local;
 
-        var fileId = (await AddFileAsync(local, [1, 2, 3, 4], cancellationToken: TestContext.CancellationToken)).FileId;
+        var fileId = (await AddFileThroughTheInterfaceAsync(local, [1, 2, 3, 4], cancellationToken: TestContext.CancellationToken)).FileId;
         await repo.AddVariantAsync(fileId, "thumb", VariantPipelines.RealData([1, 2, 3]), TestContext.CancellationToken);
 
         var main = await repo.GetAsync(fileId, TestContext.CancellationToken);
@@ -152,7 +151,7 @@ public sealed class RepoInterfaceConformanceFetchTests
         IFileRepo repo = local;
 
         byte[] sample = await File.ReadAllBytesAsync(_sampleFile.PathExport, TestContext.CancellationToken);
-        var fileId = (await AddFileAsync(local, sample, ".jpg", cancellationToken: TestContext.CancellationToken)).FileId;
+        var fileId = (await AddFileThroughTheInterfaceAsync(local, sample, ".jpg", cancellationToken: TestContext.CancellationToken)).FileId;
 
         // The progress of the variant's pipeline arrives through the interface's task before its result.
         var addTask = repo.AddVariantAsync(fileId, "Thumb", VariantPipelines.RealData([1, 2, 3]), TestContext.CancellationToken);
@@ -201,7 +200,7 @@ public sealed class RepoInterfaceConformanceFetchTests
                 detected.Add((sender, info));
         };
 
-        var fileId = (await AddFileAsync(local, [1, 2, 3, 4], cancellationToken: TestContext.CancellationToken)).FileId;
+        var fileId = (await AddFileThroughTheInterfaceAsync(local, [1, 2, 3, 4], cancellationToken: TestContext.CancellationToken)).FileId;
 
         // 'b' is an alias of 'a'; losing the data file of 'a' from storage leaves 'b' dangling.
         await repo.AddVariantAsync(fileId, "a", VariantPipelines.RealData().WithVariant("b", VariantPipelines.Alias()), TestContext.CancellationToken);

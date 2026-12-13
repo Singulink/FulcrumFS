@@ -388,6 +388,36 @@ public sealed class FileRepoUpgradeTests
     [TestMethod]
     [DataRow(RepoFormatVersion.Version1)]
     [DataRow(RepoFormatVersion.Version2)]
+    public async Task Open_WhileAnInstanceOfTheEarlierFormatHoldsTheLock_UpgradesNothing_UntilItHasTheLock(RepoFormatVersion formatVersion)
+    {
+        // The upgrade is made under the repository's lock, so the format does not change underneath an instance of the earlier format.
+        var h = new RepoUpgradeTestHarness(formatVersion);
+        h.AddFiles(1);
+
+        await using var repo = new FileRepo(h.BaseDirectory, RepoFormatVersion.Latest, DeletedFileRemoval.AtCommit, o =>
+        {
+            o.Housekeeping = HousekeepingSchedule.Manual;
+            o.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(1);
+            o.MinimumFreeSpace = 0;
+        });
+
+        using (EarlierFormatLibrary.HoldLockFile(h.BaseDirectory))
+        {
+            string before = h.Snapshot();
+
+            await Should.ThrowAsync<IOException>(() => repo.EnsureInitializedAsync(TestContext.CancellationToken));
+
+            h.Snapshot().ShouldBe(before);
+            h.ShouldOpenWithTheEarlierFormat();
+        }
+
+        await repo.EnsureInitializedAsync(TestContext.CancellationToken);
+        h.ReadInfo().Versions.Format.ShouldBe(3);
+    }
+
+    [TestMethod]
+    [DataRow(RepoFormatVersion.Version1)]
+    [DataRow(RepoFormatVersion.Version2)]
     public async Task DryRunUpgrade_WhileAnInstanceOfTheEarlierFormatUsesTheRepository_ChangesNothing_AndSaysWhatTheUpgradeThenDoes(
         RepoFormatVersion formatVersion)
     {
@@ -551,40 +581,6 @@ public sealed class FileRepoUpgradeTests
             "FileRepoOptions.MinimumFormatVersion must be set to Version3 or Latest. Either one upgrades a repository of format version 1 or 2 in place " +
             "when it is opened, after which FulcrumFS 2.x cannot open it; FileRepo.DryRunUpgrade reports what the upgrade would do without changing " +
             "anything.");
-    }
-
-    [TestMethod]
-    public async Task TypesOfFormatVersion2_RefuseARepositoryThatFileRepoHasUpgraded_WithAMessageThatSaysToUseFileRepo()
-    {
-        var h = new RepoUpgradeTestHarness();
-        h.WriteDeleteMarker(out _);
-        await UpgradeThroughTheOpenAsync(h);
-
-        string upgraded =
-            $"The FulcrumFS repository at '{h.BaseDirectory.PathDisplay}' has format version 3, which only FileRepo opens: FileRepo created it, or " +
-            "upgraded it from an earlier format version, which cannot be undone. ";
-
-        const string WhatToDo = "Use FileRepo in its place, with FileRepoOptions.MinimumFormatVersion set to Version3 or Latest.";
-        const string WhatToDoReadOnly = "Use FileRepo.OpenReadOnly in its place.";
-
-        foreach (bool readOnly in new[] { false, true })
-        {
-            using var legacy = new LegacyFileRepo(h.BaseDirectory, RepoFormatVersion.Version1, o => o.ReadOnly = readOnly);
-            var ex = Should.Throw<NotSupportedException>(legacy.EnsureInitialized);
-
-            ex.Message.ShouldBe(
-                upgraded + (readOnly ? "LegacyFileRepo cannot open it, not even read-only. " + WhatToDoReadOnly : "LegacyFileRepo cannot open it. " + WhatToDo));
-        }
-
-        // The cleaner of format version 2 finds no cleanup directory, and says why.
-        var cleaner = new FileRepoCleaner(h.BaseDirectory);
-        var cleanError = await Should.ThrowAsync<NotSupportedException>(() => cleaner.CleanAsync(TimeSpan.Zero, TestContext.CancellationToken));
-
-        cleanError.Message.ShouldBe(
-            upgraded + "FileRepoCleaner cannot clean it. Housekeeping takes the place of the cleaner, and runs in the FileRepo instance that owns the " +
-            "repository (see FileRepoOptions.Housekeeping). " + WhatToDo);
-
-        h.ShouldBeUpgraded();
     }
 
     // Upgrades the repository in a new instance, which gives it up again, and returns what the event of that instance said.

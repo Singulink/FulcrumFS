@@ -28,6 +28,25 @@ public sealed class FileRepoEnumerateFlagsTests
         (await t.FlagsOfAsync(TestContext.CancellationToken, unnamed, added)).ShouldBe([None, None]);
     }
 
+    // A retirement leaves the delete marker of the variant in the group and a touch for the run that removes what it left. Neither is a deletion of
+    // the file.
+    [TestMethod]
+    public async Task FileWithARetiredVariant_HasNoFlag_BeforeAndAfterTheRunThatRemovesWhatTheRetirementLeft()
+    {
+        await using var t = await FileRepoEnumerateTestHarness.CreateAsync();
+        var fileId = FileRepoFetchTestHarness.CreateFile(t.Repo);
+
+        await t.Repo.AddVariantAsync(fileId, "thumb", VariantPipelines.RealData(), TestContext.CancellationToken);
+        await t.Repo.DeleteVariantsAsync(fileId, ["thumb"], TestContext.CancellationToken);
+
+        (await t.FlagsOfAsync(TestContext.CancellationToken, fileId.Guid)).ShouldBe([None]);
+
+        (await t.Repo.RunHousekeepingAsync(TestContext.CancellationToken)).Outcome.ShouldBe(FileRepoRunOutcome.Completed);
+
+        (await t.FlagsOfAsync(TestContext.CancellationToken, fileId.Guid)).ShouldBe([None]);
+        await Should.ThrowAsync<RepoFileNotFoundException>(async () => await t.Repo.GetVariantAsync(fileId, "thumb", TestContext.CancellationToken));
+    }
+
     // Files being added, and deletions that are not committed
 
     [TestMethod]

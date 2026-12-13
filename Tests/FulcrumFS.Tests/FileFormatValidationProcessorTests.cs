@@ -7,14 +7,27 @@ public sealed class FileFormatValidationProcessorTests
     private static readonly IAbsoluteDirectoryPath _repoDir = _appDir.CombineDirectory("RepoRoot_FileFormatValidation");
     private static readonly IAbsoluteDirectoryPath _sampleDir = _appDir.CombineDirectory("SampleFiles");
 
-    private static readonly LegacyFileRepo _repo = new(_repoDir, RepoFormatVersion.Latest, options => {
-        options.DeleteMode = DeleteMode.Immediate;
+    // Housekeeping is manual so that no run changes what a test finds on disk, and the floor of free space is off so that no test depends on how full
+    // the volume is.
+    private static readonly FileRepo _repo = new(_repoDir, RepoFormatVersion.Latest, DeletedFileRemoval.AtCommit, options => {
+        options.Housekeeping = HousekeepingSchedule.Manual;
         options.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60);
+        options.MinimumFreeSpace = 0;
     });
 
-    private static bool _initialized;
-
     public required TestContext TestContext { get; set; }
+
+    [ClassInitialize]
+    public static async Task ResetRepository(TestContext context)
+    {
+        if (_repoDir.Exists)
+            _repoDir.Delete(true);
+
+        await _repo.EnsureCreatedAsync(context.CancellationToken);
+    }
+
+    [ClassCleanup]
+    public static async Task DisposeRepository() => await _repo.DisposeAsync();
 
     [TestMethod]
     public void AllowedFileExtensions_FlattensTypeExtensions()
@@ -37,8 +50,6 @@ public sealed class FileFormatValidationProcessorTests
     [TestMethod]
     public async Task ValidJpeg_PassesThroughUnchanged()
     {
-        ResetRepository();
-
         var processor = new FileFormatValidationProcessor(new(FileFormat.Jpeg, FileFormat.Png));
         await using var source = File.OpenRead(_sampleDir.CombineFile("sample.jpg").PathExport);
 
@@ -46,14 +57,12 @@ public sealed class FileFormatValidationProcessorTests
         var added = await txn.AddAsync(source, ".jpg", leaveOpen: true, processor.ToPipeline(), TestContext.CancellationToken);
 
         added.FileId.ShouldNotBe(default);
-        await txn.CommitAsync();
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
     }
 
     [TestMethod]
     public async Task InvalidContent_ThrowsFileProcessingException()
     {
-        ResetRepository();
-
         var processor = new FileFormatValidationProcessor(new(FileFormat.Jpeg));
 
         // Feed PNG bytes through a processor that only accepts JPEG content under .jpg.
@@ -70,8 +79,6 @@ public sealed class FileFormatValidationProcessorTests
     [TestMethod]
     public async Task UnknownExtension_ThrowsFileProcessingException()
     {
-        ResetRepository();
-
         var processor = new FileFormatValidationProcessor(new(FileFormat.Jpeg));
         await using var source = File.OpenRead(_sampleDir.CombineFile("sample.jpg").PathExport);
 
@@ -80,22 +87,5 @@ public sealed class FileFormatValidationProcessorTests
             await using var txn = await _repo.BeginTransactionAsync();
             await txn.AddAsync(source, ".xyz", leaveOpen: true, processor.ToPipeline(), TestContext.CancellationToken);
         });
-    }
-
-    private static void ResetRepository()
-    {
-        lock (_repo)
-        {
-            if (_initialized)
-                return;
-
-            _initialized = true;
-
-            if (_repoDir.Exists)
-                _repoDir.Delete(true);
-
-            _repoDir.Create();
-            _repo.EnsureCreated();
-        }
     }
 }

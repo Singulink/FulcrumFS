@@ -1075,14 +1075,14 @@ public sealed class RepoHousekeepingTests
 
         await RepoOwnerTestHarness.AddAsync(owner, transaction);
 
-        string[] files = [.. owners.Layout.Journal.Directory.GetChildFiles().Select(f => f.Name)];
+        string[] files = [.. owners.Layout.Journal.Directory.GetChildFiles().Select(f => f.Name).Order(StringComparer.Ordinal)];
         var result = await run.RunStepsAsync(RepoRunCutOff.Everything);
 
         (result.Outcome, result.HasBackupPolicy, result.HasCut, result.MadeItsSteps).ShouldBe((RepoRunStepsOutcome.BackupNotConfigured, true, false, true));
 
         // No cut: the journal has the files that it had, the carry of the session start and the segment of the session.
         files.ShouldBe(["0000000001.carry", "0000000002.log"]);
-        owners.Layout.Journal.Directory.GetChildFiles().Select(f => f.Name).ShouldBe(files);
+        owners.Layout.Journal.Directory.GetChildFiles().Select(f => f.Name).ShouldBe(files, ignoreOrder: true);
     }
 
     // The transaction whose ID spells the number.

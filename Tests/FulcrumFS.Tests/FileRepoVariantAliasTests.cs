@@ -2,12 +2,11 @@ using static FulcrumFS.FileRepoFetchTestHarness;
 
 namespace FulcrumFS;
 
-// The cases of the version 2 VariantAliasTests that still apply, for format version 3 through the public class: an alias is written for a variant
-// whose pipeline leaves its source unchanged and asks for one, names the data file its source resolves to and never another alias, and is fetched as
-// that data file. The aliases of a transactional add are not here: they belong to the transactions. The race of a retirement of a source with an add
-// of an alias of it ends differently, since nothing is promoted (decision 30): an alias that the add stored before the retirement goes on resolving
-// to the retired data file, which stays while an alias names it. Its two orders are made by hand: a retirement gets to the lock of the source first
-// in practice, so a race from a barrier does not reach the other order.
+// The aliases of variants, through the public class: an alias is written for a variant whose pipeline leaves its source unchanged and asks for one,
+// names the data file its source resolves to and never another alias, and is fetched as that data file. The aliases of a transactional add are not
+// here: they belong to the transactions. In the race of a retirement of a source with an add of an alias of it nothing is promoted (decision 30): an
+// alias that the add stored before the retirement goes on resolving to the retired data file, which stays while an alias names it. Its two orders
+// are made by hand: a retirement gets to the lock of the source first in practice, so a race from a barrier does not reach the other order.
 [PrefixTestClass]
 public sealed class FileRepoVariantAliasTests
 {

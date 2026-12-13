@@ -211,11 +211,14 @@ public sealed class FileIdGeneratorTests
     public async Task SequentialRepo_AddsIncreasingVersion7Ids()
     {
         var repoDir = NewRepoDir();
-        var repo = new LegacyFileRepo(repoDir, RepoFormatVersion.Latest, o => {
+        var repo = new FileRepo(repoDir, RepoFormatVersion.Latest, DeletedFileRemoval.AtCommit, o => {
             o.FileIdMode = FileIdMode.Sequential;
+            o.Housekeeping = HousekeepingSchedule.Manual;
             o.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60);
+            o.MinimumFreeSpace = 0;
         });
-        repo.EnsureCreated();
+
+        await repo.EnsureCreatedAsync(TestContext.CancellationToken);
 
         try
         {
@@ -231,7 +234,7 @@ public sealed class FileIdGeneratorTests
                     ids.Add(added.FileId);
                 }
 
-                await txn.CommitAsync(TestContext.CancellationToken);
+                await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
             }
 
             var after = DateTimeOffset.UtcNow;
@@ -246,7 +249,7 @@ public sealed class FileIdGeneratorTests
         }
         finally
         {
-            repo.Dispose();
+            await repo.DisposeAsync();
         }
     }
 

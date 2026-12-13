@@ -3,8 +3,8 @@ using static FulcrumFS.FileRepoFetchTestHarness;
 
 namespace FulcrumFS;
 
-// The version 3 counterpart of IFileRepoConformanceVariantTests: the adds, the get-or-add and the retirement of variants, and the sizes of the
-// variants an add stores, used only through IFileRepo (see RepoInterfaceConformanceFetchTests for where the local FileRepo appears).
+// The adds, the get-or-add and the retirement of variants, and the sizes of the variants an add stores, used only through IFileRepo (see
+// RepoInterfaceConformanceFetchTests for where the local FileRepo appears).
 [PrefixTestClass]
 public sealed class RepoInterfaceConformanceVariantTests
 {
@@ -21,7 +21,7 @@ public sealed class RepoInterfaceConformanceVariantTests
         byte[] aContent = RandomNumberGenerator.GetBytes(10_000);
         byte[] cContent = RandomNumberGenerator.GetBytes(5_000);
         byte[] dContent = RandomNumberGenerator.GetBytes(3_000);
-        var fileId = (await AddFileAsync(local, mainContent, cancellationToken: TestContext.CancellationToken)).FileId;
+        var fileId = (await AddFileThroughTheInterfaceAsync(local, mainContent, cancellationToken: TestContext.CancellationToken)).FileId;
 
         // Every variant an add stored, with the size of its content. An alias has the size of the data it resolves to, whether the same add stored that
         // data ('a-copy') or it was stored before ('same' of the main file, and 'b' of 'a').
@@ -67,7 +67,7 @@ public sealed class RepoInterfaceConformanceVariantTests
         var owners = new RepoOwnerTestHarness();
         await using var local = await FileRepoTestHarness.CreateAsync(owners);
         IFileRepo repo = local;
-        var fileId = (await AddFileAsync(local, [1], cancellationToken: TestContext.CancellationToken)).FileId;
+        var fileId = (await AddFileThroughTheInterfaceAsync(local, [1], cancellationToken: TestContext.CancellationToken)).FileId;
 
         var first = await repo.GetOrAddVariantAsync(fileId, "thumb", VariantPipelines.RealData([1, 2, 3]), TestContext.CancellationToken);
         first.ShouldHaveSingleItem().VariantId.ShouldBe("thumb");
@@ -92,7 +92,7 @@ public sealed class RepoInterfaceConformanceVariantTests
         var owners = new RepoOwnerTestHarness();
         await using var local = await FileRepoTestHarness.CreateAsync(owners);
         IFileRepo repo = local;
-        var fileId = (await AddFileAsync(local, [1], cancellationToken: TestContext.CancellationToken)).FileId;
+        var fileId = (await AddFileThroughTheInterfaceAsync(local, [1], cancellationToken: TestContext.CancellationToken)).FileId;
 
         var a = await repo.TryAddVariantAsync(fileId, "a", VariantPipelines.RealData([1]), TestContext.CancellationToken);
         a.ShouldNotBeNull().ShouldHaveSingleItem().VariantId.ShouldBe("a");

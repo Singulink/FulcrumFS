@@ -3,14 +3,12 @@ using static FulcrumFS.FileRepoTransactionTestHarness;
 
 namespace FulcrumFS;
 
-// What an add of the version 3 public transaction does with its source stream: the counterpart of the version 2 AddStreamOwnershipTests. With
-// leaveOpen false it closes the stream whether it succeeds or fails, however early it fails, and closes it once; with leaveOpen true it never closes
-// it.
+// What an add of the public transaction does with its source stream. With leaveOpen false it closes the stream whether it succeeds or fails, however
+// early it fails, and closes it once; with leaveOpen true it never closes it.
 //
-// The version 2 cases that changed: there is one kind of transaction, which stages itself, so the staged transaction is a state of it and not a
-// kind; a transaction or a repository that has been disposed fails the add with a RepoTransactionFinishedException (decision 155), not an
-// ObjectDisposedException; and a repository has no cleanup directory to lose, so the failure of the repository that the add finds before its pipeline
-// runs is the floor of free space.
+// There is one kind of transaction, which stages itself, so a staged transaction is a state of it and not a kind; a transaction or a repository that
+// has been disposed fails the add with a RepoTransactionFinishedException (decision 155); and the failure of the repository that the add finds before
+// its pipeline runs is the floor of free space.
 [PrefixTestClass]
 public sealed class FileRepoAddStreamOwnershipTests
 {

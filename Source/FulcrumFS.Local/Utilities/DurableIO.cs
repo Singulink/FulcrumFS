@@ -11,15 +11,13 @@ namespace FulcrumFS.Utilities;
 /// Journalled file systems (ext4, XFS, NTFS, APFS) apply metadata operations atomically and in order but commit their journal lazily, so after a power loss
 /// the file system is at an earlier consistent point in time: operations may be missing, but never a later one without the earlier ones. Flushing a file
 /// forces the journal up to and including that file's metadata, so everything done before it is committed too. The repository relies on that order and
-/// flushes only what a returned call depends on: the data files of an add, a promoted survivor before its rename, the in-group delete markers of a variant
-/// retirement, the markers a committed deletion of a main file depends on, a staged transaction's delete journal when it is staged and again when it is
-/// committed, the delete journal an ordinary transaction's commit writes (before and after its rename), and the repository info file when it is created or
-/// upgraded.</para>
+/// flushes only what a returned call depends on: the data files of an add, the in-group delete markers of a variant retirement, the files of the
+/// repository's journal, the session file, and the repository info file when it is created or upgraded, with the directories that these are created or
+/// renamed in.</para>
 /// <para>
-/// Deliberately not flushed: temporary work files, pre-commit cleanup hints (a hint without its delete marker is swept and the variant stays live), rebase
-/// markers (recovery recomputes the survivor deterministically), the lock files, the indeterminate marker of an add (it is created before the add's data, so
-/// flushing the data commits it too), and any deletion. A deletion undone by a power loss comes back only together with everything after it, including the
-/// marker that drives it, so the cleaner finishes it.</para>
+/// Deliberately not flushed: temporary work files, the lock file, the touch that a variant operation writes, the delete marker that a housekeeping
+/// run writes into a group it could not move out, the time of the last run, and any deletion. A deletion undone by a power loss comes back only
+/// together with everything after it, including the record or the marker that drives it, so the deletion is made again.</para>
 /// <para>
 /// The flushes are those of the path library: by path (<see cref="IAbsoluteFilePath.FlushToDisk(bool)"/> and <see
 /// cref="IAbsoluteDirectoryPath.FlushToDisk(bool)"/>) and through an open stream or handle (<see cref="FilePath.FlushToDisk(SafeFileHandle)"/>). This class
@@ -99,17 +97,5 @@ internal static class DurableIO
     {
         directory.FlushToDisk();
         Observer?.Invoke(directory.PathExport);
-    }
-
-    /// <summary>
-    /// Flushes a newly created file and the directory containing it, for markers whose existence must be durable.
-    /// </summary>
-    public static void FlushNewFile(IAbsoluteFilePath file)
-    {
-        // Not through FlushFile(file), which also reads the length.
-        file.FlushToDisk();
-        Observer?.Invoke(file.PathExport);
-
-        FlushDirectory(file.ParentDirectory);
     }
 }

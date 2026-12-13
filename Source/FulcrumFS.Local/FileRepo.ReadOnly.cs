@@ -27,9 +27,11 @@ public sealed partial class FileRepo
     /// <para>
     /// Nothing is read here. The first operation, or <see cref="EnsureInitializedAsync(CancellationToken)"/>, reads the repository's info file, at once
     /// and without waiting for anything; an open that fails is made again by the next operation. The instance fetches and opens the files of a repository
-    /// of format version 3, also while its upgrade is under way, and of format version 2, which it reads as it stands. It refuses a repository of format
-    /// version 1, which has to be upgraded first (see <see cref="DryRunUpgrade"/>). It enumerates only a repository of format version 3 whose upgrade is
-    /// done, with flags that are its best reading of the owner's records (see <see cref="EnumerateFilesAsync"/>).</para>
+    /// of format version 3, also while its upgrade is under way, and of format version 2, which it reads as it stands. Beside a FulcrumFS 2.x library
+    /// that is deleting a file, a fetch or an open of that file can fail on Windows with an <see cref="IOException"/> at that instant instead of
+    /// reporting it not found, and trying again reports it not found. It refuses a repository of format version 1, which has to be upgraded first (see
+    /// <see cref="DryRunUpgrade"/>). It enumerates only a repository of format version 3 whose upgrade is done, with flags that are its best reading of
+    /// the owner's records (see <see cref="EnumerateFilesAsync"/>).</para>
     /// <para>
     /// Every member that writes, or that is the owner's, throws an <see cref="InvalidOperationException"/> on the instance, or returns a task that fails
     /// with one, before it looks at anything else, a dispose included: <see cref="EnsureCreatedAsync(CancellationToken)"/>,

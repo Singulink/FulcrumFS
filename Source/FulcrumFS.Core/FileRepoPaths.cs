@@ -33,41 +33,10 @@ public static class FileRepoPaths
     public const string TempDirectoryName = "temp";
 
     /// <summary>
-    /// The name of the directory used for cleanup operations in the repository.
-    /// </summary>
-    public const string CleanupDirectoryName = "cleanup";
-
-    /// <summary>
-    /// The name of the lock file held during a clean operation, placed inside the <see cref="CleanupDirectoryName"/> subdirectory to serialize concurrent
-    /// <c>FileRepoCleaner</c> operations.
-    /// </summary>
-    public const string CleanupLockFileName = "cleanup.lock";
-
-    /// <summary>
-    /// The file extension used for delete markers in the repository, which go in the cleanup directory.
+    /// The file extension used for delete markers in the repository, which go in a file group's directory: <c>{variantId}.del</c> marks a variant as
+    /// retired until the rest of its files are removed.
     /// </summary>
     public const string DeleteMarkerExtension = ".del";
-
-    /// <summary>
-    /// The file extension used for indeterminate markers in the repository, which go in the cleanup directory.
-    /// </summary>
-    public const string IndeterminateMarkerExtension = ".ind";
-
-    /// <summary>
-    /// The file extension used for staged delete journals, which go in the cleanup directory.
-    /// </summary>
-    /// <remarks>
-    /// A staged journal, named <c>{journalId}.staged</c>, lists the files a staged transaction is about to delete; the transaction holds it open until it
-    /// commits or rolls back, and a staged journal nobody holds is indeterminate for its files. An ordinary transaction that commits several deletions writes
-    /// its journal under this name too, holding it open until it has been renamed to committed.
-    /// </remarks>
-    public const string StagedJournalExtension = ".staged";
-
-    /// <summary>
-    /// The file extension used for committed delete journals, which go in the cleanup directory. A staged journal is renamed to <c>{journalId}.journal</c>
-    /// when its transaction commits and is then the delete record of every file it lists.
-    /// </summary>
-    public const string CommittedJournalExtension = ".journal";
 
     /// <summary>
     /// The file extension used for alias markers in the repository, which go in a file group's directory alongside data files.
@@ -84,9 +53,8 @@ public static class FileRepoPaths
     /// The file extension used for rebase markers in the repository, which go in a file group's directory alongside data files.
     /// </summary>
     /// <remarks>
-    /// A rebase marker records the in-progress promotion of an alias dependent to a standalone data file while its source variant is being retired with
-    /// surviving dependents; the marker filename encodes the source and chosen variant IDs in the form <c>{sourceVariantId}.{chosenVariantId}.rebase</c>.
-    /// Used by the cleaner to deterministically resume a rebase operation after a crash.
+    /// A rebase marker, named <c>{sourceVariantId}.{chosenVariantId}.rebase</c>, is left by FulcrumFS 2.x, which wrote one while it promoted an alias of a
+    /// variant that it was retiring. Format version 3 promotes nothing and writes no rebase marker; the tidying of a group removes one that it finds.
     /// </remarks>
     public const string RebaseMarkerExtension = ".rebase";
 }

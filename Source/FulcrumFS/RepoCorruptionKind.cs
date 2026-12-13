@@ -4,10 +4,14 @@ namespace FulcrumFS;
 /// Identifies the kind of damage that a repository found (see <see cref="RepoCorruptionInfo.Kind"/>).
 /// </summary>
 /// <remarks>
+/// <para>
 /// Damage that keeps an operation from completing also makes it throw: <see cref="DanglingAliasException"/> for a dangling alias that the operation
 /// was asked to read, <see cref="RepoFileNotFoundException"/> for one that it was asked to make a variant from, as for a source that does not exist,
 /// and <see cref="RepoCorruptedException"/> for the other kinds that it cannot read past. Damage that an operation can read past,
-/// and damage that the repository finds in its own background work, is only reported.
+/// and damage that the repository finds in its own background work, is only reported.</para>
+/// <para>
+/// The values 4 and 5 were kinds of damage of format version 2 (<c>RebaseInconsistency</c> and <c>OrphanRebaseMarker</c>), which format version 3
+/// cannot have. They are not used again, so a value that an application stored means what it meant.</para>
 /// </remarks>
 public enum RepoCorruptionKind
 {
@@ -36,20 +40,6 @@ public enum RepoCorruptionKind
     DuplicateVariantEntry,
 
     /// <summary>
-    /// A rebase operation cannot be resumed because required files are missing (for example, the chosen survivor has neither a materialized data file nor
-    /// an alias marker, or the source data file is missing while the chosen variant is still an unmaterialized alias). Operations that surface this kind
-    /// throw <see cref="RepoCorruptedException"/>. Only <see cref="ILegacyFileRepo"/> implementations report this kind.
-    /// </summary>
-    RebaseInconsistency,
-
-    /// <summary>
-    /// A rebase marker was observed whose source data, chosen data, and surviving alias dependents are all gone - leaving the marker with no derivable
-    /// source extension and nothing to fork. The marker is residue from a rebase whose final marker-delete step was skipped or lost, and the cleaner will
-    /// physically remove it. Surfaced for visibility only; no exception is thrown. Only <see cref="ILegacyFileRepo"/> implementations report this kind.
-    /// </summary>
-    OrphanRebaseMarker,
-
-    /// <summary>
     /// A file of the repository's journal holds damage: content that a write cut short by a crash cannot explain. The journal is where the
     /// repository records its transactions and the files that are deleted. <see cref="RepoCorruptionInfo.JournalFilePath"/> names the file,
     /// <see cref="RepoCorruptionInfo.FileId"/> is <see langword="null"/>, and <see cref="RepoCorruptionInfo.Message"/> says what the repository did
@@ -62,5 +52,5 @@ public enum RepoCorruptionKind
     /// repository's resolver of indeterminate files has decided about them. A file of the journal that cannot be read for an input or output error
     /// is not damage and is not reported as this kind: a housekeeping run counts it in its result and tries it again.
     /// </remarks>
-    DamagedJournalFile,
+    DamagedJournalFile = 6,
 }

@@ -35,6 +35,20 @@ internal static class FileRepoFetchTestHarness
         return added;
     }
 
+    // Adds a file and commits it through the public transaction of the interface, as an application does.
+    public static async Task<IRepoFileGroup> AddFileThroughTheInterfaceAsync(
+        IFileRepo repo, byte[] content, string extension = ".bin", CancellationToken cancellationToken = default)
+    {
+        await using var transaction = await repo.BeginTransactionAsync();
+        IRepoFileGroup added;
+
+        await using (var source = new MemoryStream(content))
+            added = await transaction.AddAsync(source, extension, leaveOpen: true, FileProcessingPipeline.Empty, cancellationToken);
+
+        await transaction.CommitWithoutDatabaseAsync(cancellationToken);
+        return added;
+    }
+
     public static IAbsoluteDirectoryPath Group(FileRepo repo, FileId fileId) => repo.Owner.Layout.GetGroupDirectory(fileId.Guid);
 
     public static IAbsoluteFilePath Entry(FileRepo repo, FileId fileId, string name) => Group(repo, fileId).CombineFile(name, PathOptions.None);

@@ -12,13 +12,13 @@ public sealed class PipelineProviderTests
     [TestMethod]
     public async Task BareProcessor_AddedDirectly_AsProvider()
     {
-        using var repo = CreateRepo();
+        await using var repo = await CreateRepoAsync();
         var processor = new FileFormatValidationProcessor(new FileFormatValidationOptions(FileFormat.Jpeg));
 
         await using var source = File.OpenRead(_sampleDir.CombineFile("sample.jpg").PathExport);
         await using var txn = await repo.BeginTransactionAsync();
         var group = await txn.AddAsync(source, ".jpg", leaveOpen: true, processor, TestContext.CancellationToken);
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         group.MainFile.Extension.ShouldBe(".jpg");
         group.VariantFiles.Count.ShouldBe(0);
@@ -27,7 +27,7 @@ public sealed class PipelineProviderTests
     [TestMethod]
     public async Task Pipeline_WithVariant_ProducesAutoVariant()
     {
-        using var repo = CreateRepo();
+        await using var repo = await CreateRepoAsync();
 
         var pipeline = new FileFormatValidationProcessor(new FileFormatValidationOptions(FileFormat.Jpeg))
             .ToPipeline()
@@ -36,7 +36,7 @@ public sealed class PipelineProviderTests
         await using var source = File.OpenRead(_sampleDir.CombineFile("sample.jpg").PathExport);
         await using var txn = await repo.BeginTransactionAsync();
         var group = await txn.AddAsync(source, ".jpg", leaveOpen: true, pipeline, TestContext.CancellationToken);
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         group.MainFile.Extension.ShouldBe(".jpg");
         group.VariantFiles.Count.ShouldBe(1);
@@ -48,7 +48,7 @@ public sealed class PipelineProviderTests
     [TestMethod]
     public async Task PipelineGroup_RoutesByExtension()
     {
-        using var repo = CreateRepo();
+        await using var repo = await CreateRepoAsync();
 
         var jpegPipeline = new FileFormatValidationProcessor(new FileFormatValidationOptions(FileFormat.Jpeg));
         var pdfPipeline = new FileFormatValidationProcessor(new FileFormatValidationOptions(FileFormat.Pdf));
@@ -59,7 +59,7 @@ public sealed class PipelineProviderTests
         await using (var txn = await repo.BeginTransactionAsync())
         {
             var added = await txn.AddAsync(jpegSource, ".jpg", leaveOpen: true, group, TestContext.CancellationToken);
-            await txn.CommitAsync(TestContext.CancellationToken);
+            await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
             added.MainFile.Extension.ShouldBe(".jpg");
         }
 
@@ -68,7 +68,7 @@ public sealed class PipelineProviderTests
         await using (var txn = await repo.BeginTransactionAsync())
         {
             var added = await txn.AddAsync(pdfSource, ".pdf", leaveOpen: true, group, TestContext.CancellationToken);
-            await txn.CommitAsync(TestContext.CancellationToken);
+            await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
             added.MainFile.Extension.ShouldBe(".pdf");
         }
     }
@@ -76,7 +76,7 @@ public sealed class PipelineProviderTests
     [TestMethod]
     public async Task PipelineGroup_UnmatchedExtension_Throws()
     {
-        using var repo = CreateRepo();
+        await using var repo = await CreateRepoAsync();
         var jpegPipeline = new FileFormatValidationProcessor(new FileFormatValidationOptions(FileFormat.Jpeg));
         var group = new FileProcessingPipelineSelector(jpegPipeline);
 
@@ -89,7 +89,7 @@ public sealed class PipelineProviderTests
     [TestMethod]
     public async Task PipelineGroup_DefaultFallback_HandlesUnmatched()
     {
-        using var repo = CreateRepo();
+        await using var repo = await CreateRepoAsync();
 
         var jpegPipeline = new FileFormatValidationProcessor(new FileFormatValidationOptions(FileFormat.Jpeg));
         var group = new FileProcessingPipelineSelector(jpegPipeline, FileProcessingPipeline.Empty);
@@ -97,7 +97,7 @@ public sealed class PipelineProviderTests
         await using var source = File.OpenRead(_sampleDir.CombineFile("sample.pdf").PathExport);
         await using var txn = await repo.BeginTransactionAsync();
         var added = await txn.AddAsync(source, ".pdf", leaveOpen: true, group, TestContext.CancellationToken);
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         added.MainFile.Extension.ShouldBe(".pdf");
     }
@@ -105,7 +105,7 @@ public sealed class PipelineProviderTests
     [TestMethod]
     public async Task Progress_SingleProcessor_ReportsZeroAndOne()
     {
-        using var repo = CreateRepo();
+        await using var repo = await CreateRepoAsync();
         var pipeline = new FileFormatValidationProcessor(new FileFormatValidationOptions(FileFormat.Jpeg)).ToPipeline();
 
         await using var source = File.OpenRead(_sampleDir.CombineFile("sample.jpg").PathExport);
@@ -115,7 +115,7 @@ public sealed class PipelineProviderTests
         await foreach (var pv in txn.AddAsync(source, ".jpg", leaveOpen: true, pipeline, TestContext.CancellationToken).WithCancellation(TestContext.CancellationToken))
             progress.Add(pv);
 
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         progress.ShouldBe(
         [
@@ -127,7 +127,7 @@ public sealed class PipelineProviderTests
     [TestMethod]
     public async Task Progress_ProcessorMessage_ReportedWithLatestFraction()
     {
-        using var repo = CreateRepo();
+        await using var repo = await CreateRepoAsync();
         var pipeline = new MessageReportingProcessor().ToPipeline();
 
         await using var source = File.OpenRead(_sampleDir.CombineFile("sample.jpg").PathExport);
@@ -137,7 +137,7 @@ public sealed class PipelineProviderTests
         await foreach (var pv in txn.AddAsync(source, ".jpg", leaveOpen: true, pipeline, TestContext.CancellationToken).WithCancellation(TestContext.CancellationToken))
             progress.Add(pv);
 
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         progress.ShouldBe(
         [
@@ -151,7 +151,7 @@ public sealed class PipelineProviderTests
     [TestMethod]
     public async Task Progress_MultipleProcessors_ReportZeroAndOneForEach()
     {
-        using var repo = CreateRepo();
+        await using var repo = await CreateRepoAsync();
         var pipeline = new FileProcessingPipeline(
             new FileFormatValidationProcessor(new FileFormatValidationOptions(FileFormat.Jpeg)),
             new FileFormatValidationProcessor(new FileFormatValidationOptions(FileFormat.Jpeg)));
@@ -163,7 +163,7 @@ public sealed class PipelineProviderTests
         await foreach (var pv in txn.AddAsync(source, ".jpg", leaveOpen: true, pipeline, TestContext.CancellationToken).WithCancellation(TestContext.CancellationToken))
             progress.Add(pv);
 
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         // Two processors with the same display name are disambiguated with a " (2)" suffix on the second.
         progress.ShouldBe(
@@ -178,7 +178,7 @@ public sealed class PipelineProviderTests
     [TestMethod]
     public async Task Progress_WithVariant_ReportsForMainAndVariant()
     {
-        using var repo = CreateRepo();
+        await using var repo = await CreateRepoAsync();
         var pipeline = new FileFormatValidationProcessor(new FileFormatValidationOptions(FileFormat.Jpeg))
             .ToPipeline()
             .WithVariant("copy", new FileFormatValidationProcessor(new FileFormatValidationOptions(FileFormat.Jpeg)));
@@ -190,7 +190,7 @@ public sealed class PipelineProviderTests
         await foreach (var pv in txn.AddAsync(source, ".jpg", leaveOpen: true, pipeline, TestContext.CancellationToken).WithCancellation(TestContext.CancellationToken))
             progress.Add(pv);
 
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         // The main pipeline reports under a null variant ID, then the "copy" variant reports under its own variant ID.
         progress.ShouldBe(
@@ -202,16 +202,20 @@ public sealed class PipelineProviderTests
         ]);
     }
 
-    private static LegacyFileRepo CreateRepo()
+    // Housekeeping is manual so that no run changes what a test finds on disk, and the floor of free space is off so that no test depends on how full
+    // the volume is.
+    private async Task<FileRepo> CreateRepoAsync()
     {
         if (_repoDir.Exists)
             _repoDir.Delete(recursive: true);
 
-        var repo = new LegacyFileRepo(_repoDir, RepoFormatVersion.Latest, options => {
-            options.DeleteMode = DeleteMode.Immediate;
+        var repo = new FileRepo(_repoDir, RepoFormatVersion.Latest, DeletedFileRemoval.AtCommit, options => {
+            options.Housekeeping = HousekeepingSchedule.Manual;
             options.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60);
+            options.MinimumFreeSpace = 0;
         });
-        repo.EnsureCreated();
+
+        await repo.EnsureCreatedAsync(TestContext.CancellationToken);
         return repo;
     }
 }

@@ -227,6 +227,10 @@ public sealed class FileId : ISpanParsable<FileId>, ISpanFormattable, IUtf8SpanF
     /// <summary>
     /// Returns the file path to a main file or its variant relative to the repository's <see cref="FileRepoPaths.FilesDirectoryName"/> subdirectory.
     /// </summary>
+    /// <remarks>
+    /// This is where the data file of a variant is stored. A variant that is an alias of another has no file there, so an application reaches a file
+    /// through the repository, which resolves aliases, and not through a path that it builds.
+    /// </remarks>
     public IRelativeFilePath GetRelativeFilePath(string? variantId, string extension)
     {
         extension = FileExtension.Normalize(extension);

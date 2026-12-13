@@ -21,7 +21,7 @@ namespace FulcrumFS;
 /// of its entries.</para>
 /// <para>
 /// The names of the directory, of its lock file and of the extensions are written out here: they are those of format versions 1 and 2, which do not
-/// change, whatever becomes of the public constants that the code of format version 2 has for them.
+/// change.
 /// </para>
 /// </remarks>
 internal static class CleanupDirectoryFormat

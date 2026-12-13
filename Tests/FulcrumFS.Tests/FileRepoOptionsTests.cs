@@ -280,6 +280,17 @@ public sealed class FileRepoOptionsTests
     // ---------------------------------------------------------------------------------------------------------------
 
     [TestMethod]
+    public void RepoFormatVersion_Version3IsTheLastVersion_TheOneTheInfoFileSupports_AndLatestOrdersAboveIt()
+    {
+        ((int)RepoFormatVersion.Version3).ShouldBe(3);
+        Enum.GetValues<RepoFormatVersion>().ShouldBe(
+            [RepoFormatVersion.Unspecified, RepoFormatVersion.Version1, RepoFormatVersion.Version2, RepoFormatVersion.Version3, RepoFormatVersion.Latest]);
+        Enum.GetValues<RepoFormatVersion>().Max().ShouldBe(RepoFormatVersion.Latest);
+
+        InfoFile.SupportedVersion.ShouldBe((int)RepoFormatVersion.Version3);
+    }
+
+    [TestMethod]
     [DataRow(RepoFormatVersion.Version3)]
     [DataRow(RepoFormatVersion.Latest)]
     public void MinimumFormatVersion_TakesVersion3AndLatest(RepoFormatVersion formatVersion)

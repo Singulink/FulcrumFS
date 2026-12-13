@@ -5,7 +5,7 @@ namespace FulcrumFS;
 // What a library of format version 1 or 2 does that the tests of the upgrade need, without running that library: whether it opens a repository by the
 // versions of its info file, and how it holds the files that it keeps open while it uses the repository.
 //
-// The rule by which it opens a repository is that of RepoInfoFile in the code of format version 2 (RepoInfoFile.Read, and the Verify methods that FileRepo
+// The rule by which it opens a repository is that of RepoInfoFile in the code of FulcrumFS 2.x (RepoInfoFile.Read, and the Verify methods that FileRepo
 // calls when it opens, in VerifyRepoStructure, and that FileRepoCleaner calls once it has the lock file of the cleanup directory). FulcrumFS 1.0.x had the
 // same reader and the same rule, with 1 for the version it supports and without a read-only mode. The file is read line by line: a line that is empty or
 // starts with '#' is skipped, and so is one with no '=' after its first character; the key and the value are trimmed, keys are compared exactly, and a
@@ -14,7 +14,8 @@ namespace FulcrumFS;
 // version N then opens the repository with full access if 'version' is at most N, read-only if 'read-compat-version' is at most N, and cleans it if
 // 'clean-compat-version' is at most N; otherwise it refuses with a NotSupportedException.
 //
-// EarlierFormatRepoWriterEquivalenceTests checks the rule against the library of format version 2 for as long as that library exists.
+// Until the code of format version 2 was removed from this repository, EarlierFormatRepoWriterEquivalenceTests checked the rule against it.
+// EarlierFormatRepoWriterTests holds the rule to what it was then.
 internal static class EarlierFormatLibrary
 {
     // What a library that supports the specified format version, 1 or 2, does with a repository that has the specified info file.

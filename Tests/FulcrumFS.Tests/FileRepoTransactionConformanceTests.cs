@@ -4,17 +4,15 @@ using DatabaseFailure = FulcrumFS.RepoTransactionTestHarness.DatabaseFailure;
 
 namespace FulcrumFS;
 
-// What IFileRepo promises of its transactions, through the interface, for the version 3 FileRepo: the counterpart of the version 2
-// IFileRepoConformanceTransactionTests. The adds and deletions and when they take effect, the rollback and the dispose, the stage, a deletion of a
-// file that another transaction is adding, a housekeeping run while a transaction is open, the resolution of what a lost transaction left, and the
-// options the instance reflects. The public reads of the instance are not there yet (slices A4.7 and A4.8), so a file's presence is read from its
-// group on disk.
+// What IFileRepo promises of its transactions, through the interface, for FileRepo. The adds and deletions and when they take effect, the rollback
+// and the dispose, the stage, a deletion of a file that another transaction is adding, a housekeeping run while a transaction is open, the
+// resolution of what a lost transaction left, and the options the instance reflects. A file's presence is read from its group on disk, which is
+// what a transaction changes; the fetches and the enumeration have tests of their own.
 //
-// The version 2 cases that changed: a transaction that is disposed with neither a commit nor a rollback is rolled back, since one that was never
-// staged has no database commit that can have happened (version 2 left its files indeterminate); only a staged transaction leaves indeterminate files,
-// adds and deletions alike, which a run then resolves. A deletion of a file that another transaction is adding is never refused: it is recorded,
-// and carried out once the add is over, whatever the add came to. A cancelled commit is tested by FileRepoTransactionCommitTests, and the
-// completion-failed event by it and by FileRepoTransactionInterfaceTests.
+// A transaction that is disposed with neither a commit nor a rollback is rolled back, since one that was never staged has no database commit that
+// can have happened; only a staged transaction leaves indeterminate files, adds and deletions alike, which a run then resolves. A deletion of a
+// file that another transaction is adding is never refused: it is recorded, and carried out once the add is over, whatever the add came to. A
+// cancelled commit is tested by FileRepoTransactionCommitTests, and the completion-failed event by it and by FileRepoTransactionInterfaceTests.
 [PrefixTestClass]
 public sealed class FileRepoTransactionConformanceTests
 {

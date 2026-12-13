@@ -189,6 +189,7 @@ public sealed class RepoOwnerSessionTests
 
         h.Layout.FilesDirectory.Exists.ShouldBeFalse();
         h.Layout.Journal.Directory.Exists.ShouldBeFalse();
+        File.ReadAllText(h.Layout.InfoFilePath.PathExport).ShouldBe(infoFile);
     }
 
     [TestMethod]

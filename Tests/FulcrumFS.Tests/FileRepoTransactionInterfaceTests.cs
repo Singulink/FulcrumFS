@@ -2,9 +2,9 @@ using static FulcrumFS.FileRepoTransactionTestHarness;
 
 namespace FulcrumFS;
 
-// The public transaction types of the version 3 FileRepo as implementations of the interfaces: the counterpart of the version 2
-// FileRepoInterfaceImplementationTransactionTests. The explicit members return the same objects as the members of the classes, the sizes of the files
-// an add returns are known without the file system, and the completion-failed event subscribed through the interface receives a real failure.
+// The public transaction types of FileRepo as implementations of the interfaces. The explicit members return the same objects as the members of the
+// classes, the sizes of the files an add returns are known without the file system, and the completion-failed event subscribed through the interface
+// receives a real failure.
 [PrefixTestClass]
 public sealed class FileRepoTransactionInterfaceTests
 {

@@ -120,10 +120,10 @@ public sealed class RepoCorruptionInfoTests
     {
         var file = FileId.CreateSequential();
         var exception = new InvalidDataException("Detail.");
-        var info = new RepoCorruptionInfo(RepoCorruptionKind.RebaseInconsistency, file, "thumb", "Message.", exception);
+        var info = new RepoCorruptionInfo(RepoCorruptionKind.DuplicateVariantEntry, file, "thumb", "Message.", exception);
 
         (info.Kind, info.FileId, info.VariantId, info.JournalFilePath, info.Message, info.Exception)
-            .ShouldBe((RepoCorruptionKind.RebaseInconsistency, file, "thumb", null, "Message.", exception));
+            .ShouldBe((RepoCorruptionKind.DuplicateVariantEntry, file, "thumb", null, "Message.", exception));
     }
 
     [TestMethod]

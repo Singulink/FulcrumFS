@@ -1,37 +1,25 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// Specifies when file deletions issued through the repository take physical effect.
+/// The delete modes of FulcrumFS 2.x, which said when the deletion of a file took effect. They remain only as the type of the obsolete
+/// <c>FileRepoOptions.DeleteMode</c> option, which no longer takes any of them: the removal of deleted files is set with
+/// <c>FileRepoOptions.DeletedFileRemoval</c>.
 /// </summary>
 public enum DeleteMode
 {
     /// <summary>
-    /// File deletions are performed immediately when the operation completes (or when a transaction containing the deletion commits). No delete marker is
-    /// written and no grace period is observed.
+    /// In FulcrumFS 2.x, a deletion took effect when its operation or transaction completed.
     /// </summary>
     Immediate,
 
     /// <summary>
-    /// File deletions are deferred: a delete marker is written when the operation completes (or when a transaction containing the deletion commits), and the
-    /// physical deletion happens later when a <see cref="IFileRepoCleaner"/> clean operation removes markers older than the configured delete delay. This is
-    /// the default mode and is recommended to allow concurrent transactions to access deleted files, support recovery, and let scheduled backups run before
-    /// files are physically removed.
+    /// In FulcrumFS 2.x, a deletion was marked when its operation or transaction completed, and the file was removed by a later cleaning.
     /// </summary>
     DeferredUntilClean,
 
     /// <summary>
-    /// Main file deletions are deferred (same as <see cref="DeferredUntilClean"/>), but variant deletions take physical effect immediately. The deferred
-    /// grace period for variants exists primarily so that backups capture variants in a consistent state alongside their main files; this mode skips that
-    /// protection and is only appropriate when either:
-    /// <list type="bullet">
-    /// <item><description>
-    /// Backups exclude variants entirely, for example because variants are always (re)materialized on demand via
-    /// <see cref="ILegacyFileRepo.GetOrAddVariantAsync(FileId, string, IFileProcessingPipelineSelector, CancellationToken)"/>, or are regenerated from main files as
-    /// part of a backup restoration procedure.</description></item>
-    /// <item><description>
-    /// The repository is offline and already backed up, and the operator wants to "force delete" variants immediately to remediate a problem with previously
-    /// generated variants.</description></item>
-    /// </list>
+    /// In FulcrumFS 2.x, the deletion of a file was deferred as with <see cref="DeferredUntilClean"/>, and the deletion of a variant took effect at
+    /// once.
     /// </summary>
     DeferredFilesOnly,
 }

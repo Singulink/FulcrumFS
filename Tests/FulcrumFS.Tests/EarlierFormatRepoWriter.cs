@@ -8,13 +8,12 @@ namespace FulcrumFS;
 // libraries; the names of the cleanup directory and the format of its journals are those that format version 3 reads them by (CleanupDirectoryFormat,
 // CleanupJournalFormat, RepoGroupMarkerName).
 //
-// Each method says what of the library it stands for, with where in the code of format version 2 that comes from. A repository of format version 1 is
+// Each method says what of the library it stands for, with where in the code of FulcrumFS 2.x that comes from. A repository of format version 1 is
 // written as the library of format version 2 writes one, which is also how FulcrumFS 1.0.x wrote it: the same names, the same info file and the same log
-// entries in its markers. EarlierFormatRepoWriterEquivalenceTests compares what this writes with what the library of format version 2 writes, for as long
-// as that library exists.
+// entries in its markers. Until the code of format version 2 was removed from this repository, EarlierFormatRepoWriterEquivalenceTests compared what
+// this writes with what that code wrote. EarlierFormatRepoWriterTests holds what this writes to what it was then.
 //
-// File IDs, journal IDs and the creation time are the caller's to give, or new ones are made: a test that compares this with the library gives it the
-// library's own.
+// File IDs, journal IDs and the creation time are the caller's to give, or new ones are made.
 internal sealed class EarlierFormatRepoWriter
 {
     // The log entries that the library writes into its markers, with where it writes each (see GetMarkerLogEntry).
