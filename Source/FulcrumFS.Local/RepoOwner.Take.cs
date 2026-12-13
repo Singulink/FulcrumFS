@@ -432,7 +432,7 @@ internal sealed partial class RepoOwner
 
             // A repository of format version 1 or 2 is upgraded, or refused, and an upgrade that is under way carried on, before anything else
             // reads the info file. What the upgrade did is handed on with what the session start finds.
-            var upgrade = Upgrade(cancellationToken);
+            var upgrades = Upgrade(cancellationToken);
 
             if (create)
                 Layout.CreateOrRepair(_time.GetUtcNow().UtcDateTime);
@@ -460,7 +460,7 @@ internal sealed partial class RepoOwner
             session = null;
 
             // 3 to 9. What the start found is queued, and a run noted as due, by the start itself, before it is noted as finished.
-            await StartSessionAsync(hold, info, tookAt, upgrade, cancellationToken).ConfigureAwait(false);
+            await StartSessionAsync(hold, info, tookAt, upgrades, cancellationToken).ConfigureAwait(false);
 
             StepHook?.Invoke(RepoOwnerStep.TakeCompleting);
 
@@ -528,7 +528,8 @@ internal sealed partial class RepoOwner
     // longer than that would make the first operation after an open time out. What is never cut short is the move of each group out of the files
     // directory, which is what makes its file go for every reader. What is left to delete is in the working directory, and the next run, which
     // the start makes due sooner for it, clears that.
-    private async ValueTask StartSessionAsync(Hold hold, InfoFile info, long tookAt, RepoUpgradeResult? upgrade, CancellationToken cancellationToken)
+    private async ValueTask StartSessionAsync(
+        Hold hold, InfoFile info, long tookAt, IReadOnlyList<RepoUpgradeResult>? upgrades, CancellationToken cancellationToken)
     {
         // The reading of the clock at which the deleting stops. The time is counted in the clock's own units, and never runs past what a reading holds.
         double cleanupTicks = _sessionStartCleanupWait.TotalSeconds * _time.TimestampFrequency;
@@ -580,10 +581,13 @@ internal sealed partial class RepoOwner
         int number = _sessionCount + 1;
 
         // The time of the last completed run, which says when the run that follows the start is due and whether the housekeeping is overdue (the
-        // plan's 7.7). Whatever the file holds that is not such a time counts as none, and costs one early run.
+        // plan's 7.7). Whatever the file holds that is not such a time counts as none, and costs one early run. Where none is recorded, the creation
+        // time in the info file stands in for it in the test of overdue housekeeping only (decision 169).
         var utcNow = _time.GetUtcNow();
         var lastCompletedRun = RepoLastRunFile.Read(Layout.LastRunFilePath, utcNow);
-        var sessionStart = new RepoSessionStart(number, hold.SessionId, journal, tempEntriesLeft, isCleanupCutShort, lastCompletedRun, utcNow, upgrade);
+
+        var sessionStart = new RepoSessionStart(
+            number, hold.SessionId, journal, tempEntriesLeft, isCleanupCutShort, lastCompletedRun, utcNow, upgrades, info.Created);
 
         // The count of the lost files is judged here, where it is made, and not where the notice is raised: takes are made one after the other.
         Events.NoteLostFiles(journal.LostFiles, journal.OldestLostFileAge);

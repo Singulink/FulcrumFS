@@ -21,7 +21,8 @@ public sealed partial class FileRepo
     /// finished. A failure that trying again does not mend is thrown at once.</para>
     /// <para>
     /// A repository of format version 1 or 2 is upgraded in place, which cannot be undone (see <see cref="FileRepoOptions.MinimumFormatVersion"/>). The
-    /// open waits for the upgrade, however long it takes.</para>
+    /// open waits for the upgrade, however long it takes, and <see cref="RepositoryUpgraded"/> reports it at the end of the open, or, if the open is
+    /// cancelled while the upgrade goes on, at the end of the next operation that finishes.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The base directory contains content that does not belong to a repository.</exception>
     /// <exception cref="IOException">Another instance held the repository's lock, or another I/O error occurred, at the last attempt.</exception>
@@ -45,7 +46,8 @@ public sealed partial class FileRepo
     /// a <see cref="DirectoryNotFoundException"/> for a base directory that does not hold a repository.</para>
     /// <para>
     /// A repository of format version 1 or 2 is upgraded in place, which cannot be undone (see <see cref="FileRepoOptions.MinimumFormatVersion"/>). The
-    /// open waits for the upgrade, however long it takes.</para>
+    /// open waits for the upgrade, however long it takes, and <see cref="RepositoryUpgraded"/> reports it at the end of the open, or, if the open is
+    /// cancelled while the upgrade goes on, at the end of the next operation that finishes.</para>
     /// </remarks>
     /// <exception cref="DirectoryNotFoundException">The base directory does not hold a repository, or the repository is missing a directory, at the last
     /// attempt.</exception>

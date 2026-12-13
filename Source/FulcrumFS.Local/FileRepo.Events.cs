@@ -52,8 +52,9 @@ public sealed partial class FileRepo
     public event RepoEventHandler<FileRepo, RepoUnresolvedFilesInfo>? IndeterminateFilesUnresolved;
 
     /// <summary>
-    /// Occurs when housekeeping is overdue: when the instance opens a repository whose last completed housekeeping run is more than a week old, and,
-    /// under <see cref="HousekeepingSchedule.Manual"/>, when the records that no run has consumed grow past a size.
+    /// Occurs when housekeeping is overdue: when the instance opens a repository whose last completed housekeeping run is more than a week old or
+    /// which records no run and was created more than a week ago, and, under <see cref="HousekeepingSchedule.Manual"/>, when the records that no run
+    /// has consumed grow past a size.
     /// </summary>
     /// <remarks>
     /// <para>

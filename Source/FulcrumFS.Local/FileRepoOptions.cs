@@ -120,6 +120,9 @@ public sealed class FileRepoOptions
     /// the repository afterwards, not even read-only. Take a snapshot of its volume first, and stop every process that uses the repository with FulcrumFS
     /// 2.x. An upgrade that was interrupted is carried on the next time the repository is opened.</para>
     /// <para>
+    /// <see cref="FileRepo.DryRunUpgrade"/> reports what an upgrade would do without changing anything, also while FulcrumFS 2.x still uses the
+    /// repository, and <see cref="FileRepo.RepositoryUpgraded"/> reports each upgrade that the instance makes.</para>
+    /// <para>
     /// The two values do the same with this library. <see cref="RepoFormatVersion.Latest"/> is the newest format of the library in use, so a later library
     /// with a newer format would upgrade the repository to that format, again without asking, while <see cref="RepoFormatVersion.Version3"/> asks for
     /// format version 3.</para>
@@ -488,7 +491,8 @@ public sealed class FileRepoOptions
         {
             problems.Add(
                 $"FileRepoOptions.{nameof(MinimumFormatVersion)} must be set to {nameof(RepoFormatVersion.Version3)} or {nameof(RepoFormatVersion.Latest)}. " +
-                "Either one upgrades a repository of format version 1 or 2 in place when it is opened, after which FulcrumFS 2.x cannot open it.");
+                "Either one upgrades a repository of format version 1 or 2 in place when it is opened, after which FulcrumFS 2.x cannot open it; " +
+                $"{nameof(FileRepo)}.{nameof(FileRepo.DryRunUpgrade)} reports what the upgrade would do without changing anything.");
         }
 
         if (DeletedFileRemoval is null)
@@ -595,7 +599,8 @@ public sealed class FileRepoOptions
             ? $"FileRepoOptions.{nameof(MinimumFormatVersion)} cannot be {value}. This version of FulcrumFS creates repositories of format version 3, and " +
               "opens a repository of format version 1 or 2 with full access only by upgrading it to format version 3 in place, after which FulcrumFS 2.x " +
               $"cannot open it. Set it to {nameof(RepoFormatVersion.Version3)} or {nameof(RepoFormatVersion.Latest)} to allow that upgrade, or keep using " +
-              "FulcrumFS 2.x for a repository that has to stay at its format version. A read-only instance does not use this option: remove it there."
+              $"FulcrumFS 2.x for a repository that has to stay at its format version. {nameof(FileRepo)}.{nameof(FileRepo.DryRunUpgrade)} reports what " +
+              "the upgrade would do without changing anything. A read-only instance does not use this option: remove it there."
             : $"FileRepoOptions.{nameof(MinimumFormatVersion)} must be {nameof(RepoFormatVersion.Version3)} or {nameof(RepoFormatVersion.Latest)}.";
 
         throw new ArgumentOutOfRangeException(paramName, value, message);

@@ -40,10 +40,10 @@ namespace FulcrumFS;
 /// <para>
 /// <b>What the handlers are told</b> is the public info of each event, made here from what the owner found, so that the public repository has only
 /// to hand it on (see below): <see cref="RepoCorruptionInfo"/>, <see cref="RepoTransactionCompletionFailureInfo"/>,
-/// <see cref="RepoSessionRestartInfo"/>, <see cref="RepoUnresolvedFilesInfo"/>, <see cref="RepoHousekeepingOverdueInfo"/> and
-/// <see cref="FileRepoRunResult"/>. Info is made only for a handler that is set, but for the warning about indeterminate files, which a count makes
-/// when it is made (see <see cref="NoteLostFiles"/>), the info of an overdue housekeeping, which the session start or the schedule that finds it
-/// makes, and the result of a run, which the run makes in any case.</para>
+/// <see cref="RepoSessionRestartInfo"/>, <see cref="RepoUnresolvedFilesInfo"/>, <see cref="RepoHousekeepingOverdueInfo"/>,
+/// <see cref="RepoUpgradeResult"/> and <see cref="FileRepoRunResult"/>. Info is made only for a handler that is set, but for the warning about
+/// indeterminate files, which a count makes when it is made (see <see cref="NoteLostFiles"/>), the info of an overdue housekeeping, which the session
+/// start or the schedule that finds it makes, and the results of an upgrade and of a run, which the upgrade and the run make in any case.</para>
 /// <para>
 /// <b>What an operation pays.</b> An operation that finds nothing queued and no damage makes one volatile read and allocates nothing. Nothing is
 /// raised without a handler, but what is queued is taken all the same, and the warning about indeterminate files counts all the same.</para>
@@ -151,15 +151,20 @@ internal sealed class RepoEvents
 
     /// <summary>
     /// Gets or sets the handler of the report of an upgrade of a repository of format version 1 or 2 (the plan's section 12), which the take that made
-    /// it hands on with what the session start that followed it found (see <see cref="RepoSessionStart.Upgrade"/>). It is raised for every take that
-    /// upgraded or carried an upgrade on, before the events of that session start, the first session's included.
+    /// it hands on with what the session start that followed it found (see <see cref="RepoSessionStart.Upgrades"/>). It is raised for every take that
+    /// upgraded or carried an upgrade on, before the other events of that session start, the first session's included: unlike
+    /// <see cref="SessionRestarted"/>, which the plan's 15.1 rule 8 keeps from the first session, it is raised for whichever session follows the
+    /// upgrade.
     /// </summary>
     /// <remarks>
-    /// SEAM (slice A4.9): the public event of the repository, <c>FileRepo.RepositoryUpgraded</c>, which is raised beside this property as the other
-    /// public events are (see <see cref="Repository"/>), and what it surfaces of the upgrade, which is at least whether the upgrade is complete, the
-    /// entries it left or converted and could not take out, which keep the upgrade unfinished, and the leftovers directory with what was set aside in
-    /// it (see <see cref="RepoUpgradeResult.LeftoversDirectory"/> and <see cref="RepoUpgradeResult.SetAside"/>). The damaged committed journals are
-    /// reported through <see cref="CorruptionDetected"/> as well, as their own notices.
+    /// <para>
+    /// It is raised with what the session start found, as what is queued is, so an exception from its handler is listed in the next run's result and
+    /// never fails the open or the operation that made the take. The damaged committed journals that the upgrade found are reported through
+    /// <see cref="CorruptionDetected"/> as well, as notices of their own, which are raised before it, as the reports of files always are.</para>
+    /// <para>
+    /// A take whose session start does not complete hands what its upgrade did on to the next take that completes one (see <see cref="RepoOwner"/>),
+    /// which reports it before its own: what each take did is reported once, in the order of the takes. A take whose upgrade itself fails part way
+    /// has no result and reports nothing.</para>
     /// </remarks>
     public Action<RepoUpgradeResult>? RepositoryUpgraded { get; set; }
 
@@ -172,7 +177,7 @@ internal sealed class RepoEvents
     /// A session start counts them, from its listing of their directory, and so does a run that lists that directory or changes what is in it,
     /// inside its steps. A count is judged when it is made (see <see cref="NoteLostFiles"/>), so that the crossing goes by the order of the counts
     /// and not by the order in which operations raise what is queued. The warning that a session start made due is raised with what the start
-    /// found, and the one that a run made due is raised by the run, before what is queued.</para>
+    /// found, and the one that a run made due is raised by the run, after what is queued.</para>
     /// <para>
     /// It is raised whatever the resolver, since a resolver that fails or always waits is the commoner problem: the warning says whether one is set
     /// and how the last run that asked it found it.</para>
@@ -404,10 +409,12 @@ internal sealed class RepoEvents
     {
         List<Exception>? thrown = null;
 
-        // A run that counts the lost files notes its count inside its steps (see NoteLostFiles), and the warning that it made due is raised here,
-        // before what is queued. A session start that comes after the run raises with what it found a warning that its own count made due.
-        RaiseDueWarning(ref thrown);
+        // What is queued comes first: a run that opened the repository itself has its own session start there, whose events (the report of an
+        // upgrade, the restart, and the warning that the start's count made due) come in their order before anything of the run. A run that counts
+        // the lost files notes its count inside its steps (see NoteLostFiles), and the warning that it made due is raised here, after what is
+        // queued, unless a session start among that has raised it already: it is raised once.
         RaiseNotices(ref thrown);
+        RaiseDueWarning(ref thrown);
 
         result.EventHandlerExceptions = Join(TakeWaiting(), thrown);
 
@@ -467,11 +474,17 @@ internal sealed class RepoEvents
         }
     }
 
-    // What a session start found. The files of its input that it found damaged are notices of their own.
+    // What a session start found, what the upgrades did that it hands on first, each on its own and the oldest first. The files of its input that it
+    // found damaged, and the committed journals of format version 2 that an upgrade found damaged, are notices of their own.
     private void RaiseSessionStart(RepoSessionStart sessionStart, ref List<Exception>? thrown)
     {
-        if (sessionStart.Upgrade is { } upgrade)
+        foreach (var upgrade in sessionStart.Upgrades)
+        {
             RepoEventInvoker.InvokeEach(RepositoryUpgraded, upgrade, ref thrown);
+
+            if (Repository is { } upgraded)
+                RepoEventInvoker.InvokeEach(upgraded.RepositoryUpgradedHandler, upgraded, upgrade, ref thrown);
+        }
 
         if (!sessionStart.IsFirstSession)
         {

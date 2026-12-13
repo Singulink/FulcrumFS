@@ -117,6 +117,9 @@ public class FileRepoCleaner : IFileRepoCleaner
 
             if (_fs.CleanupDirectory.State is not EntryState.Exists)
             {
+                // A repository upgraded to format version 3 has no cleanup directory: that is said, and not that this one is incomplete.
+                RepoInfoFile.VerifyCleanCompatSupported(_infoFile);
+
                 throw new DirectoryNotFoundException(
                     $"The FulcrumFS repository at '{BaseDirectory.PathDisplay}' is in an incomplete state (the cleanup directory is missing).", ex);
             }

@@ -7,8 +7,9 @@ public enum RepoHousekeepingOverdueReason
 {
     /// <summary>
     /// When the instance started a session, the last completed housekeeping run that the repository records was more than seven days old.
-    /// <see cref="RepoHousekeepingOverdueInfo.LastCompletedRun"/> says when it was. A repository that records no completed run is not overdue by
-    /// this.
+    /// <see cref="RepoHousekeepingOverdueInfo.LastCompletedRun"/> says when it was. Where the repository records no completed run, the time it was created
+    /// stands in for one, so a repository that was created more than seven days ago and whose housekeeping has never completed a run is overdue by
+    /// this; an upgrade from format version 1 or 2 records its own time, so that a repository is not overdue by this as soon as it is upgraded.
     /// </summary>
     LastRunTooOld,
 

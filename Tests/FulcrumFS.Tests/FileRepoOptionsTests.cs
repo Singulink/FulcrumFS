@@ -15,7 +15,7 @@ public sealed class FileRepoOptionsTests
 
     private const string FormatVersionNotSet =
         "FileRepoOptions.MinimumFormatVersion must be set to Version3 or Latest. Either one upgrades a repository of format version 1 or 2 in place when it " +
-        "is opened, after which FulcrumFS 2.x cannot open it.";
+        "is opened, after which FulcrumFS 2.x cannot open it; FileRepo.DryRunUpgrade reports what the upgrade would do without changing anything.";
 
     private const string RemovalNotSet =
         "FileRepoOptions.DeletedFileRemoval is not set. It is required, has no default, and is set in code: DeletedFileRemoval.After(delay), " +

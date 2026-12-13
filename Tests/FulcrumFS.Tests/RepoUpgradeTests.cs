@@ -420,7 +420,7 @@ public sealed class RepoUpgradeTests
 
             var left = upgrade.Left.ShouldHaveSingleItem();
             (left.Name, left.Kind).ShouldBe(("notes.txt", RepoUpgradeEntryKind.Unrecognized));
-            left.Error.ShouldBeAssignableTo<IOException>();
+            left.Failure.ShouldBeAssignableTo<IOException>();
 
             // Its lines are in place, and it could not be set aside.
             var notSetAside = upgrade.ConvertedNotRemoved.ShouldHaveSingleItem();
@@ -462,6 +462,44 @@ public sealed class RepoUpgradeTests
         transactions.Distinct().Count().ShouldBe(3);
     }
 
+    [TestMethod]
+    public async Task Upgrade_RecordsTheTimeOfItsFirstOpenAsTheLastRun_AndAnOpenThatCarriesItOnKeepsIt()
+    {
+        var h = new RepoUpgradeTestHarness();
+        string held = h.WriteIndeterminateMarker(out _);
+        var start = RepoOwnerTestHarness.StartTime;
+
+        h.Layout.LastRunFilePath.Exists.ShouldBeFalse();
+
+        // An upgrade that is not complete records the time all the same, and the session start counts from it.
+        using (EarlierFormatLibrary.HoldPendingDelete(h.GetEntry(held)))
+        {
+            var (owner, session, _) = await h.OpenAsync();
+
+            await using (owner)
+            {
+                session.Upgrade.ShouldNotBeNull().IsComplete.ShouldBeFalse();
+                (session.LastCompletedRun, session.HousekeepingOverdue).ShouldBe((start, null));
+            }
+        }
+
+        // A time that the repository records already is kept: an upgrade that takes many opens does not keep its housekeeping from being found
+        // overdue.
+        h.Owners.Time.Advance(TimeSpan.FromDays(8));
+
+        var (carrier, carriedOn, _) = await h.OpenAsync();
+
+        await using (carrier)
+        {
+            carriedOn.Upgrade.ShouldNotBeNull().IsComplete.ShouldBeTrue();
+            carriedOn.LastCompletedRun.ShouldBe(start);
+            carriedOn.HousekeepingOverdue.ShouldNotBeNull().LastCompletedRun.ShouldBe(start);
+        }
+
+        RepoLastRunFile.Read(h.Layout.LastRunFilePath, h.Owners.Time.GetUtcNow()).ShouldBe(start);
+        h.ShouldBeUpgraded();
+    }
+
     // What holds an upgrade up
 
     [TestMethod]
@@ -486,7 +524,7 @@ public sealed class RepoUpgradeTests
 
                 var left = upgrade.Left.ShouldHaveSingleItem();
                 (left.Name, left.Kind).ShouldBe((held, RepoUpgradeEntryKind.IndeterminateMarker));
-                left.Error.ShouldBeAssignableTo<IOException>();
+                left.Failure.ShouldBeAssignableTo<IOException>();
 
                 // Nothing was read from it; everything else was converted.
                 upgrade.GetCount(RepoUpgradeEntryKind.IndeterminateMarker).ShouldBe(0);
@@ -625,7 +663,7 @@ public sealed class RepoUpgradeTests
 
             var left = upgrade.Left.ShouldHaveSingleItem();
             (left.Name, left.Kind).ShouldBe((Name, RepoUpgradeEntryKind.Unrecognized));
-            left.Error.ShouldBeOfType<IOException>().Message.ShouldContain("was not found under its name");
+            left.Failure.ShouldBeOfType<IOException>().Message.ShouldContain("was not found under its name");
 
             h.ReadInfo().IsUpgrading.ShouldBeTrue();
         }
@@ -780,6 +818,56 @@ public sealed class RepoUpgradeTests
     }
 
     [TestMethod]
+    public async Task Open_WhoseTakeFailsAfterAnUpgradeThatIsNotComplete_HandsItOnBeforeWhatTheNextTakeCarriesOn()
+    {
+        var h = new RepoUpgradeTestHarness();
+        string held = h.WriteIndeterminateMarker(out _);
+        h.WriteDeleteMarker(out _);
+        h.WriteUnrecognized("desktop.ini");
+
+        await using var owner = h.NewOwner();
+        bool hasFailed = false;
+
+        owner.StepHook = step =>
+        {
+            if (step is RepoOwnerStep.SessionIdWriting && !hasFailed)
+            {
+                hasFailed = true;
+                throw new IOException("The session file could not be written.");
+            }
+        };
+
+        // The first take converts and sets aside what it can, leaves the entry that is held, and fails before its session start.
+        using (EarlierFormatLibrary.HoldPendingDelete(h.GetEntry(held)))
+            await Should.ThrowAsync<IOException>(() => owner.TakeOnceAsync());
+
+        h.ReadInfo().IsUpgrading.ShouldBeTrue();
+
+        // The next take carries the upgrade on, and hands on what both did, each on its own and the first take's first.
+        await owner.OpenAsync(create: false);
+
+        var start = RepoUpgradeTestHarness.TakeSessionStart(owner).Start;
+        start.Upgrades.Count.ShouldBe(2);
+
+        var first = start.Upgrades[0];
+        (first.IsCarriedOn, first.IsComplete, first.GetCount(RepoUpgradeEntryKind.DeleteMarker)).ShouldBe((false, false, 1));
+        first.Unrecognized.ShouldBe(["desktop.ini"]);
+        first.Left.ShouldHaveSingleItem().Name.ShouldBe(held);
+
+        var carriedOn = start.Upgrades[1];
+        carriedOn.ShouldBeSameAs(start.Upgrade);
+        (carriedOn.IsCarriedOn, carriedOn.IsComplete, carriedOn.GetCount(RepoUpgradeEntryKind.IndeterminateMarker)).ShouldBe((true, true, 1));
+        (carriedOn.GetCount(RepoUpgradeEntryKind.DeleteMarker), carriedOn.Unrecognized.Count).ShouldBe((0, 0));
+
+        // Handed on once: the session start after that has none.
+        RepoOwnerTestHarness.FailHealthCheck(owner);
+        await owner.OpenAsync(create: false);
+
+        RepoUpgradeTestHarness.TakeSessionStart(owner).Start.Upgrades.ShouldBeEmpty();
+        h.ShouldBeUpgraded();
+    }
+
+    [TestMethod]
     public async Task Open_UpgradeThatTakesLongerThanTheAccessWait_IsWaitedFor()
     {
         var h = new RepoUpgradeTestHarness();
@@ -856,6 +944,7 @@ public sealed class RepoUpgradeTests
             var ex = await Should.ThrowAsync<NotSupportedException>(() => owner.OpenAsync(create));
             ex.Message.ShouldContain($"format version {(int)formatVersion}");
             ex.Message.ShouldContain("set FileRepoOptions.MinimumFormatVersion to Version3 or Latest");
+            ex.Message.ShouldContain("FileRepo.DryRunUpgrade reports what the upgrade would do without changing anything.");
         }
 
         h.Snapshot().ShouldBe(before);
@@ -922,7 +1011,8 @@ public sealed class RepoUpgradeTests
             h.Snapshot().ShouldBe(before);
         }
 
-        (dryRun.IsDryRun, dryRun.IsNeeded, dryRun.FromFormatVersion, dryRun.IsComplete, dryRun.Left.Count).ShouldBe((true, true, 2, true, 0));
+        (dryRun.IsDryRun, dryRun.IsNeeded, dryRun.FromFormatVersion, dryRun.IsComplete, dryRun.Left.Count)
+            .ShouldBe((true, true, RepoFormatVersion.Version2, true, 0));
 
         var upgrade = (await h.UpgradeAsync()).ShouldNotBeNull();
 
@@ -988,7 +1078,8 @@ public sealed class RepoUpgradeTests
 
         var dryRun = RepoUpgrade.DryRun(h.BaseDirectory);
 
-        (dryRun.IsNeeded, dryRun.IsComplete, dryRun.FromFormatVersion, dryRun.LostFiles, dryRun.WaitingFiles).ShouldBe((false, true, 3, 0, 0));
+        (dryRun.IsNeeded, dryRun.IsComplete, dryRun.FromFormatVersion, dryRun.LostFiles, dryRun.WaitingFiles)
+            .ShouldBe((false, true, RepoFormatVersion.Version3, 0, 0));
     }
 
     [TestMethod]
@@ -1108,7 +1199,7 @@ public sealed class RepoUpgradeTests
 
     private static void ShouldBeComplete(RepoUpgradeResult upgrade, int fromVersion)
     {
-        (upgrade.IsDryRun, upgrade.IsNeeded, upgrade.FromFormatVersion, upgrade.IsComplete).ShouldBe((false, true, fromVersion, true));
+        (upgrade.IsDryRun, upgrade.IsNeeded, (int)upgrade.FromFormatVersion, upgrade.IsComplete).ShouldBe((false, true, fromVersion, true));
         upgrade.Left.ShouldBeEmpty();
     }
 }

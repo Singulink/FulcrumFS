@@ -96,6 +96,7 @@ internal static class RepoInfoFile
         if (v.ReadCompat > SupportedVersion)
         {
             throw new NotSupportedException(
+                GetVersion3Message(infoFile, v.ReadCompat, $"{nameof(LegacyFileRepo)} cannot open it, not even read-only", isReadOnly: true) ??
                 $"The FulcrumFS repository at '{infoFile.ParentDirectory.PathDisplay}' requires read-compat version {v.ReadCompat} but this library only " +
                 $"supports up to version {SupportedVersion}.");
         }
@@ -158,10 +159,34 @@ internal static class RepoInfoFile
 
         if (v.CleanCompat > SupportedVersion)
         {
+            const string Refusal =
+                $"{nameof(FileRepoCleaner)} cannot clean it. Housekeeping takes the place of the cleaner, and runs in the {nameof(FileRepo)} instance " +
+                $"that owns the repository (see {nameof(FileRepoOptions)}.{nameof(FileRepoOptions.Housekeeping)})";
+
             throw new NotSupportedException(
+                GetVersion3Message(infoFile, v.CleanCompat, Refusal, isReadOnly: false) ??
                 $"The FulcrumFS repository at '{infoFile.ParentDirectory.PathDisplay}' requires clean-compat version {v.CleanCompat} but this library only " +
                 $"supports up to version {SupportedVersion}.");
         }
+    }
+
+    // What the types of format version 2 say of a repository of format version 3, which only FileRepo opens, or null for a newer version, which this
+    // library knows nothing of. FileRepo created the repository, or upgraded it in place, which the info file does not tell apart; a repository whose
+    // upgrade is under way has format version 3 as well. A read-only FileRepo does not read the minimum format version.
+    private static string? GetVersion3Message(IAbsoluteFilePath infoFile, int version, string refusal, bool isReadOnly)
+    {
+        if (version is not (int)RepoFormatVersion.Version3)
+            return null;
+
+        string options = isReadOnly
+            ? $"{nameof(FileRepoOptions)}.{nameof(FileRepoOptions.ReadOnly)} set"
+            : $"{nameof(FileRepoOptions)}.{nameof(FileRepoOptions.MinimumFormatVersion)} set to {nameof(RepoFormatVersion.Version3)} or " +
+                $"{nameof(RepoFormatVersion.Latest)}";
+
+        return
+            $"The FulcrumFS repository at '{infoFile.ParentDirectory.PathDisplay}' has format version 3, which only {nameof(FileRepo)} opens: " +
+            $"{nameof(FileRepo)} created it, or upgraded it from an earlier format version, which cannot be undone. {refusal}. Use {nameof(FileRepo)} " +
+            $"in its place, with {options}.";
     }
 
     private static void WriteContent(FileStream stream, int version, string? created)
@@ -242,6 +267,7 @@ internal static class RepoInfoFile
         if (v.FullAccess > SupportedVersion)
         {
             throw new NotSupportedException(
+                GetVersion3Message(infoFile, v.FullAccess, $"{nameof(LegacyFileRepo)} cannot open it", isReadOnly: false) ??
                 $"The FulcrumFS repository at '{infoFile.ParentDirectory.PathDisplay}' requires full-access version {v.FullAccess} but this library only " +
                 $"supports up to version {SupportedVersion}.");
         }

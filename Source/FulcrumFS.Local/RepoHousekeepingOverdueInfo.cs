@@ -25,9 +25,14 @@ public sealed class RepoHousekeepingOverdueInfo
     public RepoHousekeepingOverdueReason Reason { get; }
 
     /// <summary>
-    /// Gets the time of the last completed housekeeping run that the repository records, for
+    /// Gets the time of the last completed housekeeping run that the repository records, or the time that stands in for it, for
     /// <see cref="RepoHousekeepingOverdueReason.LastRunTooOld"/>; <see langword="null"/> otherwise.
     /// </summary>
+    /// <remarks>
+    /// Two times stand in for a run. A repository that records no completed run, because housekeeping has never completed one or the record of the last
+    /// was lost, has the time it was created, as its info file says. A repository that was upgraded from format version 1 or 2 has the time of the
+    /// upgrade until a run completes, if it recorded no run before.
+    /// </remarks>
     public DateTimeOffset? LastCompletedRun { get; }
 
     /// <summary>

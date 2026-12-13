@@ -218,10 +218,10 @@ internal readonly struct RepoOwnerNotice
 /// From this the events of the instance raise, once an operation's own work is done (see <see cref="RepoEvents"/>): <c>SessionRestarted</c>, unless
 /// <see cref="IsFirstSession"/>; and the warning about indeterminate files that are unresolved, from
 /// <see cref="JournalSessionStartResult.LostFiles"/> and <see cref="JournalSessionStartResult.OldestLostFileAge"/>, when the count crosses the
-/// threshold; and <c>HousekeepingOverdue</c>, from the time of the last completed run that the repository records
-/// (<see cref="HousekeepingOverdue"/>). The files of the journal that the start found damaged are notices of their own, queued before this one. So
-/// are the committed journals of format version 2 that an upgrade made before the start found damaged; what the upgrade did is in
-/// <see cref="Upgrade"/>.
+/// threshold; and <c>HousekeepingOverdue</c>, from the time of the last completed run that the repository records or, where it records none, from
+/// its creation time (<see cref="HousekeepingOverdue"/>). The files of the journal that the start found damaged are notices of their own, queued
+/// before this one. So are the committed journals of format version 2 that an upgrade made before the start found damaged; what the upgrades did
+/// is in <see cref="Upgrades"/>.
 /// </remarks>
 internal sealed class RepoSessionStart
 {
@@ -233,7 +233,8 @@ internal sealed class RepoSessionStart
         bool isCleanupCutShort = false,
         DateTimeOffset? lastCompletedRun = null,
         DateTimeOffset utcNow = default,
-        RepoUpgradeResult? upgrade = null)
+        IReadOnlyList<RepoUpgradeResult>? upgrades = null,
+        DateTime? created = null)
     {
         Number = number;
         SessionId = sessionId;
@@ -241,9 +242,13 @@ internal sealed class RepoSessionStart
         TempEntriesLeft = tempEntriesLeft;
         IsCleanupCutShort = isCleanupCutShort;
         LastCompletedRun = lastCompletedRun;
-        Upgrade = upgrade;
+        Upgrades = upgrades ?? [];
 
-        if (lastCompletedRun is { } lastRun && utcNow - lastRun > HousekeepingSchedule.OverdueAge)
+        // Where no run is recorded, the creation time stands in for the last run in this test, and only here (decision 169). A creation time that is
+        // later than now is never overdue, as a recorded time later than now counts as none.
+        var since = lastCompletedRun ?? (created is { } createdUtc ? new DateTimeOffset(createdUtc, TimeSpan.Zero) : null);
+
+        if (since is { } lastRun && utcNow - lastRun > HousekeepingSchedule.OverdueAge)
             HousekeepingOverdue = new(RepoHousekeepingOverdueReason.LastRunTooOld, lastRun, null);
     }
 
@@ -298,10 +303,18 @@ internal sealed class RepoSessionStart
     public bool IsCleanupCutShort { get; }
 
     /// <summary>
-    /// Gets what the upgrade that the take made before this start did, or <see langword="null"/> if the repository needed none: it was of format
-    /// version 3 with no upgrade under way. An upgrade that left entries it could not convert yet is not complete, and the next take carries it on.
+    /// Gets what the upgrades did that this start hands on, the oldest first: that of the take which made this start, if the repository needed one,
+    /// after those of the takes before it that upgraded the repository, or carried the upgrade on, and failed before their own session start. Empty
+    /// if there is none. Each is reported on its own (see <see cref="RepoEvents.RepositoryUpgraded"/>).
     /// </summary>
-    public RepoUpgradeResult? Upgrade { get; }
+    public IReadOnlyList<RepoUpgradeResult> Upgrades { get; }
+
+    /// <summary>
+    /// Gets what the last upgrade that this start hands on did, or <see langword="null"/> if it hands none on: the repository was of format version 3
+    /// with no upgrade under way, and no take before this one left a result. An upgrade that left entries it could not convert yet is not complete,
+    /// and the next take carries it on.
+    /// </summary>
+    public RepoUpgradeResult? Upgrade => Upgrades.Count is 0 ? null : Upgrades[^1];
 
     /// <summary>
     /// Gets a value indicating whether the start left something that it could not finish and that a run has to try again soon: a rollback that
@@ -312,14 +325,26 @@ internal sealed class RepoSessionStart
     /// <summary>
     /// Gets the time of the last completed run, as the start read it from the repository (see <see cref="RepoLastRunFile"/>), or
     /// <see langword="null"/> if none is recorded: no file, a file that could not be read or holds anything else, or a time later than the start.
+    /// An upgrade records the time of the upgrade where the repository recorded none (see <see cref="RepoUpgrade"/>).
     /// </summary>
+    /// <remarks>
+    /// It is what the schedule makes the run that follows the start due by (the plan's 7.7): with none recorded, after the settling time. The
+    /// creation time of the repository does not stand in for it here, only in the test of <see cref="HousekeepingOverdue"/>: a new repository has its
+    /// first run after the settling time, and not one interval after it was created.
+    /// </remarks>
     public DateTimeOffset? LastCompletedRun { get; }
 
     /// <summary>
     /// Gets why the housekeeping is overdue, if the start found it so: the last completed run is older than
-    /// <see cref="HousekeepingSchedule.OverdueAge"/>; <see langword="null"/> otherwise. A repository that records no time is not overdue by
-    /// this: a lost time costs one early run and nothing else, and a new repository has none.
+    /// <see cref="HousekeepingSchedule.OverdueAge"/>; <see langword="null"/> otherwise.
     /// </summary>
+    /// <remarks>
+    /// Where the repository records no run (see <see cref="LastCompletedRun"/>), the creation time in its info file stands in for it (decision 169),
+    /// and the info carries that time as the last completed run: a repository created more than a week ago whose housekeeping has never completed a
+    /// run is overdue, and so is one whose recorded time was lost, which costs a report as well as one early run. A creation time later than the start
+    /// is not overdue, and neither is a repository whose info file records no creation time and that records no run. An upgrade records its own time,
+    /// so that a repository that was just upgraded is not reported overdue by the creation time of the repository of the earlier format.
+    /// </remarks>
     public RepoHousekeepingOverdueInfo? HousekeepingOverdue { get; }
 }
 

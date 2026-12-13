@@ -28,7 +28,8 @@ internal enum RepoUpgradeStep
     InfoFileWritten,
 
     /// <summary>
-    /// The directories that format version 3 needs and format version 2 lacks are there, and nothing has been converted yet.
+    /// The directories that format version 3 needs and format version 2 lacks are there, the time of the upgrade is recorded as the last completed
+    /// housekeeping run if the repository recorded none, and nothing has been converted yet.
     /// </summary>
     DirectoriesCreated,
 
@@ -143,7 +144,8 @@ internal enum RepoUpgradeStep
 /// <list type="number">
 /// <item>The info file is rewritten to format version 3 with the flag that says an upgrade is under way (<see cref="InfoFile.StartUpgrade"/>). From
 /// here no library of format version 1 or 2 opens the repository, so a cleanup directory that is half converted is never read by one. The
-/// directories that format version 3 needs and the earlier formats lack are created.</item>
+/// directories that format version 3 needs and the earlier formats lack are created, and the time of the upgrade is recorded as the last completed
+/// housekeeping run, if the repository records none (see <see cref="RecordUpgradeTime"/>).</item>
 /// <item>Each entry is converted by the table of the plan (see <see cref="RepoUpgradeEntryKind"/>): what is written is flushed, and moved into place,
 /// before the entry it replaces is taken out of the cleanup directory. What the upgrade does not convert is set aside, unchanged, in the leftovers
 /// directory (see below).</item>
@@ -282,11 +284,15 @@ internal sealed class RepoUpgrade
     /// <para>
     /// The numbers of lost files and waiting files are those of an upgrade that converts everything in one listing: the lines packed into files of
     /// <see cref="MaxLinesPerFile"/>.</para>
+    /// <para>
+    /// A repository of format version 3 with no upgrade under way needs none, and is reported so (see <see cref="RepoUpgradeResult.IsNeeded"/>). One
+    /// with an upgrade under way is looked at as one of format version 2 is, and reported as carried on.</para>
     /// </remarks>
     /// <exception cref="DirectoryNotFoundException">The base directory does not exist or is not a repository.</exception>
     /// <exception cref="InvalidDataException">The info file is malformed.</exception>
     /// <exception cref="NotSupportedException">The repository has a format version newer than this library supports.</exception>
     /// <exception cref="IOException">The info file or the cleanup directory could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">The process may not read the info file or list the cleanup directory.</exception>
     public static RepoUpgradeResult DryRun(IAbsoluteDirectoryPath baseDirectory)
     {
         var layout = new RepoLayout(baseDirectory);
@@ -311,7 +317,7 @@ internal sealed class RepoUpgrade
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        StartResult(new RepoUpgradeResult(isDryRun: false, info.Versions.Format, isNeeded: true, _leftoversDirectory));
+        StartResult(new RepoUpgradeResult(isDryRun: false, (RepoFormatVersion)info.Versions.Format, isNeeded: true, _leftoversDirectory));
 
         var result = _result;
         var cleanupLock = TakeCleanupLock();
@@ -333,6 +339,7 @@ internal sealed class RepoUpgrade
             }
 
             CreateDirectories();
+            RecordUpgradeTime();
             StepHook?.Invoke(RepoUpgradeStep.DirectoriesCreated, null);
 
             // 2 and 3. Listed until a listing takes nothing more out of the directory. A cleanup directory that is not there has nothing to convert.
@@ -401,7 +408,7 @@ internal sealed class RepoUpgrade
 
     private RepoUpgradeResult Inspect(InfoFile info)
     {
-        var result = new RepoUpgradeResult(isDryRun: true, info.Versions.Format, IsNeeded(info), _leftoversDirectory);
+        var result = new RepoUpgradeResult(isDryRun: true, (RepoFormatVersion)info.Versions.Format, IsNeeded(info), _leftoversDirectory);
 
         if (!result.IsNeeded)
         {
@@ -565,6 +572,21 @@ internal sealed class RepoUpgrade
         _layout.RetainedDirectory.Create();
 
         DurableIO.FlushDirectory(_layout.BaseDirectory);
+    }
+
+    // The time of the upgrade stands in for the last completed housekeeping run of a repository that records none (decision 169): otherwise the
+    // creation time in the info file, which is that of the repository of the earlier format, would stand in, and a repository that was just upgraded
+    // would be reported overdue at once. A time that the repository records already stays, whether an earlier open of this upgrade or a run wrote it:
+    // an upgrade that takes many opens must not keep the housekeeping from being found overdue. Written as a run writes it, in place and without a
+    // flush, and never failing the upgrade (see RepoLastRunFile): a time that is lost costs what a lost time of a run costs.
+    //
+    // ACTS BY PATH: covered by the repository lock, as every write of the upgrade is (see PendingFile.Place).
+    private void RecordUpgradeTime()
+    {
+        var now = _time.GetUtcNow();
+
+        if (RepoLastRunFile.Read(_layout.LastRunFilePath, now) is null)
+            RepoLastRunFile.Write(_layout.LastRunFilePath, now);
     }
 
     // One listing of the cleanup directory: each entry that is recognized is converted, and what replaces it is in place and its entry taken out by the

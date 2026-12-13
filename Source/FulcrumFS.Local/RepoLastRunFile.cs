@@ -11,13 +11,15 @@ namespace FulcrumFS;
 /// <remarks>
 /// <para>
 /// The owner writes it at the end of every run that made its steps in the repository, with or without a policy: the outcomes
-/// <see cref="FileRepoRunOutcome.Completed"/>, <see cref="FileRepoRunOutcome.NotSealed"/> and <see cref="FileRepoRunOutcome.BackupNotConfigured"/>. A session
-/// start reads it. The time keeps a process that opens and closes a repository again and again from making a run at each open; it decides nothing
-/// but when a run is due and whether the housekeeping is reported as overdue.</para>
+/// <see cref="FileRepoRunOutcome.Completed"/>, <see cref="FileRepoRunOutcome.NotSealed"/> and <see cref="FileRepoRunOutcome.BackupNotConfigured"/>. An
+/// upgrade of a repository of an earlier format version writes the time of the upgrade where none is recorded (see <see cref="RepoUpgrade"/>). A
+/// session start reads it. The time keeps a process that opens and closes a repository again and again from making a run at each open; it decides
+/// nothing but when a run is due and whether the housekeeping is reported as overdue.</para>
 /// <para>
 /// It is written in place and not flushed, and a write that fails is not reported: losing the time, or reading one that a crash cut short, costs
-/// one early run. A time that cannot be read, that is not exactly what an instance writes, or that is later than now, counts as no time recorded:
-/// a clock that was once wrong cannot hold the first run back by more than one interval.</para>
+/// one early run and, in a repository that was created more than a week ago, one report of overdue housekeeping, since the creation time then
+/// stands in for it there (decision 169). A time that cannot be read, that is not exactly what an instance writes, or that is later than now,
+/// counts as no time recorded: a clock that was once wrong cannot hold the first run back by more than one interval.</para>
 /// <para>
 /// The time is written as the round-trip form of a UTC time, <c>2026-11-12T10:20:30.1234567Z</c>, as the info file writes its creation time,
 /// and a line feed. Reading and writing allocate nothing but the handle.</para>

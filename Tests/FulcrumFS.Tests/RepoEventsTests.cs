@@ -601,7 +601,7 @@ public sealed class RepoEventsTests
     }
 
     [TestMethod]
-    public async Task Warning_FromARunsCount_IsRaisedByTheRun_BeforeWhatIsQueued_WithTheLastFailureOfTheResolver()
+    public async Task Warning_FromARunsCount_IsRaisedByTheRun_AfterWhatIsQueued_WithTheLastFailureOfTheResolver()
     {
         var failure = new InvalidOperationException("The database is not there.");
         var resolver = new TestFileResolver { SizeFailure = failure };
@@ -625,7 +625,7 @@ public sealed class RepoEventsTests
 
         var result = await h.Run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 
-        raised.ShouldBe(["warning", "queued", "run"]);
+        raised.ShouldBe(["queued", "warning", "run"]);
         (warnings[^1].LostFileCount, warnings[^1].OldestLostFileAge, warnings[^1].HasResolver, warnings[^1].LastResolverFailure)
             .ShouldBe((RepoEvents.IndeterminateFilesThreshold, TimeSpan.FromDays(1), true, failure));
         (result.LostFileCount, result.ResolverFailure, result.ResolutionSkipped)
