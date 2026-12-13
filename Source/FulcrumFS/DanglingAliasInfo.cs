@@ -1,7 +1,7 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// Describes a variant alias in a file group whose source data file is missing. Returned by <see cref="IFileRepo.GetGroupAsync(FileId)"/> via
+/// Describes a variant alias in a file group whose source data file is missing. Returned by <see cref="ILegacyFileRepo.GetGroupAsync(FileId)"/> via
 /// <see cref="IRepoFileGroup.DanglingAliases"/> to surface alias corruption without polluting <see cref="IRepoFileGroup.VariantFiles"/>. Per-ID fetches
 /// of a dangling alias throw <see cref="DanglingAliasException"/>.
 /// </summary>
@@ -15,7 +15,7 @@ public sealed class DanglingAliasInfo
     /// <param name="sourceExtension">The normalized file extension of the alias's expected source data file, including the leading dot, or empty if it has
     /// none.</param>
     /// <remarks>
-    /// This constructor exists for <see cref="IFileRepo"/> implementations and is not meant for application code.
+    /// This constructor exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code.
     /// </remarks>
     /// <exception cref="ArgumentException">A variant ID is not a valid normalized variant ID, or <paramref name="sourceExtension"/> is not empty or a valid
     /// normalized file extension.</exception>

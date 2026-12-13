@@ -26,7 +26,7 @@ namespace FulcrumFS;
 /// </list>
 /// <para>This library understands repositories whose effective per-capability versions are less than or equal to <see cref="SupportedVersion"/>. It never
 /// changes the version of an existing repository on its own: the info file is only upgraded to the version the application configured in
-/// <see cref="FileRepoOptions.MinimumFormatVersion"/>.</para>
+/// <see cref="LegacyFileRepoOptions.MinimumFormatVersion"/>.</para>
 /// </remarks>
 internal static class RepoInfoFile
 {

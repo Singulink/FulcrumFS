@@ -2,9 +2,9 @@ namespace FulcrumFS;
 
 /// <summary>
 /// Owns everything that touches the repository's on-disk layout: path arithmetic, group-structure operations, and marker file primitives. Both
-/// <see cref="FileRepo"/> and <see cref="FileRepoCleaner"/> compose an instance and route all filesystem-aware operations through it so callsites never need
+/// <see cref="LegacyFileRepo"/> and <see cref="FileRepoCleaner"/> compose an instance and route all filesystem-aware operations through it so callsites never need
 /// to choose between the files and cleanup directories. Dependency flows strictly one way: callers depend on this class; this class depends on neither
-/// <see cref="FileRepo"/> nor <see cref="FileRepoCleaner"/>.
+/// <see cref="LegacyFileRepo"/> nor <see cref="FileRepoCleaner"/>.
 /// </summary>
 internal sealed partial class RepoFileSystem
 {
@@ -32,7 +32,7 @@ internal sealed partial class RepoFileSystem
     /// <summary>
     /// Gets or sets a provider that returns the current <see cref="RepoCorruptionHandler"/> (or <see langword="null"/> when no subscribers are attached).
     /// Invoked via <see cref="CorruptionDetected"/> by structure-aware operations immediately before a <see cref="RepoCorruptedException"/> is thrown so
-    /// monitoring and repair tooling observes the condition. The indirection lets <see cref="FileRepo"/> wire this once at construction
+    /// monitoring and repair tooling observes the condition. The indirection lets <see cref="LegacyFileRepo"/> wire this once at construction
     /// (<c>() =&gt; CorruptionDetected</c>) while still tracking live subscriber changes; <see cref="FileRepoCleaner"/> leaves it <see langword="null"/>
     /// (the cleaner does not surface corruption events).
     /// </summary>
@@ -46,7 +46,7 @@ internal sealed partial class RepoFileSystem
 
     /// <summary>
     /// Gets or sets a provider that returns the current test-only <see cref="DebugStep"/> hook (or <see langword="null"/> when none is set). Invoked via
-    /// <see cref="DebugStepHook"/> at each delete/rebase checkpoint. The indirection lets <see cref="FileRepo"/> own the hook field while <see cref="RepoFileSystem"/>
+    /// <see cref="DebugStepHook"/> at each delete/rebase checkpoint. The indirection lets <see cref="LegacyFileRepo"/> own the hook field while <see cref="RepoFileSystem"/>
     /// reads through to it on each invocation; <see cref="FileRepoCleaner"/> leaves it <see langword="null"/>.
     /// </summary>
     internal Func<Action<DebugStep>?>? GetDebugStepHook { get; set; }

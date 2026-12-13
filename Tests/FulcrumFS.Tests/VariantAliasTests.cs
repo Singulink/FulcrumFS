@@ -375,7 +375,7 @@ public sealed class VariantAliasTests
         return ms.ToArray();
     }
 
-    private async Task<FileId> AddBaseFileAsync(FileRepo repo)
+    private async Task<FileId> AddBaseFileAsync(LegacyFileRepo repo)
     {
         await using var source = File.OpenRead(_sampleDir.CombineFile("sample.jpg").PathExport);
         await using var txn = await repo.BeginTransactionAsync();
@@ -384,7 +384,7 @@ public sealed class VariantAliasTests
         return added.FileId;
     }
 
-    private static FileRepo CreateRepo()
+    private static LegacyFileRepo CreateRepo()
     {
         var dir = _appDir.CombineDirectory("RepoRoot_VariantAlias_" + Interlocked.Increment(ref _counter).ToString(System.Globalization.CultureInfo.InvariantCulture));
 
@@ -393,7 +393,7 @@ public sealed class VariantAliasTests
 
         dir.Create();
 
-        var repo = new FileRepo(dir, RepoFormatVersion.Latest, options => {
+        var repo = new LegacyFileRepo(dir, RepoFormatVersion.Latest, options => {
             options.DeleteMode = DeleteMode.Immediate;
             options.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60);
         });

@@ -2,7 +2,7 @@ namespace FulcrumFS;
 
 /// <summary>
 /// Identifies a checkpoint in the delete/rebase flow (or in repository initialization, health checking, the deletions and commits of transactions, and the
-/// fetches of variants) at which a test may observe progress or inject a simulated crash or failure by throwing from <see cref="FileRepo.DebugStepHook"/>,
+/// fetches of variants) at which a test may observe progress or inject a simulated crash or failure by throwing from <see cref="LegacyFileRepo.DebugStepHook"/>,
 /// or change the repository as a concurrent operation would. The hook is <see langword="internal"/> and is never set in production use; it is exercised
 /// only by the test assembly via <c>InternalsVisibleTo</c>. Because the
 /// delete/rebase flow is strictly forward-only (every step persists a marker and never compensates on failure), throwing from the hook at a checkpoint
@@ -122,7 +122,7 @@ internal enum DebugStep
 /// Contains a test-only instrumentation seam used to deterministically reproduce crashes at well-defined points in the multi-step delete/rebase flow. See
 /// <see cref="DebugStep"/> for the rationale.
 /// </content>
-partial class FileRepo
+partial class LegacyFileRepo
 {
     /// <summary>
     /// Gets or sets a test-only hook invoked at each <see cref="DebugStep"/> checkpoint. <see langword="null"/> in all production

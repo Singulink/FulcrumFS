@@ -85,7 +85,7 @@ internal enum RepoVariantStep
 /// <see cref="RepoEvents.RaiseOwnCorruption"/>): what a handler throws comes out of the operation if it succeeded, and is listed in the next run's
 /// result if it failed.</para>
 /// <para>
-/// The repository has one of these for its owner. It is internal until the change-over of the public types, when <see cref="FileRepo"/> puts its public
+/// The repository has one of these for its owner. It is internal until the change-over of the public types, when <see cref="LegacyFileRepo"/> puts its public
 /// variant methods on top of it. Thread-safe.</para>
 /// </remarks>
 internal sealed partial class RepoVariants

@@ -3,7 +3,7 @@ using Singulink.Enums;
 namespace FulcrumFS;
 
 /// <summary>
-/// Describes a repository corruption condition surfaced via the <see cref="IFileRepo.CorruptionDetected"/> event.
+/// Describes a repository corruption condition surfaced via the <see cref="ILegacyFileRepo.CorruptionDetected"/> event.
 /// </summary>
 public sealed class RepoCorruptionInfo
 {
@@ -16,7 +16,7 @@ public sealed class RepoCorruptionInfo
     /// <param name="message">A human-readable description of the corruption suitable for logging.</param>
     /// <param name="exception">An optional exception carrying further detail.</param>
     /// <remarks>
-    /// This constructor exists for <see cref="IFileRepo"/> implementations and is not meant for application code. The variant ID is not validated, because it
+    /// This constructor exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code. The variant ID is not validated, because it
     /// can come from the damaged state being reported.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="kind"/> is not a defined <see cref="RepoCorruptionKind"/> value.</exception>

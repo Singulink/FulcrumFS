@@ -5,37 +5,37 @@ namespace FulcrumFS;
 /// <summary>
 /// Represents a staged transaction for a file repository: a transaction that records all of its deletions in a single journal file and is committed in two
 /// calls, <see cref="StageAsync(CancellationToken)"/> before the application commits its database and
-/// <see cref="FileRepoStage.CommitAsync(CancellationToken)"/> after.
+/// <see cref="LegacyFileRepoStage.CommitAsync(CancellationToken)"/> after.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Use a staged transaction when one application transaction deletes many files. An ordinary <see cref="FileRepoTransaction"/> writes, flushes to disk and
+/// Use a staged transaction when one application transaction deletes many files. An ordinary <see cref="LegacyFileRepoTransaction"/> writes, flushes to disk and
 /// holds open a marker for every file it deletes until it commits. A staged transaction records its deletions in memory, and
 /// <see cref="StageAsync(CancellationToken)"/> writes them all to one journal file, flushes it once and holds it open until the transaction commits or rolls
 /// back.</para>
 /// <para>
 /// The commit ordering rule is the same as for an ordinary transaction: call <see cref="StageAsync(CancellationToken)"/>, commit the database, then commit
-/// the <see cref="FileRepoStage"/> it returned. A staged transaction has no commit method of its own, so it cannot be committed without being staged first.
+/// the <see cref="LegacyFileRepoStage"/> it returned. A staged transaction has no commit method of its own, so it cannot be committed without being staged first.
 /// When nothing needs to happen between the two steps, <see cref="StageAndCommitAsync(CancellationToken)"/> performs both.</para>
 /// <para>
 /// Files added by a staged transaction are tracked per file, as in an ordinary transaction, and are committed or rolled back together with its deletions. If
 /// the process ends after staging and before the stage has been committed, the cleaner resolves the files listed in the journal through the callback passed
-/// to <see cref="FileRepo.CleanAsync(TimeSpan, Func{FileId, Task{IndeterminateResolution}}?, CancellationToken)"/>, as it does for indeterminate files.
+/// to <see cref="LegacyFileRepo.CleanAsync(TimeSpan, Func{FileId, Task{IndeterminateResolution}}?, CancellationToken)"/>, as it does for indeterminate files.
 /// Disposing the transaction after staging and before its stage has been committed leaves the same state and does not roll the transaction back, because
 /// the transaction cannot know whether the application's database committed before it was disposed (see <see cref="DisposeAsync"/>); only
 /// <see cref="RollbackAsync(CancellationToken)"/> rolls it back.</para>
 /// <para>
-/// Other repository operations do not consult journals, except <see cref="FileRepo.EnumerateFilesAsync(CancellationToken)"/>: it reports a file whose
+/// Other repository operations do not consult journals, except <see cref="LegacyFileRepo.EnumerateFilesAsync(CancellationToken)"/>: it reports a file whose
 /// deletion is staged as indeterminate, and one whose deletion a staged transaction committed in a deferred delete mode as pending deletion. Another
 /// transaction can still delete such a file, as it can any file pending deletion, and both deletions converge. Like any deleted main file, it stays readable
 /// until a cleanup pass removes it.</para>
 /// <para>
-/// A repository whose <see cref="FileRepo.FormatVersion"/> is 1 must not contain journals, because FulcrumFS 1.0.x may clean it. On such a repository
+/// A repository whose <see cref="LegacyFileRepo.FormatVersion"/> is 1 must not contain journals, because FulcrumFS 1.0.x may clean it. On such a repository
 /// <see cref="StageAsync(CancellationToken)"/> writes, flushes and holds the marker of each recorded deletion as an ordinary transaction does, and committing
 /// the stage commits and rolls back each deletion as an ordinary transaction does, so committed deletions get the usual per-file delete markers. The API, the
 /// commit ordering rule and the guarantees are the same; only the cost of staging grows with the number of files.</para>
 /// </remarks>
-public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
+public sealed class LegacyFileRepoStagedTransaction : ILegacyFileRepoStagedTransaction
 {
     private readonly TransactionAddSet _adds;
 
@@ -55,7 +55,7 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
     private StagedDeleteRecord? _deletes;
 
     /// <summary>
-    /// Set once <see cref="FileRepoStage.CommitAsync(CancellationToken)"/> has been called. The application has committed its database by then, so the
+    /// Set once <see cref="LegacyFileRepoStage.CommitAsync(CancellationToken)"/> has been called. The application has committed its database by then, so the
     /// transaction is never rolled back afterwards, even if the commit failed.
     /// </summary>
     private bool _isCommitStarted;
@@ -65,7 +65,7 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
     /// <summary>
     /// Gets the file repository associated with this transaction.
     /// </summary>
-    public FileRepo Repository
+    public LegacyFileRepo Repository
     {
         get {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
@@ -75,12 +75,12 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
     }
 
     /// <inheritdoc/>
-    IFileRepo IFileRepoStagedTransaction.Repository => Repository;
+    ILegacyFileRepo ILegacyFileRepoStagedTransaction.Repository => Repository;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="FileRepoStagedTransaction"/> class for the specified file repository.
+    /// Initializes a new instance of the <see cref="LegacyFileRepoStagedTransaction"/> class for the specified file repository.
     /// </summary>
-    internal FileRepoStagedTransaction(FileRepo repository)
+    internal LegacyFileRepoStagedTransaction(LegacyFileRepo repository)
     {
         Repository = repository;
         _adds = new TransactionAddSet(repository);
@@ -120,7 +120,7 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
     /// <param name="cancellationToken">A cancellation token that cancels the operation.</param>
     /// <returns>The resulting file group, including the main file and any auto-variants produced by the pipeline.</returns>
     /// <remarks>
-    /// The file is added exactly as by <see cref="FileRepoTransaction.AddAsync(Stream, string, bool, IFileProcessingPipelineSelector, CancellationToken)"/>
+    /// The file is added exactly as by <see cref="LegacyFileRepoTransaction.AddAsync(Stream, string, bool, IFileProcessingPipelineSelector, CancellationToken)"/>
     /// and is committed or rolled back together with the transaction's deletions.
     /// </remarks>
     /// <exception cref="InvalidOperationException">The transaction has been staged or rolled back.</exception>
@@ -135,7 +135,7 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
     }
 
     /// <inheritdoc/>
-    TaskWithProgress<IRepoFileGroup> IFileRepoStagedTransaction.AddAsync(
+    TaskWithProgress<IRepoFileGroup> ILegacyFileRepoStagedTransaction.AddAsync(
         FileStream stream,
         bool leaveOpen,
         IFileProcessingPipelineSelector pipeline,
@@ -145,7 +145,7 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
     }
 
     /// <inheritdoc/>
-    TaskWithProgress<IRepoFileGroup> IFileRepoStagedTransaction.AddAsync(
+    TaskWithProgress<IRepoFileGroup> ILegacyFileRepoStagedTransaction.AddAsync(
         Stream stream,
         string extension,
         bool leaveOpen,
@@ -170,12 +170,12 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
     /// instead.</para>
     /// <para>
     /// Deleting a file that was added by this transaction discards the add. A failure to delete that file is reported through
-    /// <see cref="FileRepo.TransactionCompletionFailed"/> as the failure of a rollback, not thrown, and the file is left for the cleaner; the event is
+    /// <see cref="LegacyFileRepo.TransactionCompletionFailed"/> as the failure of a rollback, not thrown, and the file is left for the cleaner; the event is
     /// raised once this method has released the transaction, so a handler can act on it, and a handler that throws makes this method throw its exception
     /// (the add is discarded all the same). Deleting a file that this transaction has already deleted or discarded does nothing.</para>
     /// <para>
     /// Deleting a file that another transaction has also deleted succeeds, including when that deletion has committed and the file is pending cleanup: the
-    /// deletions converge in every <see cref="FileRepoOptions.DeleteMode"/>, whichever kind of transaction made them. Only a file that is gone, or never
+    /// deletions converge in every <see cref="LegacyFileRepoOptions.DeleteMode"/>, whichever kind of transaction made them. Only a file that is gone, or never
     /// existed, throws.</para>
     /// <para>
     /// A file that another transaction has added and not committed yet exists, and its deletion is recorded like any other. On a repository with delete
@@ -239,13 +239,13 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
     /// records nothing for its deletions, which it still holds only in memory, and leaves the files it added indeterminate (see
     /// <see cref="DisposeAsync"/>); roll it back first to discard them at once.</para>
     /// <para>
-    /// On a version 1 repository the per-file markers described on <see cref="FileRepoStagedTransaction"/> are written instead of a journal. A failure to
+    /// On a version 1 repository the per-file markers described on <see cref="LegacyFileRepoStagedTransaction"/> are written instead of a journal. A failure to
     /// write one is thrown in the same way, after the markers written before it have been removed again. The marker of a file that another transaction has
     /// added and not committed yet cannot be written while that transaction is open, because it holds the marker. Staging waits for such a marker as
-    /// <see cref="FileRepoTransaction.DeleteAsync(FileId, CancellationToken)"/> does, and goes on when the adding transaction has finished, whichever way
+    /// <see cref="LegacyFileRepoTransaction.DeleteAsync(FileId, CancellationToken)"/> does, and goes on when the adding transaction has finished, whichever way
     /// it did. If the marker is still in use when the wait is over, the method throws a <see cref="RepoFileBusyException"/>, and nothing has been
     /// staged. Writing the markers, and removing them again after a failure, needs access to the repository for each file: if the repository cannot be
-    /// accessed, the method waits for it for up to <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/> once for all of them, and then throws a
+    /// accessed, the method waits for it for up to <see cref="LegacyFileRepoOptions.MaxAccessWaitOrRetryTime"/> once for all of them, and then throws a
     /// <see cref="TimeoutException"/>. Markers that could not be removed then are left for the cleaner, which resolves them through the resolution
     /// callback.</para>
     /// </remarks>
@@ -254,10 +254,10 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
     /// was over, which normally means that another transaction is adding the file and has not committed or rolled back yet. Nothing has been
     /// staged.</exception>
     /// <exception cref="IOException">The journal (or on a version 1 repository, a marker) could not be written.</exception>
-    /// <exception cref="TimeoutException">The repository could not be accessed within <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/>. Nothing has
+    /// <exception cref="TimeoutException">The repository could not be accessed within <see cref="LegacyFileRepoOptions.MaxAccessWaitOrRetryTime"/>. Nothing has
     /// been staged.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled while the call waited. Nothing has been staged.</exception>
-    public async Task<FileRepoStage> StageAsync(CancellationToken cancellationToken = default)
+    public async Task<LegacyFileRepoStage> StageAsync(CancellationToken cancellationToken = default)
     {
         using (await _sync.LockAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -274,12 +274,12 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
                 _deletes = await Repository.TxnStageDeletesAsync(_deleted, cancellationToken).ConfigureAwait(false);
 
             _state = State.Staged;
-            return new FileRepoStage(this);
+            return new LegacyFileRepoStage(this);
         }
     }
 
     /// <inheritdoc/>
-    async Task<IFileRepoStage> IFileRepoStagedTransaction.StageAsync(CancellationToken cancellationToken) =>
+    async Task<ILegacyFileRepoStage> ILegacyFileRepoStagedTransaction.StageAsync(CancellationToken cancellationToken) =>
         await StageAsync(cancellationToken).ConfigureAwait(false);
 
     /// <summary>
@@ -288,12 +288,12 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
     /// <param name="cancellationToken">A cancellation token that cancels the call while it waits, as for the two methods it calls.</param>
     /// <remarks>
     /// <para>
-    /// This is equivalent to calling <see cref="StageAsync(CancellationToken)"/> and then <see cref="FileRepoStage.CommitAsync(CancellationToken)"/> on the
+    /// This is equivalent to calling <see cref="StageAsync(CancellationToken)"/> and then <see cref="LegacyFileRepoStage.CommitAsync(CancellationToken)"/> on the
     /// returned stage, and fails in the same ways.</para>
     /// <para>
     /// The stage is not returned, so a commit that failed cannot be made again, and calling this method again then throws an
     /// <see cref="InvalidOperationException"/> because the transaction is staged. When this method throws, dispose the transaction: that leaves its
-    /// files for the cleaner, as described on <see cref="DisposeAsync"/>, and on <see cref="FileRepoStage.CommitAsync(CancellationToken)"/> if the commit
+    /// files for the cleaner, as described on <see cref="DisposeAsync"/>, and on <see cref="LegacyFileRepoStage.CommitAsync(CancellationToken)"/> if the commit
     /// had started and failed. A caller that wants them discarded at once calls <see cref="RollbackAsync(CancellationToken)"/> first, which rolls the
     /// transaction back unless the commit had started. Call the two methods separately if a failed commit is to be retried.</para>
     /// </remarks>
@@ -316,7 +316,7 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
     /// <param name="cancellationToken">A cancellation token that cancels the operation.</param>
     /// <remarks>
     /// <para>
-    /// Rolling back is possible before and after staging. Once <see cref="FileRepoStage.CommitAsync(CancellationToken)"/> has been called, this method does
+    /// Rolling back is possible before and after staging. Once <see cref="LegacyFileRepoStage.CommitAsync(CancellationToken)"/> has been called, this method does
     /// nothing, because the application has committed its database by then: a commit that failed can still be retried, and if it is not, disposing the
     /// transaction leaves its files indeterminate for the cleaner to resolve.</para>
     /// <para>
@@ -326,9 +326,9 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
     /// committed are abandoned.</para>
     /// <para>
     /// Failures to roll back individual files or to delete the journal are not thrown; they are reported through
-    /// <see cref="FileRepo.TransactionCompletionFailed"/>, as for an ordinary transaction, and the affected files are left for the cleaner. If the repository
-    /// cannot be accessed, the rollback waits for it for up to <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/> once for all of its files, as the
-    /// commit does (see <see cref="FileRepoStage.CommitAsync(CancellationToken)"/>).</para>
+    /// <see cref="LegacyFileRepo.TransactionCompletionFailed"/>, as for an ordinary transaction, and the affected files are left for the cleaner. If the repository
+    /// cannot be accessed, the rollback waits for it for up to <see cref="LegacyFileRepoOptions.MaxAccessWaitOrRetryTime"/> once for all of its files, as the
+    /// commit does (see <see cref="LegacyFileRepoStage.CommitAsync(CancellationToken)"/>).</para>
     /// </remarks>
     public Task RollbackAsync(CancellationToken cancellationToken = default) => RollbackAsync(Repository, cancellationToken);
 
@@ -352,9 +352,9 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
     /// comes first.</description></item>
     /// </list>
     /// <para>
-    /// The files stay readable, <see cref="FileRepo.EnumerateFilesAsync(CancellationToken)"/> reports the added files and the files whose deletion was
+    /// The files stay readable, <see cref="LegacyFileRepo.EnumerateFilesAsync(CancellationToken)"/> reports the added files and the files whose deletion was
     /// staged as indeterminate, and the next cleanup pass that is given a resolution callback (see
-    /// <see cref="FileRepo.CleanAsync(TimeSpan, Func{FileId, Task{IndeterminateResolution}}?, CancellationToken)"/>) asks it about each of them: it keeps
+    /// <see cref="LegacyFileRepo.CleanAsync(TimeSpan, Func{FileId, Task{IndeterminateResolution}}?, CancellationToken)"/>) asks it about each of them: it keeps
     /// the files the database references and deletes the others. A pass without a callback leaves them as they are, so a repository that is never cleaned
     /// with a callback keeps the files of every transaction that was disposed this way.</para>
     /// <para>
@@ -362,12 +362,12 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
     /// disposed, which discards the added files, the recorded deletions and the journal at once. Disposing a transaction that has been committed or rolled
     /// back, or that added and deleted nothing, does nothing.</para>
     /// <para>
-    /// If <see cref="FileRepoStage.CommitAsync(CancellationToken)"/> started the commit and failed, the files are left for the cleaner in the same way,
+    /// If <see cref="LegacyFileRepoStage.CommitAsync(CancellationToken)"/> started the commit and failed, the files are left for the cleaner in the same way,
     /// which resolves them through the resolution callback, or deletes the files the journal lists without asking if the journal had already been renamed
     /// to committed when the commit failed.</para>
     /// <para>
     /// Disposal waits for a call on the transaction that is still running. It does not throw and reports nothing through
-    /// <see cref="FileRepo.TransactionCompletionFailed"/>, and it needs no access to the repository.</para>
+    /// <see cref="LegacyFileRepo.TransactionCompletionFailed"/>, and it needs no access to the repository.</para>
     /// </remarks>
     public async ValueTask DisposeAsync()
     {
@@ -394,12 +394,12 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
     }
 
     /// <summary>
-    /// Commits the staged transaction. Called by <see cref="FileRepoStage.CommitAsync(CancellationToken)"/>.
+    /// Commits the staged transaction. Called by <see cref="LegacyFileRepoStage.CommitAsync(CancellationToken)"/>.
     /// </summary>
     internal async Task CommitStageAsync(CancellationToken cancellationToken)
     {
         var elc = new ExceptionListCapture(ex => ex is not ObjectDisposedException);
-        FileRepo repository;
+        LegacyFileRepo repository;
 
         using (await _sync.LockAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -449,7 +449,7 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
             await repository.OnTxnCompletionErrorAsync(RepoTransactionCompletionOperation.Commit, elc.ResultException).ConfigureAwait(false);
     }
 
-    private async Task RollbackAsync(FileRepo repository, CancellationToken cancellationToken)
+    private async Task RollbackAsync(LegacyFileRepo repository, CancellationToken cancellationToken)
     {
         var elc = new ExceptionListCapture(ex => ex is not ObjectDisposedException);
 
@@ -481,7 +481,7 @@ public sealed class FileRepoStagedTransaction : IFileRepoStagedTransaction
 
     private async Task<bool> DeleteCoreAsync(FileId fileId, bool throwIfNotFound, CancellationToken cancellationToken)
     {
-        FileRepo repository;
+        LegacyFileRepo repository;
         Exception? discardFailure;
 
         using (await _sync.LockAsync(cancellationToken).ConfigureAwait(false))

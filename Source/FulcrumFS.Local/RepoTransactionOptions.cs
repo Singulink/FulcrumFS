@@ -26,7 +26,7 @@ internal sealed class RepoTransactionOptions
     public Func<Exception, bool>? IsDefiniteDatabaseCommitFailure { get; init; }
 
     /// <summary>
-    /// Gets how the IDs of new files are made. The repository passes <see cref="FileRepoOptions.FileIdMode"/>.
+    /// Gets how the IDs of new files are made. The repository passes <see cref="LegacyFileRepoOptions.FileIdMode"/>.
     /// </summary>
     public FileIdMode FileIdMode { get; init; } = FileIdMode.Sequential;
 }

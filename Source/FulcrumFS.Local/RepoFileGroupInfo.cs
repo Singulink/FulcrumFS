@@ -3,7 +3,7 @@ using System.Diagnostics;
 namespace FulcrumFS;
 
 /// <summary>
-/// Represents information about a file in a <see cref="FileRepo"/> together with all of its variants.
+/// Represents information about a file in a <see cref="LegacyFileRepo"/> together with all of its variants.
 /// </summary>
 public sealed class RepoFileGroupInfo : IRepoFileGroup
 {
@@ -26,7 +26,7 @@ public sealed class RepoFileGroupInfo : IRepoFileGroup
     /// </summary>
     /// <remarks>
     /// Empty in a healthy repository. Per-ID fetches of these variants throw <see cref="DanglingAliasException"/>; subsequent add operations targeting these
-    /// variant IDs overwrite the dangling markers. See <see cref="FileRepo.CorruptionDetected"/> for programmatic notification of dangling aliases as they are
+    /// variant IDs overwrite the dangling markers. See <see cref="LegacyFileRepo.CorruptionDetected"/> for programmatic notification of dangling aliases as they are
     /// encountered.
     /// </remarks>
     public IReadOnlyList<DanglingAliasInfo> DanglingAliases { get; }

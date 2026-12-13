@@ -41,7 +41,7 @@ partial class Tests
     // Global count helper to ensure unique repo dirs:
     private static int _count;
 
-    private static IDisposable? GetRepo(out FileRepo repo)
+    private static IDisposable? GetRepo(out LegacyFileRepo repo)
     {
         // Creates a new repo in a unique temp directory and returns a disposer to clean it up.
         var repoDir = _appDir.CombineDirectory("RepoRoot" + Interlocked.Increment(ref _count).ToString(CultureInfo.InvariantCulture));
@@ -332,7 +332,7 @@ partial class Tests
     // changed and only the specified streams will be compared for {in}equality. If exceptionMessage is not null instead, it will be checked that the
     // specified exception is thrown when doing processing.
     private async Task CheckProcessing(
-        FileRepo repo,
+        LegacyFileRepo repo,
         VideoProcessingOptions options,
         string videoFileName,
         string? exceptionMessage,

@@ -21,7 +21,7 @@ public sealed class FileRepoOptionsTests
     public void RepoOptions_NeverSet_ReadAsUnset_AndValidateNamesBoth_WithoutFreezing()
     {
         // Options bound from configuration are created without the required members, as here.
-        var options = Activator.CreateInstance<FileRepoOptions>();
+        var options = Activator.CreateInstance<LegacyFileRepoOptions>();
 
         options.BaseDirectory.ShouldBeNull();
         options.MinimumFormatVersion.ShouldBe(RepoFormatVersion.Unspecified);
@@ -44,19 +44,19 @@ public sealed class FileRepoOptionsTests
     [TestMethod]
     public void RepoOptions_NeverSet_RepositoryConstructionThrows_ListingEveryProblem_WithoutFreezing()
     {
-        var options = Activator.CreateInstance<FileRepoOptions>();
+        var options = Activator.CreateInstance<LegacyFileRepoOptions>();
 
-        var ex = Should.Throw<ArgumentException>(() => new FileRepo(options));
+        var ex = Should.Throw<ArgumentException>(() => new LegacyFileRepo(options));
         ex.ParamName.ShouldBe("options");
         ex.Message.ShouldStartWith("FileRepoOptions.BaseDirectory is not set. It is required, and has no default. FileRepoOptions.MinimumFormatVersion");
         options.IsFrozen.ShouldBeFalse();
 
-        ex = Should.Throw<ArgumentException>(() => new FileRepo(Microsoft.Extensions.Options.Options.Create(options)));
+        ex = Should.Throw<ArgumentException>(() => new LegacyFileRepo(Microsoft.Extensions.Options.Options.Create(options)));
         ex.ParamName.ShouldBe("options");
         ex.Message.ShouldStartWith("FileRepoOptions.BaseDirectory is not set.");
 
         options.BaseDirectory = NewRepoDir();
-        ex = Should.Throw<ArgumentException>(() => new FileRepo(options));
+        ex = Should.Throw<ArgumentException>(() => new LegacyFileRepo(options));
         ex.Message.ShouldStartWith("FileRepoOptions.MinimumFormatVersion must be set to Version1, Version2 or Latest;");
         ex.Message.ShouldNotContain("BaseDirectory");
     }
@@ -64,29 +64,29 @@ public sealed class FileRepoOptionsTests
     [TestMethod]
     public void RepoOptions_FormatVersion_UnspecifiedIsRejected_ExceptAsTheValueItAlreadyHas()
     {
-        var unset = Activator.CreateInstance<FileRepoOptions>();
+        var unset = Activator.CreateInstance<LegacyFileRepoOptions>();
 
         // The configuration binder writes back the value it read, which leaves the value unset.
         unset.MinimumFormatVersion = RepoFormatVersion.Unspecified;
         unset.MinimumFormatVersion.ShouldBe(RepoFormatVersion.Unspecified);
 
-        var options = new FileRepoOptions(NewRepoDir(), RepoFormatVersion.Version1);
+        var options = new LegacyFileRepoOptions(NewRepoDir(), RepoFormatVersion.Version1);
         Should.Throw<ArgumentOutOfRangeException>(() => options.MinimumFormatVersion = RepoFormatVersion.Unspecified).ParamName.ShouldBe("value");
         options.MinimumFormatVersion.ShouldBe(RepoFormatVersion.Version1);
 
-        Should.Throw<ArgumentOutOfRangeException>(() => new FileRepoOptions(NewRepoDir(), RepoFormatVersion.Unspecified))
+        Should.Throw<ArgumentOutOfRangeException>(() => new LegacyFileRepoOptions(NewRepoDir(), RepoFormatVersion.Unspecified))
             .ParamName.ShouldBe("minimumFormatVersion");
-        Should.Throw<ArgumentOutOfRangeException>(() => new FileRepo(NewRepoDir(), RepoFormatVersion.Unspecified))
+        Should.Throw<ArgumentOutOfRangeException>(() => new LegacyFileRepo(NewRepoDir(), RepoFormatVersion.Unspecified))
             .ParamName.ShouldBe("minimumFormatVersion");
     }
 
     [TestMethod]
     public void RepoOptions_FrozenByRepository_SettersThrow_NamingTheClass()
     {
-        var options = new FileRepoOptions(NewRepoDir(), RepoFormatVersion.Version2);
+        var options = new LegacyFileRepoOptions(NewRepoDir(), RepoFormatVersion.Version2);
         options.IsFrozen.ShouldBeFalse();
 
-        using var repo = new FileRepo(options);
+        using var repo = new LegacyFileRepo(options);
         options.IsFrozen.ShouldBeTrue();
         options.Validate();
 
@@ -102,7 +102,7 @@ public sealed class FileRepoOptionsTests
         Should.Throw<InvalidOperationException>(() => options.ReadOnly = true).Message.ShouldBe(message);
 
         // A second repository on the same options leaves them as they are.
-        using var second = new FileRepo(options);
+        using var second = new LegacyFileRepo(options);
         second.Options.ShouldBeSameAs(options);
         options.MinimumFormatVersion.ShouldBe(RepoFormatVersion.Version2);
     }
@@ -118,14 +118,14 @@ public sealed class FileRepoOptionsTests
             .Build();
 
         // Binding reads the getters of the keys that are missing and writes the values back, which must not throw.
-        var options = configuration.GetSection("Repo").Get<FileRepoOptions>().ShouldNotBeNull();
+        var options = configuration.GetSection("Repo").Get<LegacyFileRepoOptions>().ShouldNotBeNull();
         options.DeleteMode.ShouldBe(DeleteMode.Immediate);
         options.HealthCheckInterval.ShouldBe(TimeSpan.FromSeconds(30));
         options.MinimumFormatVersion.ShouldBe(RepoFormatVersion.Unspecified);
 
         options.BaseDirectory = NewRepoDir();
 
-        var ex = Should.Throw<ArgumentException>(() => new FileRepo(options));
+        var ex = Should.Throw<ArgumentException>(() => new LegacyFileRepo(options));
         ex.Message.ShouldStartWith("FileRepoOptions.MinimumFormatVersion must be set to Version1, Version2 or Latest;");
 
         // Binding again leaves the version unset, and a version in the configuration sets it.
@@ -136,7 +136,7 @@ public sealed class FileRepoOptionsTests
         configuration.GetSection("Repo").Bind(options);
         options.MinimumFormatVersion.ShouldBe(RepoFormatVersion.Version2);
 
-        using var repo = new FileRepo(options);
+        using var repo = new LegacyFileRepo(options);
         options.IsFrozen.ShouldBeTrue();
     }
 
@@ -144,7 +144,7 @@ public sealed class FileRepoOptionsTests
     public void RepoOptions_BaseDirectory_UnfriendlyNamesAreRejected_FriendlyAccepted()
     {
         var friendly = NewRepoDir();
-        var options = new FileRepoOptions(friendly, RepoFormatVersion.Version2);
+        var options = new LegacyFileRepoOptions(friendly, RepoFormatVersion.Version2);
 
         foreach (var (name, error) in UnfriendlyNames)
         {
@@ -155,11 +155,11 @@ public sealed class FileRepoOptionsTests
             ex.ParamName.ShouldBe("value");
             ex.Message.ShouldStartWith(message);
 
-            ex = Should.Throw<ArgumentException>(() => new FileRepoOptions(dir, RepoFormatVersion.Version2));
+            ex = Should.Throw<ArgumentException>(() => new LegacyFileRepoOptions(dir, RepoFormatVersion.Version2));
             ex.ParamName.ShouldBe("baseDirectory");
             ex.Message.ShouldStartWith(message);
 
-            ex = Should.Throw<ArgumentException>(() => new FileRepo(dir, RepoFormatVersion.Version2));
+            ex = Should.Throw<ArgumentException>(() => new LegacyFileRepo(dir, RepoFormatVersion.Version2));
             ex.ParamName.ShouldBe("baseDirectory");
             ex.Message.ShouldStartWith(message);
         }
@@ -172,7 +172,7 @@ public sealed class FileRepoOptionsTests
         options.BaseDirectory = other;
         options.BaseDirectory.ShouldBe(other);
 
-        using var repo = new FileRepo(options);
+        using var repo = new LegacyFileRepo(options);
         options.IsFrozen.ShouldBeTrue();
 
         // Frozen options throw for any value, as before.
@@ -192,7 +192,7 @@ public sealed class FileRepoOptionsTests
             })
             .Build();
 
-        var options = configuration.GetSection("Repo").Get<FileRepoOptions>().ShouldNotBeNull();
+        var options = configuration.GetSection("Repo").Get<LegacyFileRepoOptions>().ShouldNotBeNull();
         options.BaseDirectory.ShouldBe(repoDir);
 
         // The binder reads the value with PathOptions.None, which keeps the trailing space, and the setter rejects it.
@@ -206,7 +206,7 @@ public sealed class FileRepoOptionsTests
         options.BaseDirectory.ShouldBe(repoDir);
 
         // Registered with AddFileRepo, the typo stops the application at startup.
-        var services = new ServiceCollection().AddFileRepo(configuration.GetSection("Repo").Bind);
+        var services = new ServiceCollection().AddLegacyFileRepo(configuration.GetSection("Repo").Bind);
         using var provider = services.BuildServiceProvider();
 
         Should.Throw<TargetInvocationException>(provider.GetRequiredService<IStartupValidator>().Validate)
@@ -298,7 +298,7 @@ public sealed class FileRepoOptionsTests
     // ---------------------------------------------------------------------------------------------------------------
 
     [TestMethod]
-    [DataRow(typeof(FileRepoOptions))]
+    [DataRow(typeof(LegacyFileRepoOptions))]
     [DataRow(typeof(FileRepoCleaningOptions))]
     public void Sealed_BaseDirectoryIsAnnotatedAsNullWhileUnset_AndTakesNoNull(Type optionsType)
     {
@@ -317,15 +317,15 @@ public sealed class FileRepoOptionsTests
     [TestMethod]
     public void Validators_ReportEveryProblem_OfOptionsOfEveryName()
     {
-        var validator = new FileRepoOptionsValidator();
+        var validator = new LegacyFileRepoOptionsValidator();
 
-        var result = validator.Validate("Media", Activator.CreateInstance<FileRepoOptions>());
+        var result = validator.Validate("Media", Activator.CreateInstance<LegacyFileRepoOptions>());
         result.Failed.ShouldBeTrue();
         result.Failures.ShouldNotBeNull().Count().ShouldBe(2);
         result.FailureMessage.ShouldStartWith(
             "FileRepoOptions.BaseDirectory is not set. It is required, and has no default.; FileRepoOptions.MinimumFormatVersion");
 
-        validator.Validate(Options.DefaultName, new FileRepoOptions(NewRepoDir(), RepoFormatVersion.Version2)).Succeeded.ShouldBeTrue();
+        validator.Validate(Options.DefaultName, new LegacyFileRepoOptions(NewRepoDir(), RepoFormatVersion.Version2)).Succeeded.ShouldBeTrue();
 
         var cleaningValidator = new FileRepoCleaningOptionsValidator();
         cleaningValidator.Validate(null, Activator.CreateInstance<FileRepoCleaningOptions>()).FailureMessage
@@ -338,26 +338,26 @@ public sealed class FileRepoOptionsTests
     {
         var repoDir = NewRepoDir();
         var services = new ServiceCollection();
-        services.AddFileRepo(o => o.BaseDirectory = repoDir);
-        services.AddFileRepo(o => o.MinimumFormatVersion = RepoFormatVersion.Version2);
+        services.AddLegacyFileRepo(o => o.BaseDirectory = repoDir);
+        services.AddLegacyFileRepo(o => o.MinimumFormatVersion = RepoFormatVersion.Version2);
 
         // Calling it twice adds the second action and nothing else.
-        services.Count(d => d.ServiceType == typeof(FileRepo)).ShouldBe(1);
-        services.Count(d => d.ServiceType == typeof(IValidateOptions<FileRepoOptions>)).ShouldBe(1);
+        services.Count(d => d.ServiceType == typeof(LegacyFileRepo)).ShouldBe(1);
+        services.Count(d => d.ServiceType == typeof(IValidateOptions<LegacyFileRepoOptions>)).ShouldBe(1);
 
         using var provider = services.BuildServiceProvider();
         provider.GetRequiredService<IStartupValidator>().Validate();
 
-        var options = provider.GetRequiredService<IOptions<FileRepoOptions>>().Value;
+        var options = provider.GetRequiredService<IOptions<LegacyFileRepoOptions>>().Value;
         options.IsFrozen.ShouldBeFalse();
 
-        var repo = provider.GetRequiredService<FileRepo>();
+        var repo = provider.GetRequiredService<LegacyFileRepo>();
         options.IsFrozen.ShouldBeTrue();
         repo.Options.ShouldBeSameAs(options);
         repo.BaseDirectory.ShouldBe(repoDir);
         repo.Options.MinimumFormatVersion.ShouldBe(RepoFormatVersion.Version2);
 
-        provider.GetRequiredService<IFileRepo>().ShouldBeSameAs(repo);
+        provider.GetRequiredService<ILegacyFileRepo>().ShouldBeSameAs(repo);
         provider.GetRequiredService<IFileRepoCleaner>().ShouldBeSameAs(repo);
     }
 
@@ -365,12 +365,12 @@ public sealed class FileRepoOptionsTests
     public void AddFileRepo_InvalidOptions_FailStartupValidation_ListingEveryProblem()
     {
         var services = new ServiceCollection();
-        services.AddFileRepo(o => o.DeleteMode = DeleteMode.Immediate);
+        services.AddLegacyFileRepo(o => o.DeleteMode = DeleteMode.Immediate);
 
         using var provider = services.BuildServiceProvider();
 
         var ex = Should.Throw<OptionsValidationException>(provider.GetRequiredService<IStartupValidator>().Validate);
-        ex.OptionsType.ShouldBe(typeof(FileRepoOptions));
+        ex.OptionsType.ShouldBe(typeof(LegacyFileRepoOptions));
         ex.Failures.Count().ShouldBe(2);
         ex.Failures.First().ShouldBe("FileRepoOptions.BaseDirectory is not set. It is required, and has no default.");
         ex.Failures.Last().ShouldStartWith("FileRepoOptions.MinimumFormatVersion must be set to Version1, Version2 or Latest;");
@@ -420,18 +420,18 @@ public sealed class FileRepoOptionsTests
         var repoDir = NewRepoDir();
 
         var repoFirst = new ServiceCollection()
-            .AddFileRepo(o => {
+            .AddLegacyFileRepo(o => {
                 o.BaseDirectory = repoDir;
                 o.MinimumFormatVersion = RepoFormatVersion.Version2;
             })
             .AddFileRepoCleaner(o => o.BaseDirectory = repoDir);
 
         using (var provider = repoFirst.BuildServiceProvider())
-            provider.GetRequiredService<IFileRepoCleaner>().ShouldBeSameAs(provider.GetRequiredService<FileRepo>());
+            provider.GetRequiredService<IFileRepoCleaner>().ShouldBeSameAs(provider.GetRequiredService<LegacyFileRepo>());
 
         var cleanerFirst = new ServiceCollection()
             .AddFileRepoCleaner(o => o.BaseDirectory = repoDir)
-            .AddFileRepo(o => {
+            .AddLegacyFileRepo(o => {
                 o.BaseDirectory = repoDir;
                 o.MinimumFormatVersion = RepoFormatVersion.Version2;
             });

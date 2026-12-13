@@ -1,7 +1,7 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// Represents a file stored in an <see cref="IFileRepo"/>: a main file or one of its variants.
+/// Represents a file stored in an <see cref="ILegacyFileRepo"/>: a main file or one of its variants.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -50,15 +50,15 @@ public interface IRepoFile
     /// earlier open or from the metadata a remote fetch returned, answers the first call without I/O as well.</para>
     /// <para>
     /// Files returned by an add know their size. For every file in the result of
-    /// <see cref="IFileRepoTransaction.AddAsync(Stream, string, bool, IFileProcessingPipelineSelector, CancellationToken)"/>,
-    /// <see cref="IFileRepoStagedTransaction.AddAsync(Stream, string, bool, IFileProcessingPipelineSelector, CancellationToken)"/>,
-    /// <see cref="IFileRepo.AddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>,
-    /// <see cref="IFileRepo.TryAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/> and
-    /// <see cref="IFileRepo.GetOrAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/> (the variants it added; those
+    /// <see cref="ILegacyFileRepoTransaction.AddAsync(Stream, string, bool, IFileProcessingPipelineSelector, CancellationToken)"/>,
+    /// <see cref="ILegacyFileRepoStagedTransaction.AddAsync(Stream, string, bool, IFileProcessingPipelineSelector, CancellationToken)"/>,
+    /// <see cref="ILegacyFileRepo.AddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>,
+    /// <see cref="ILegacyFileRepo.TryAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/> and
+    /// <see cref="ILegacyFileRepo.GetOrAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/> (the variants it added; those
     /// that already existed may read their size on demand), this method completes synchronously and requires no storage access or network round trip. The add
     /// has just written the content, so the size is known where that happened (a remote implementation returns it in the add response), and an application
-    /// that adds a file and then records its size does not pay a round trip for reading it back. For fetched files (<see cref="IFileRepo.GetAsync(FileId)"/>,
-    /// <see cref="IFileRepo.GetGroupAsync(FileId)"/> and <see cref="IFileRepo.GetVariantAsync(FileId, string)"/>) the size is read on the first call.</para>
+    /// that adds a file and then records its size does not pay a round trip for reading it back. For fetched files (<see cref="ILegacyFileRepo.GetAsync(FileId)"/>,
+    /// <see cref="ILegacyFileRepo.GetGroupAsync(FileId)"/> and <see cref="ILegacyFileRepo.GetVariantAsync(FileId, string)"/>) the size is read on the first call.</para>
     /// <para>
     /// This is a method rather than a property because a property would make every implementation produce the size when it fetches the file. A fetch finds a
     /// file by its name alone, so on a shared repository server that would be a separate metadata read for every fetched file and every member of a group,

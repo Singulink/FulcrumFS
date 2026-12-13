@@ -211,7 +211,7 @@ public sealed class FileIdGeneratorTests
     public async Task SequentialRepo_AddsIncreasingVersion7Ids()
     {
         var repoDir = NewRepoDir();
-        var repo = new FileRepo(repoDir, RepoFormatVersion.Latest, o => {
+        var repo = new LegacyFileRepo(repoDir, RepoFormatVersion.Latest, o => {
             o.FileIdMode = FileIdMode.Sequential;
             o.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60);
         });

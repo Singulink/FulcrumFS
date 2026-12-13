@@ -6,7 +6,7 @@ using FulcrumFS.Utilities;
 namespace FulcrumFS;
 
 /// <summary>
-/// Tests for the members of <c>Singulink.FulcrumFS</c> that exist for <see cref="IFileRepo"/> implementations: they are public, hidden from editors, validate
+/// Tests for the members of <c>Singulink.FulcrumFS</c> that exist for <see cref="ILegacyFileRepo"/> implementations: they are public, hidden from editors, validate
 /// their arguments and keep the contract their documentation states.
 /// </summary>
 [PrefixTestClass]
@@ -25,7 +25,7 @@ public sealed class ImplementationSpiTests
     {
         // The local implementation must build against the public surface alone, like any other implementation.
         // The assemblies are strong-named, so each friend declaration carries the public key after the name.
-        var friends = typeof(IFileRepo).Assembly.GetCustomAttributes<InternalsVisibleToAttribute>()
+        var friends = typeof(ILegacyFileRepo).Assembly.GetCustomAttributes<InternalsVisibleToAttribute>()
             .Select(a => a.AssemblyName.Split(',', 2)[0].Trim());
         friends.ShouldBe(["FulcrumFS.Tests"]);
     }
@@ -49,7 +49,7 @@ public sealed class ImplementationSpiTests
             typeof(RepoFileEntry).GetConstructor([typeof(FileId), typeof(DateTime), typeof(bool), typeof(bool)]),
             typeof(DanglingAliasInfo).GetConstructor([typeof(string), typeof(string), typeof(string)]),
             typeof(RepoCorruptionInfo).GetConstructor([typeof(RepoCorruptionKind), typeof(FileId), typeof(string), typeof(string), typeof(Exception)]),
-            typeof(RepoTransactionCompletionFailureInfo).GetConstructor([typeof(RepoTransactionCompletionOperation), typeof(Exception)]),
+            typeof(LegacyRepoTransactionCompletionFailureInfo).GetConstructor([typeof(RepoTransactionCompletionOperation), typeof(Exception)]),
             typeof(IOExtensions).GetMethod(nameof(IOExtensions.CopyToAsync), [typeof(IAbsoluteFilePath), typeof(IAbsoluteFilePath), typeof(CancellationToken)]),
             typeof(IOExtensions).GetMethod(
                 nameof(IOExtensions.CopyToAsync), [typeof(IAbsoluteFilePath), typeof(IAbsoluteFilePath), typeof(bool), typeof(CancellationToken)]),
@@ -72,7 +72,7 @@ public sealed class ImplementationSpiTests
         Type[] types =
         [
             typeof(FileProcessingContext), typeof(FileProcessingPipeline), typeof(TaskWithProgress<>), typeof(RepoFileEntry), typeof(DanglingAliasInfo),
-            typeof(RepoCorruptionInfo), typeof(RepoTransactionCompletionFailureInfo),
+            typeof(RepoCorruptionInfo), typeof(LegacyRepoTransactionCompletionFailureInfo),
         ];
 
         foreach (var type in types)
@@ -151,10 +151,10 @@ public sealed class ImplementationSpiTests
     public void EventPayloads_UndefinedEnumValue_Throws()
     {
         Should.Throw<ArgumentOutOfRangeException>(() => new RepoCorruptionInfo((RepoCorruptionKind)999, FileId.CreateSecure(), null, "message"));
-        Should.Throw<ArgumentOutOfRangeException>(() => new RepoTransactionCompletionFailureInfo((RepoTransactionCompletionOperation)999, new IOException()));
+        Should.Throw<ArgumentOutOfRangeException>(() => new LegacyRepoTransactionCompletionFailureInfo((RepoTransactionCompletionOperation)999, new IOException()));
 
         var exception = new IOException();
-        var failure = new RepoTransactionCompletionFailureInfo(RepoTransactionCompletionOperation.Rollback, exception);
+        var failure = new LegacyRepoTransactionCompletionFailureInfo(RepoTransactionCompletionOperation.Rollback, exception);
         failure.Operation.ShouldBe(RepoTransactionCompletionOperation.Rollback);
         failure.Exception.ShouldBeSameAs(exception);
 

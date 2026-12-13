@@ -1,7 +1,7 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// Describes a file group found by <see cref="IFileRepo.EnumerateFilesAsync(CancellationToken)"/>.
+/// Describes a file group found by <see cref="ILegacyFileRepo.EnumerateFilesAsync(CancellationToken)"/>.
 /// </summary>
 public sealed class RepoFileEntry
 {
@@ -13,7 +13,7 @@ public sealed class RepoFileEntry
     /// <param name="isPendingDeletion">The value of <see cref="IsPendingDeletion"/>.</param>
     /// <param name="isIndeterminate">The value of <see cref="IsIndeterminate"/>.</param>
     /// <remarks>
-    /// This constructor exists for <see cref="IFileRepo"/> implementations and is not meant for application code.
+    /// This constructor exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code.
     /// </remarks>
     /// <exception cref="ArgumentException">The <see cref="DateTime.Kind"/> of <paramref name="creationTimeUtc"/> is not <see cref="DateTimeKind.Utc"/>.
     /// </exception>
@@ -46,10 +46,10 @@ public sealed class RepoFileEntry
     /// <para>
     /// A deletion committed in <see cref="DeleteMode.DeferredUntilClean"/> or <see cref="DeleteMode.DeferredFilesOnly"/> mode (or an immediate deletion that
     /// could not complete) leaves the file group on disk until a cleanup pass removes it. Such a file can still be deleted by another transaction:
-    /// <see cref="IFileRepoTransaction.DeleteAsync"/> succeeds, <see cref="IFileRepoTransaction.TryDeleteAsync"/> returns <see langword="true"/>, and both
+    /// <see cref="ILegacyFileRepoTransaction.DeleteAsync"/> succeeds, <see cref="ILegacyFileRepoTransaction.TryDeleteAsync"/> returns <see langword="true"/>, and both
     /// deletions converge.</para>
     /// <para>
-    /// On a repository with delete journals, a deletion committed by a <see cref="IFileRepoStagedTransaction"/>, or by a <see cref="IFileRepoTransaction"/>
+    /// On a repository with delete journals, a deletion committed by a <see cref="ILegacyFileRepoStagedTransaction"/>, or by a <see cref="ILegacyFileRepoTransaction"/>
     /// that committed two or more, is recorded in a journal rather than for each file, and the files it lists are reported as pending deletion too. A staged
     /// transaction that has not committed yet does not make its files pending
     /// deletion; they are indeterminate until it does (see <see cref="IsIndeterminate"/>). A file that another transaction deletes again while its deletion is
@@ -66,7 +66,7 @@ public sealed class RepoFileEntry
     /// the process ended before the transaction completed. Indeterminate files left behind by a failed or interrupted transaction are resolved by the
     /// callback passed to <see cref="IFileRepoCleaner.CleanAsync(TimeSpan, Func{FileId, Task{IndeterminateResolution}}?, CancellationToken)"/>.</para>
     /// <para>
-    /// This includes the files whose deletion a <see cref="IFileRepoStagedTransaction"/> has staged and not committed yet, whether the repository records them
+    /// This includes the files whose deletion a <see cref="ILegacyFileRepoStagedTransaction"/> has staged and not committed yet, whether the repository records them
     /// in a staged delete journal or, on a version 1 repository, with per-file markers. The deletions it has only recorded before staging are not on disk yet
     /// and do not make a file indeterminate.</para>
     /// </remarks>

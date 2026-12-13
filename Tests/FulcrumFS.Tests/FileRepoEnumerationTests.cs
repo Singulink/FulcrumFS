@@ -188,7 +188,7 @@ public sealed class FileRepoEnumerationTests
         }
     }
 
-    private async Task<List<RepoFileEntry>> CollectAsync(FileRepo repo)
+    private async Task<List<RepoFileEntry>> CollectAsync(LegacyFileRepo repo)
     {
         var entries = new List<RepoFileEntry>();
 
@@ -198,7 +198,7 @@ public sealed class FileRepoEnumerationTests
         return entries;
     }
 
-    private async Task<FileId> AddSampleFileAsync(FileRepo repo)
+    private async Task<FileId> AddSampleFileAsync(LegacyFileRepo repo)
     {
         await using var source = File.OpenRead(_sampleDir.CombineFile("sample.jpg").PathExport);
         await using var txn = await repo.BeginTransactionAsync();
@@ -207,9 +207,9 @@ public sealed class FileRepoEnumerationTests
         return added.FileId;
     }
 
-    private static FileRepo CreateRepo(IAbsoluteDirectoryPath repoDir, FileIdMode fileIdMode = FileIdMode.Secure)
+    private static LegacyFileRepo CreateRepo(IAbsoluteDirectoryPath repoDir, FileIdMode fileIdMode = FileIdMode.Secure)
     {
-        var repo = new FileRepo(repoDir, RepoFormatVersion.Latest, o => {
+        var repo = new LegacyFileRepo(repoDir, RepoFormatVersion.Latest, o => {
             o.DeleteMode = DeleteMode.DeferredUntilClean;
             o.FileIdMode = fileIdMode;
             o.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60);

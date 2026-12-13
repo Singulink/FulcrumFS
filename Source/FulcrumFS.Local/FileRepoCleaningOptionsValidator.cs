@@ -5,7 +5,7 @@ namespace FulcrumFS;
 /// <summary>
 /// Validates <see cref="FileRepoCleaningOptions"/> for the options system with the same rules as <see cref="FileRepoCleaningOptions.Validate"/> and the
 /// <see cref="FileRepoCleaner"/> constructor, reporting every problem. It checks options of every name.
-/// <see cref="FileRepoServiceCollectionExtensions.AddFileRepoCleaner"/> registers it.
+/// <see cref="LegacyFileRepoServiceCollectionExtensions.AddFileRepoCleaner"/> registers it.
 /// </summary>
 internal sealed class FileRepoCleaningOptionsValidator : IValidateOptions<FileRepoCleaningOptions>
 {

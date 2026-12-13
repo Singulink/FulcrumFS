@@ -40,7 +40,7 @@ internal sealed class RepoOwnerOptions
     /// <summary>
     /// Gets the usual access wait: the longest time an operation waits for the take of the repository lock, a session start that the take causes
     /// included. An open waits as long (see <see cref="RepoOwner.OpenAsync"/>). The repository passes
-    /// <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/>.
+    /// <see cref="LegacyFileRepoOptions.MaxAccessWaitOrRetryTime"/>.
     /// </summary>
     public TimeSpan AccessWait { get; init; } = TimeSpan.FromSeconds(8);
 
@@ -97,7 +97,7 @@ internal sealed class RepoOwnerOptions
 
     /// <summary>
     /// Gets the time between two health checks while the repository is being used. The repository passes
-    /// <see cref="FileRepoOptions.HealthCheckInterval"/>. An instance that has not been used for this long stops checking, and the next operation checks
+    /// <see cref="LegacyFileRepoOptions.HealthCheckInterval"/>. An instance that has not been used for this long stops checking, and the next operation checks
     /// before it goes on.
     /// </summary>
     public TimeSpan HealthCheckInterval { get; init; } = TimeSpan.FromSeconds(15);
@@ -146,7 +146,7 @@ internal sealed class RepoOwnerOptions
     /// An upgrade that is under way is always carried on, whatever this says: the repository is of format version 3 already, no library of an earlier
     /// format opens it, and only finishing the upgrade makes it usable by an instance that is not allowed to upgrade.</para>
     /// <para>
-    /// SEAM (the change-over of the public types): this is what <see cref="FileRepoOptions.MinimumFormatVersion"/> says. Whoever builds the public
+    /// SEAM (the change-over of the public types): this is what <see cref="LegacyFileRepoOptions.MinimumFormatVersion"/> says. Whoever builds the public
     /// options sets it from there: <see langword="true"/> for format version 3 or the latest, which a repository of version 3 requires, so that the
     /// host says once that it no longer needs the repository to stay readable by FulcrumFS 2.x. The message of the refusal names that option.</para>
     /// </remarks>

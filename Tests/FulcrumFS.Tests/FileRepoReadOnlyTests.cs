@@ -17,7 +17,7 @@ public sealed class FileRepoReadOnlyTests
     {
         var repoDir = NewRepoDir();
         var writer = CreateWriter(repoDir, DeleteMode.DeferredUntilClean);
-        FileRepo? reader = null;
+        LegacyFileRepo? reader = null;
 
         try
         {
@@ -26,15 +26,15 @@ public sealed class FileRepoReadOnlyTests
             await writer.AddVariantAsync(fileId, "thumb", VariantPipelines.RealData([1, 2, 3]), TestContext.CancellationToken);
             await writer.AddVariantAsync(fileId, "same", VariantPipelines.Alias(), TestContext.CancellationToken);
 
-            reader = new FileRepo(repoDir, RepoFormatVersion.Latest, o => o.ReadOnly = true);
-            IFileRepo readerView = reader;
+            reader = new LegacyFileRepo(repoDir, RepoFormatVersion.Latest, o => o.ReadOnly = true);
+            ILegacyFileRepo readerView = reader;
 
             // The writer holds the repository lock, which a read-only instance does not need.
             reader.EnsureCreated();
             reader.EnsureInitialized();
             reader.IsReadOnly.ShouldBeTrue();
             readerView.IsReadOnly.ShouldBeTrue();
-            ((IFileRepo)writer).IsReadOnly.ShouldBeFalse();
+            ((ILegacyFileRepo)writer).IsReadOnly.ShouldBeFalse();
             reader.FormatVersion.ShouldBe(writer.FormatVersion);
 
             byte[] sample = File.ReadAllBytes(_sampleFile.PathExport);
@@ -104,7 +104,7 @@ public sealed class FileRepoReadOnlyTests
     {
         var repoDir = NewRepoDir();
         var writer = CreateWriter(repoDir, DeleteMode.Immediate);
-        var reader = new FileRepo(repoDir, RepoFormatVersion.Latest, o => o.ReadOnly = true);
+        var reader = new LegacyFileRepo(repoDir, RepoFormatVersion.Latest, o => o.ReadOnly = true);
 
         try
         {
@@ -144,7 +144,7 @@ public sealed class FileRepoReadOnlyTests
         var repoDir = NewRepoDir();
         repoDir.Delete();
 
-        using (var reader = new FileRepo(repoDir, RepoFormatVersion.Latest, o => o.ReadOnly = true))
+        using (var reader = new LegacyFileRepo(repoDir, RepoFormatVersion.Latest, o => o.ReadOnly = true))
         {
             Should.Throw<DirectoryNotFoundException>(reader.EnsureCreated);
             repoDir.State.ShouldNotBe(EntryState.Exists);
@@ -155,7 +155,7 @@ public sealed class FileRepoReadOnlyTests
 
         repoDir.Create();
 
-        using (var reader = new FileRepo(repoDir, RepoFormatVersion.Latest, o => o.ReadOnly = true))
+        using (var reader = new LegacyFileRepo(repoDir, RepoFormatVersion.Latest, o => o.ReadOnly = true))
         {
             // The message does not send the caller back to EnsureCreated on this instance, which cannot create the repository.
             Should.Throw<DirectoryNotFoundException>(reader.EnsureCreated).Message.ShouldContain("cannot be created by an instance opened read-only");
@@ -182,7 +182,7 @@ public sealed class FileRepoReadOnlyTests
         var lockFile = repoDir.CombineFile(FileRepoPaths.RepoLockFileName, PathOptions.None);
         lockFile.State.ShouldNotBe(EntryState.Exists);
 
-        var reader = new FileRepo(repoDir, RepoFormatVersion.Latest, o => o.ReadOnly = true);
+        var reader = new LegacyFileRepo(repoDir, RepoFormatVersion.Latest, o => o.ReadOnly = true);
 
         try
         {
@@ -219,7 +219,7 @@ public sealed class FileRepoReadOnlyTests
         using (var writer = CreateWriter(repoDir, DeleteMode.DeferredUntilClean))
             fileId = await AddSampleFileAsync(writer);
 
-        var reader = new FileRepo(repoDir, RepoFormatVersion.Latest, o => o.ReadOnly = true);
+        var reader = new LegacyFileRepo(repoDir, RepoFormatVersion.Latest, o => o.ReadOnly = true);
         (await reader.GetAsync(fileId)).FileId.ShouldBe(fileId);
         reader.Dispose();
 
@@ -230,7 +230,7 @@ public sealed class FileRepoReadOnlyTests
     private static string[] Snapshot(IAbsoluteDirectoryPath repoDir) =>
         [.. Directory.GetFileSystemEntries(repoDir.PathExport, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)];
 
-    private async Task<List<RepoFileEntry>> CollectAsync(FileRepo repo)
+    private async Task<List<RepoFileEntry>> CollectAsync(LegacyFileRepo repo)
     {
         var entries = new List<RepoFileEntry>();
 
@@ -240,7 +240,7 @@ public sealed class FileRepoReadOnlyTests
         return entries;
     }
 
-    private async Task<FileId> AddSampleFileAsync(FileRepo repo)
+    private async Task<FileId> AddSampleFileAsync(LegacyFileRepo repo)
     {
         await using var source = File.OpenRead(_sampleFile.PathExport);
         await using var txn = await repo.BeginTransactionAsync();
@@ -256,9 +256,9 @@ public sealed class FileRepoReadOnlyTests
         return buffer.ToArray();
     }
 
-    private static FileRepo CreateWriter(IAbsoluteDirectoryPath repoDir, DeleteMode deleteMode)
+    private static LegacyFileRepo CreateWriter(IAbsoluteDirectoryPath repoDir, DeleteMode deleteMode)
     {
-        var repo = new FileRepo(repoDir, RepoFormatVersion.Latest, o => {
+        var repo = new LegacyFileRepo(repoDir, RepoFormatVersion.Latest, o => {
             o.DeleteMode = deleteMode;
             o.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60);
         });

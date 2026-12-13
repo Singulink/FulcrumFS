@@ -202,12 +202,12 @@ public sealed class PipelineProviderTests
         ]);
     }
 
-    private static FileRepo CreateRepo()
+    private static LegacyFileRepo CreateRepo()
     {
         if (_repoDir.Exists)
             _repoDir.Delete(recursive: true);
 
-        var repo = new FileRepo(_repoDir, RepoFormatVersion.Latest, options => {
+        var repo = new LegacyFileRepo(_repoDir, RepoFormatVersion.Latest, options => {
             options.DeleteMode = DeleteMode.Immediate;
             options.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60);
         });

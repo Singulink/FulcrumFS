@@ -8,7 +8,7 @@ namespace FulcrumFS;
 /// not roll it back: the files it added and the files it deleted are left indeterminate for the cleaner to resolve, because the transaction cannot know
 /// whether the application's database committed before it was disposed (see <see cref="DisposeAsync"/>).
 /// </remarks>
-public sealed class FileRepoTransaction : IFileRepoTransaction
+public sealed class LegacyFileRepoTransaction : ILegacyFileRepoTransaction
 {
     private readonly TransactionAddSet _adds;
     private readonly HashSet<FileId> _deleted = [];
@@ -28,7 +28,7 @@ public sealed class FileRepoTransaction : IFileRepoTransaction
     /// <summary>
     /// Gets the file repository associated with this transaction.
     /// </summary>
-    public FileRepo Repository
+    public LegacyFileRepo Repository
     {
         get {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
@@ -38,12 +38,12 @@ public sealed class FileRepoTransaction : IFileRepoTransaction
     }
 
     /// <inheritdoc/>
-    IFileRepo IFileRepoTransaction.Repository => Repository;
+    ILegacyFileRepo ILegacyFileRepoTransaction.Repository => Repository;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="FileRepoTransaction"/> class for the specified file repository.
+    /// Initializes a new instance of the <see cref="LegacyFileRepoTransaction"/> class for the specified file repository.
     /// </summary>
-    internal FileRepoTransaction(FileRepo repository)
+    internal LegacyFileRepoTransaction(LegacyFileRepo repository)
     {
         Repository = repository;
         _adds = new TransactionAddSet(repository);
@@ -84,7 +84,7 @@ public sealed class FileRepoTransaction : IFileRepoTransaction
     }
 
     /// <inheritdoc/>
-    TaskWithProgress<IRepoFileGroup> IFileRepoTransaction.AddAsync(
+    TaskWithProgress<IRepoFileGroup> ILegacyFileRepoTransaction.AddAsync(
         FileStream stream,
         bool leaveOpen,
         IFileProcessingPipelineSelector pipeline,
@@ -94,7 +94,7 @@ public sealed class FileRepoTransaction : IFileRepoTransaction
     }
 
     /// <inheritdoc/>
-    TaskWithProgress<IRepoFileGroup> IFileRepoTransaction.AddAsync(
+    TaskWithProgress<IRepoFileGroup> ILegacyFileRepoTransaction.AddAsync(
         Stream stream,
         string extension,
         bool leaveOpen,
@@ -116,12 +116,12 @@ public sealed class FileRepoTransaction : IFileRepoTransaction
     /// instead.</para>
     /// <para>
     /// Deleting a file that was added by this transaction discards the add. A failure to delete that file is reported through
-    /// <see cref="FileRepo.TransactionCompletionFailed"/> as the failure of a rollback, not thrown, and the file is left for the cleaner; the event is
+    /// <see cref="LegacyFileRepo.TransactionCompletionFailed"/> as the failure of a rollback, not thrown, and the file is left for the cleaner; the event is
     /// raised once this method has released the transaction, so a handler can act on it, and a handler that throws makes this method throw its exception
     /// (the add is discarded all the same). Deleting a file that this transaction has already deleted or discarded does nothing.</para>
     /// <para>
     /// Deleting a file that another transaction has also deleted succeeds, including when that deletion has committed and the file is pending cleanup: the
-    /// deletions converge in every <see cref="FileRepoOptions.DeleteMode"/>, whichever kind of transaction made them. Only a file that is gone, or never
+    /// deletions converge in every <see cref="LegacyFileRepoOptions.DeleteMode"/>, whichever kind of transaction made them. Only a file that is gone, or never
     /// existed, throws.</para>
     /// <para>
     /// A file that another transaction has added and not committed yet cannot be deleted while that transaction is open, because it holds the file's
@@ -130,7 +130,7 @@ public sealed class FileRepoTransaction : IFileRepoTransaction
     /// committed, and not found if it was rolled back. If the marker is still in use when the wait is over, the method throws a
     /// <see cref="RepoFileBusyException"/>. Nothing has been recorded then, and the transaction stays usable: the deletion can be made again, and
     /// succeeds once the adding transaction has committed. The wait cannot end if the adding transaction is one that the caller itself has open, which
-    /// is why it is short. A <see cref="FileRepoStagedTransaction"/> on a repository with delete journals accepts such a deletion instead.</para>
+    /// is why it is short. A <see cref="LegacyFileRepoStagedTransaction"/> on a repository with delete journals accepts such a deletion instead.</para>
     /// </remarks>
     /// <exception cref="RepoFileNotFoundException">The file was not found in the repository: it never existed, or its deletion has already been carried
     /// out.</exception>
@@ -187,12 +187,12 @@ public sealed class FileRepoTransaction : IFileRepoTransaction
     /// <remarks>
     /// <para>
     /// In the deferred delete modes the deletions are recorded for the cleaner: a transaction that deletes two or more files records them in one delete
-    /// journal, flushed to disk once for all of them, on a repository whose <see cref="FileRepo.FormatVersion"/> is 2 or later, and otherwise each deleted
+    /// journal, flushed to disk once for all of them, on a repository whose <see cref="LegacyFileRepo.FormatVersion"/> is 2 or later, and otherwise each deleted
     /// file gets a delete marker of its own. In <see cref="DeleteMode.Immediate"/> mode the files are deleted now; one that cannot be deleted at once
     /// gets a delete marker, and a cleanup pass deletes it.</para>
     /// <para>
     /// A failure to commit an individual file, or to write the journal, is not thrown: it is reported through
-    /// <see cref="FileRepo.TransactionCompletionFailed"/>. If the journal cannot be written, each deletion is recorded with its own delete marker instead. A
+    /// <see cref="LegacyFileRepo.TransactionCompletionFailed"/>. If the journal cannot be written, each deletion is recorded with its own delete marker instead. A
     /// file whose commit failed stays accessible in an indeterminate state for the next cleanup pass to resolve.</para>
     /// <para>
     /// Once the journal is written, the deletions it records are committed, and nothing that goes wrong with them afterwards is reported. All that is
@@ -200,16 +200,16 @@ public sealed class FileRepoTransaction : IFileRepoTransaction
     /// deletes the files the journal lists without asking.</para>
     /// <para>
     /// If the repository cannot be accessed, for example because its volume has stopped answering, the commit waits for it for up to
-    /// <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/> once for all of its files, not once for each, counting only the time it waits. Once that time
+    /// <see cref="LegacyFileRepoOptions.MaxAccessWaitOrRetryTime"/> once for all of its files, not once for each, counting only the time it waits. Once that time
     /// is used up, each further file is attempted once without waiting, and one that cannot be committed is reported and left for the cleaner as
     /// above; a deletion that the journal has recorded is committed, and is not reported.</para>
     /// <para>
     /// An indeterminate marker that cannot be removed because something else has it open is tolerated, not reported: removing the marker is what commits
     /// an added file, the file is accessible either way, and it stays indeterminate until the next cleanup pass resolves it and removes the marker. The
-    /// attempt is logged to the marker (see <see cref="FileRepoOptions.MarkerFileLogging"/>).</para>
+    /// attempt is logged to the marker (see <see cref="LegacyFileRepoOptions.MarkerFileLogging"/>).</para>
     /// <para>
     /// The files are committed one by one, so the transaction has no single point at which it commits, and once the commit has started the method throws
-    /// in two cases only: a <see cref="FileRepo.TransactionCompletionFailed"/> handler threw, which happens after every file has been attempted, or the
+    /// in two cases only: a <see cref="LegacyFileRepo.TransactionCompletionFailed"/> handler threw, which happens after every file has been attempted, or the
     /// repository has been disposed, which leaves the files not yet committed indeterminate. Neither means that the transaction was rolled back, and
     /// disposing it afterwards rolls nothing back. An <see cref="OperationCanceledException"/> is thrown before the commit has started: nothing has been
     /// committed and the transaction is still open. It can be committed again; disposing it instead does not roll it back but leaves its files
@@ -297,9 +297,9 @@ public sealed class FileRepoTransaction : IFileRepoTransaction
     /// rolling it back does not discard them but leaves them indeterminate for the cleaner to resolve (see <see cref="DisposeAsync"/>). Do not roll back
     /// once the database commit has been attempted and its outcome is not known, or files that a committed row references are deleted.</para>
     /// <para>
-    /// Failures to roll back individual files are not thrown: they are reported through <see cref="FileRepo.TransactionCompletionFailed"/>, and the affected
+    /// Failures to roll back individual files are not thrown: they are reported through <see cref="LegacyFileRepo.TransactionCompletionFailed"/>, and the affected
     /// files are left for the cleaner. If the repository cannot be accessed, the rollback waits for it for up to
-    /// <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/> once for all of its files, as <see cref="CommitAsync(CancellationToken)"/> does.</para>
+    /// <see cref="LegacyFileRepoOptions.MaxAccessWaitOrRetryTime"/> once for all of its files, as <see cref="CommitAsync(CancellationToken)"/> does.</para>
     /// </remarks>
     public Task RollbackAsync(CancellationToken cancellationToken = default) => RollbackAsync(Repository, cancellationToken);
 
@@ -315,9 +315,9 @@ public sealed class FileRepoTransaction : IFileRepoTransaction
     /// committed. So disposal only releases what the transaction holds, which is exactly the state that a process which ended at this point leaves: each
     /// file the transaction added, and each file it deleted, keeps its indeterminate marker, which nobody holds any more.</para>
     /// <para>
-    /// The files stay readable, <see cref="FileRepo.EnumerateFilesAsync(CancellationToken)"/> reports them as indeterminate, and the next cleanup pass that
+    /// The files stay readable, <see cref="LegacyFileRepo.EnumerateFilesAsync(CancellationToken)"/> reports them as indeterminate, and the next cleanup pass that
     /// is given a resolution callback (see
-    /// <see cref="FileRepo.CleanAsync(TimeSpan, Func{FileId, Task{IndeterminateResolution}}?, CancellationToken)"/>) asks it about each of them: it keeps
+    /// <see cref="LegacyFileRepo.CleanAsync(TimeSpan, Func{FileId, Task{IndeterminateResolution}}?, CancellationToken)"/>) asks it about each of them: it keeps
     /// the files the database references and deletes the others. A pass without a callback leaves them as they are, so a repository that is never cleaned
     /// with a callback keeps the files of every transaction that was disposed this way.</para>
     /// <para>
@@ -326,7 +326,7 @@ public sealed class FileRepoTransaction : IFileRepoTransaction
     /// that added and deleted nothing, does nothing.</para>
     /// <para>
     /// Disposal waits for a call on the transaction that is still running. It does not throw and reports nothing through
-    /// <see cref="FileRepo.TransactionCompletionFailed"/>, and it needs no access to the repository.</para>
+    /// <see cref="LegacyFileRepo.TransactionCompletionFailed"/>, and it needs no access to the repository.</para>
     /// </remarks>
     public async ValueTask DisposeAsync()
     {
@@ -358,7 +358,7 @@ public sealed class FileRepoTransaction : IFileRepoTransaction
         }
     }
 
-    private async Task RollbackAsync(FileRepo repository, CancellationToken cancellationToken)
+    private async Task RollbackAsync(LegacyFileRepo repository, CancellationToken cancellationToken)
     {
         var elc = new ExceptionListCapture(ex => ex is not ObjectDisposedException);
 
@@ -388,7 +388,7 @@ public sealed class FileRepoTransaction : IFileRepoTransaction
 
     private async Task<bool> DeleteCoreAsync(FileId fileId, bool throwIfNotFound, CancellationToken cancellationToken)
     {
-        FileRepo repository;
+        LegacyFileRepo repository;
         Exception? discardFailure;
 
         using (await _sync.LockAsync(cancellationToken).ConfigureAwait(false))

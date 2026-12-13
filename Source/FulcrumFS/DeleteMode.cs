@@ -26,7 +26,7 @@ public enum DeleteMode
     /// <list type="bullet">
     /// <item><description>
     /// Backups exclude variants entirely, for example because variants are always (re)materialized on demand via
-    /// <see cref="IFileRepo.GetOrAddVariantAsync(FileId, string, IFileProcessingPipelineSelector, CancellationToken)"/>, or are regenerated from main files as
+    /// <see cref="ILegacyFileRepo.GetOrAddVariantAsync(FileId, string, IFileProcessingPipelineSelector, CancellationToken)"/>, or are regenerated from main files as
     /// part of a backup restoration procedure.</description></item>
     /// <item><description>
     /// The repository is offline and already backed up, and the operator wants to "force delete" variants immediately to remediate a problem with previously

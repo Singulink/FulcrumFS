@@ -102,7 +102,7 @@ public sealed class AddStreamOwnershipTests
                         await txn.DisposeAsync();
                         break;
                     case EarlyFailure.TransactionStaged:
-                        await ((FileRepoStagedTransaction)txn).StageAsync(TestContext.CancellationToken);
+                        await ((LegacyFileRepoStagedTransaction)txn).StageAsync(TestContext.CancellationToken);
                         break;
                     case EarlyFailure.TokenCancelled:
                         cancellationToken = new CancellationToken(canceled: true);
@@ -275,7 +275,7 @@ public sealed class AddStreamOwnershipTests
     // Helpers
     // ---------------------------------------------------------------------------------------------------------------
 
-    private static async Task<IAsyncDisposable> BeginAsync(FileRepo repo, TransactionKind kind) => kind is TransactionKind.Ordinary
+    private static async Task<IAsyncDisposable> BeginAsync(LegacyFileRepo repo, TransactionKind kind) => kind is TransactionKind.Ordinary
         ? await repo.BeginTransactionAsync()
         : await repo.BeginStagedTransactionAsync();
 
@@ -293,10 +293,10 @@ public sealed class AddStreamOwnershipTests
     {
         return (txn, extension) switch
         {
-            (FileRepoTransaction t, null) => AwaitAsync(() => t.AddAsync((FileStream)stream, leaveOpen, pipeline, cancellationToken)),
-            (FileRepoTransaction t, _) => AwaitAsync(() => t.AddAsync(stream, extension, leaveOpen, pipeline, cancellationToken)),
-            (FileRepoStagedTransaction t, null) => AwaitAsync(() => t.AddAsync((FileStream)stream, leaveOpen, pipeline, cancellationToken)),
-            (FileRepoStagedTransaction t, _) => AwaitAsync(() => t.AddAsync(stream, extension, leaveOpen, pipeline, cancellationToken)),
+            (LegacyFileRepoTransaction t, null) => AwaitAsync(() => t.AddAsync((FileStream)stream, leaveOpen, pipeline, cancellationToken)),
+            (LegacyFileRepoTransaction t, _) => AwaitAsync(() => t.AddAsync(stream, extension, leaveOpen, pipeline, cancellationToken)),
+            (LegacyFileRepoStagedTransaction t, null) => AwaitAsync(() => t.AddAsync((FileStream)stream, leaveOpen, pipeline, cancellationToken)),
+            (LegacyFileRepoStagedTransaction t, _) => AwaitAsync(() => t.AddAsync(stream, extension, leaveOpen, pipeline, cancellationToken)),
             _ => throw new ArgumentOutOfRangeException(nameof(txn)),
         };
 
@@ -322,9 +322,9 @@ public sealed class AddStreamOwnershipTests
         return stream;
     }
 
-    private static FileRepo CreateRepo(IAbsoluteDirectoryPath repoDir)
+    private static LegacyFileRepo CreateRepo(IAbsoluteDirectoryPath repoDir)
     {
-        var repo = new FileRepo(repoDir, RepoFormatVersion.Version2, o => o.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(30));
+        var repo = new LegacyFileRepo(repoDir, RepoFormatVersion.Version2, o => o.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(30));
         repo.EnsureCreated();
 
         return repo;

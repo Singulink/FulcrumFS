@@ -3,7 +3,7 @@ namespace FulcrumFS;
 /// <content>
 /// Contains the implementations of delete file functionality for the file repository.
 /// </content>
-partial class FileRepo
+partial class LegacyFileRepo
 {
     // Bounds the lock-set discovery retry loop in DeleteVariantsCoreAsync. Convergence is guaranteed once every involved source variant's lock is held (no new
     // dependents can be added under a held source lock), so in practice this is reached in one or two attempts; the cap only guards against pathological churn.
@@ -38,7 +38,7 @@ partial class FileRepo
     /// retirement is committed (its in-group delete marker written) before any physical teardown begins, so a concurrent fetch never observes a partially-applied
     /// subset (modulo the brief window between individual delete marker writes).</para>
     /// <para>
-    /// Whether physical removal of data files is immediate or deferred is governed by <see cref="FileRepoOptions.DeleteMode"/>. The method is fully idempotent:
+    /// Whether physical removal of data files is immediate or deferred is governed by <see cref="LegacyFileRepoOptions.DeleteMode"/>. The method is fully idempotent:
     /// an empty list, already-retired variants, fully cleaned-up variants, and never-existed variant IDs are all silently skipped and left out of the returned
     /// list.</para>
     /// </remarks>

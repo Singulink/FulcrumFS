@@ -1,12 +1,12 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// Adds files for a transaction and tracks the files it has tentatively added; shared by <see cref="FileRepoTransaction"/> and
-/// <see cref="FileRepoStagedTransaction"/>. Not thread-safe: the owning transaction serializes every call through its own lock, which an add takes itself.
+/// Adds files for a transaction and tracks the files it has tentatively added; shared by <see cref="LegacyFileRepoTransaction"/> and
+/// <see cref="LegacyFileRepoStagedTransaction"/>. Not thread-safe: the owning transaction serializes every call through its own lock, which an add takes itself.
 /// </summary>
 internal sealed class TransactionAddSet
 {
-    private readonly FileRepo _repository;
+    private readonly LegacyFileRepo _repository;
     private readonly HashSet<FileId> _added = [];
 
     /// <summary>
@@ -23,7 +23,7 @@ internal sealed class TransactionAddSet
     /// </summary>
     private readonly Dictionary<FileId, IAsyncDisposable> _indeterminateMarkers = [];
 
-    public TransactionAddSet(FileRepo repository)
+    public TransactionAddSet(LegacyFileRepo repository)
     {
         _repository = repository;
     }
@@ -94,7 +94,7 @@ internal sealed class TransactionAddSet
     /// </summary>
     /// <remarks>
     /// A discard is the rollback of one add, so a failure to delete the file is not thrown: the caller reports it through
-    /// <see cref="FileRepo.TransactionCompletionFailed"/> as the failure of a rollback, once it has released the transaction's lock, as a commit and a
+    /// <see cref="LegacyFileRepo.TransactionCompletionFailed"/> as the failure of a rollback, once it has released the transaction's lock, as a commit and a
     /// rollback report theirs, so that a handler can act on the transaction. The file is left indeterminate for the cleaner, which deletes it because no
     /// record references it. The add is discarded whatever happens: a later commit of the transaction must not commit a file the application has deleted.
     /// A disposed repository is thrown, as it is by every operation of the transaction.

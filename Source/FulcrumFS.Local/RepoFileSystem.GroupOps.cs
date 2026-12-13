@@ -105,8 +105,8 @@ partial class RepoFileSystem
     /// <param name="cancellationToken">A token to cancel the asynchronous copy operation.</param>
     /// <remarks>
     /// If <see cref="CorruptionDetected"/> resolves to a non-<see langword="null"/> handler, it is invoked with a human-readable reason immediately before a
-    /// <see cref="RepoCorruptedException"/> is thrown for a <see cref="RepoCorruptionKind.RebaseInconsistency"/> condition. <see cref="FileRepo"/> wires this
-    /// to its <see cref="FileRepo.CorruptionDetected"/> event; <see cref="FileRepoCleaner"/> leaves it <see langword="null"/>.
+    /// <see cref="RepoCorruptedException"/> is thrown for a <see cref="RepoCorruptionKind.RebaseInconsistency"/> condition. <see cref="LegacyFileRepo"/> wires this
+    /// to its <see cref="LegacyFileRepo.CorruptionDetected"/> event; <see cref="FileRepoCleaner"/> leaves it <see langword="null"/>.
     /// </remarks>
     public async Task RebaseSubtreeAsync(FileId fileId, SubtreeRebasePlan plan, CancellationToken cancellationToken = default)
     {

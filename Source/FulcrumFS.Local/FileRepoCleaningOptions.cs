@@ -41,7 +41,7 @@ public sealed class FileRepoCleaningOptions
     /// Gets or sets the base directory of the file repository to be cleaned, or <see langword="null"/> while it is not set.
     /// </summary>
     /// <remarks>
-    /// The path must be valid for <see cref="PathOptions.NoUnfriendlyNames"/> on every platform, as <see cref="FileRepoOptions.BaseDirectory"/> must: no
+    /// The path must be valid for <see cref="PathOptions.NoUnfriendlyNames"/> on every platform, as <see cref="LegacyFileRepoOptions.BaseDirectory"/> must: no
     /// name in it starts or ends with a space, ends with a dot or contains a control character, and on Windows none is a reserved device name such as
     /// <c>CON</c>. Configuration binding reads paths with <see cref="PathOptions.None"/>, which keeps such names, so without this check a typo such as a
     /// trailing space or dot would name a directory that is not the repository's.

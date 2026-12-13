@@ -19,23 +19,23 @@ namespace FulcrumFS;
 /// <see cref="Stream.Length"/> on an opened stream is the size of the file too.</para>
 /// <para>
 /// Implementations must be safe for concurrent use, so that one instance can serve a whole application. They must keep the commit model described on
-/// <see cref="IFileRepoTransaction"/>, including leaving a file whose commit or rollback failed accessible until a cleanup pass resolves it.</para>
+/// <see cref="ILegacyFileRepoTransaction"/>, including leaving a file whose commit or rollback failed accessible until a cleanup pass resolves it.</para>
 /// <para>
 /// An implementation that generates file IDs in more than one place that is never coordinated with the others, such as a replicated implementation whose
 /// primary and secondary can both generate IDs after a fail-over, must keep enough random bits in each ID that the generators cannot collide. The version 7
 /// IDs that <see cref="FileIdMode.Sequential"/> generates keep 70 random bits for this reason, and the version 4 IDs of <see cref="FileIdMode.Secure"/> are
 /// random apart from their version and variant bits.</para>
 /// </remarks>
-public interface IFileRepo : IFileRepoCleaner
+public interface ILegacyFileRepo : IFileRepoCleaner
 {
     /// <summary>
-    /// Occurs when a transaction-completion step (commit or rollback) fails. The handler receives a <see cref="RepoTransactionCompletionFailureInfo"/> carrying
+    /// Occurs when a transaction-completion step (commit or rollback) fails. The handler receives a <see cref="LegacyRepoTransactionCompletionFailureInfo"/> carrying
     /// the operation that failed and the underlying exception.
     /// </summary>
     /// <remarks>
     /// <para>
     /// The event fires only for failures of the final commit or rollback step itself, not for exceptions raised while operating on the transaction, which
-    /// surface directly to the calling code. If several errors occurred during the step, <see cref="RepoTransactionCompletionFailureInfo.Exception"/> is an
+    /// surface directly to the calling code. If several errors occurred during the step, <see cref="LegacyRepoTransactionCompletionFailureInfo.Exception"/> is an
     /// <see cref="AggregateException"/>.</para>
     /// <para>
     /// Completion failures are not thrown, because the affected files remain accessible afterwards and are resolved by the next cleanup pass. Implementations
@@ -44,7 +44,7 @@ public interface IFileRepo : IFileRepoCleaner
     /// <para>
     /// The event is raised once the commit or rollback has done all it can: every file of the transaction has been committed (or rolled back) or left
     /// indeterminate by then. An exception from a handler therefore reaches the caller after the fact and undoes nothing. A caller that sees one from
-    /// <see cref="IFileRepoTransaction.CommitAsync(CancellationToken)"/> or <see cref="IFileRepoStage.CommitAsync(CancellationToken)"/> must not conclude
+    /// <see cref="ILegacyFileRepoTransaction.CommitAsync(CancellationToken)"/> or <see cref="ILegacyFileRepoStage.CommitAsync(CancellationToken)"/> must not conclude
     /// that the transaction was not committed or was rolled back: its files are accessible, and a cleanup pass resolves those left indeterminate.</para>
     /// </remarks>
     event RepoTransactionCompletionFailedHandler? TransactionCompletionFailed;
@@ -93,14 +93,14 @@ public interface IFileRepo : IFileRepoCleaner
     /// <summary>
     /// Begins a new transaction, in which main files are added and deleted and which is committed or rolled back as a whole.
     /// </summary>
-    ValueTask<IFileRepoTransaction> BeginTransactionAsync();
+    ValueTask<ILegacyFileRepoTransaction> BeginTransactionAsync();
 
     /// <summary>
     /// Begins a new staged transaction, for application transactions that delete many files. It is committed in two calls,
-    /// <see cref="IFileRepoStagedTransaction.StageAsync(CancellationToken)"/> before the application commits its database and
-    /// <see cref="IFileRepoStage.CommitAsync(CancellationToken)"/> after.
+    /// <see cref="ILegacyFileRepoStagedTransaction.StageAsync(CancellationToken)"/> before the application commits its database and
+    /// <see cref="ILegacyFileRepoStage.CommitAsync(CancellationToken)"/> after.
     /// </summary>
-    ValueTask<IFileRepoStagedTransaction> BeginStagedTransactionAsync();
+    ValueTask<ILegacyFileRepoStagedTransaction> BeginStagedTransactionAsync();
 
     /// <summary>
     /// Gets an existing main file.

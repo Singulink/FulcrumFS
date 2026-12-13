@@ -1,10 +1,10 @@
 namespace FulcrumFS.Utilities;
 
 /// <summary>
-/// Provides file and directory helpers for <see cref="IFileRepo"/> implementations.
+/// Provides file and directory helpers for <see cref="ILegacyFileRepo"/> implementations.
 /// </summary>
 /// <remarks>
-/// This class exists for <see cref="IFileRepo"/> implementations and is not meant for application code.
+/// This class exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code.
 /// </remarks>
 // Hidden as a whole, unlike the types that have only some members for implementations: nothing in it is meant for application code.
 [EditorBrowsable(EditorBrowsableState.Never)]
@@ -17,7 +17,7 @@ public static class IOExtensions
     /// <param name="destination">The file to create. It must not exist.</param>
     /// <param name="cancellationToken">A token that cancels the copy.</param>
     /// <remarks>
-    /// This method exists for <see cref="IFileRepo"/> implementations and is not meant for application code.
+    /// This method exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code.
     /// </remarks>
     /// <exception cref="IOException"><paramref name="destination"/> already exists, or the copy failed.</exception>
     [EditorBrowsable(EditorBrowsableState.Never)]
@@ -34,7 +34,7 @@ public static class IOExtensions
     /// <param name="overwrite"><see langword="true"/> to replace <paramref name="destination"/> if it exists; <see langword="false"/> to fail instead.</param>
     /// <param name="cancellationToken">A token that cancels the copy.</param>
     /// <remarks>
-    /// This method exists for <see cref="IFileRepo"/> implementations and is not meant for application code.
+    /// This method exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code.
     /// </remarks>
     /// <exception cref="IOException"><paramref name="overwrite"/> is <see langword="false"/> and <paramref name="destination"/> already exists, or the copy
     /// failed.</exception>
@@ -62,7 +62,7 @@ public static class IOExtensions
     /// <see langword="null"/>.</param>
     /// <returns><see langword="true"/> if the deletion succeeded; otherwise <see langword="false"/>.</returns>
     /// <remarks>
-    /// This method exists for <see cref="IFileRepo"/> implementations and is not meant for application code. Exceptions other than <see cref="IOException"/>
+    /// This method exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code. Exceptions other than <see cref="IOException"/>
     /// are not caught.
     /// </remarks>
     [EditorBrowsable(EditorBrowsableState.Never)]
@@ -91,7 +91,7 @@ public static class IOExtensions
     /// <see langword="null"/>.</param>
     /// <returns><see langword="true"/> if the deletion succeeded; otherwise <see langword="false"/>.</returns>
     /// <remarks>
-    /// This method exists for <see cref="IFileRepo"/> implementations and is not meant for application code. Exceptions other than <see cref="IOException"/>
+    /// This method exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code. Exceptions other than <see cref="IOException"/>
     /// are not caught.
     /// </remarks>
     [EditorBrowsable(EditorBrowsableState.Never)]

@@ -4,8 +4,8 @@ using System.Security.Cryptography;
 namespace FulcrumFS;
 
 /// <summary>
-/// Uses a repository only through <see cref="IFileRepo"/> and the interfaces it returns, to prove that they are sufficient for an application. The local
-/// <see cref="FileRepo"/> appears only where a repository is created and disposed, the tests of the two events damage the repository through the file
+/// Uses a repository only through <see cref="ILegacyFileRepo"/> and the interfaces it returns, to prove that they are sufficient for an application. The local
+/// <see cref="LegacyFileRepo"/> appears only where a repository is created and disposed, the tests of the two events damage the repository through the file
 /// system to provoke what the events report, and the tests of sizes remove files from storage to show where a size comes from (the one about fetches asks
 /// the local type, since the interface leaves that to the implementation).
 /// </summary>
@@ -871,7 +871,7 @@ public sealed class IFileRepoConformanceTests
                 await txn.DeleteAsync(existing, TestContext.CancellationToken);
 
                 // A call that was cancelled did nothing, so the transaction can still be staged, and the stage still committed.
-                IFileRepoStage stage;
+                ILegacyFileRepoStage stage;
 
                 try
                 {
@@ -970,7 +970,7 @@ public sealed class IFileRepoConformanceTests
         async Task<bool> DeleteInStagedTransactionAsync(FileId fileId)
         {
             await using var txn = await repo.BeginStagedTransactionAsync();
-            IFileRepoStage stage;
+            ILegacyFileRepoStage stage;
 
             try
             {
@@ -1089,7 +1089,7 @@ public sealed class IFileRepoConformanceTests
     {
         var repoDir = NewRepoDir();
         var repo = CreateRepo(repoDir, DeleteMode.DeferredUntilClean);
-        var failures = new List<RepoTransactionCompletionFailureInfo>();
+        var failures = new List<LegacyRepoTransactionCompletionFailureInfo>();
 
         repo.TransactionCompletionFailed += failure =>
         {
@@ -1243,7 +1243,7 @@ public sealed class IFileRepoConformanceTests
         }
     }
 
-    private async Task<FileId> AddSampleFileAsync(IFileRepo repo)
+    private async Task<FileId> AddSampleFileAsync(ILegacyFileRepo repo)
     {
         await using var txn = await repo.BeginTransactionAsync();
         var fileId = await AddSampleFileAsync(txn);
@@ -1251,14 +1251,14 @@ public sealed class IFileRepoConformanceTests
         return fileId;
     }
 
-    private async Task<FileId> AddSampleFileAsync(IFileRepoTransaction txn)
+    private async Task<FileId> AddSampleFileAsync(ILegacyFileRepoTransaction txn)
     {
         await using var source = File.OpenRead(_sampleFile.PathExport);
         var added = await txn.AddAsync(source, ".jpg", leaveOpen: true, FileProcessingPipeline.Empty, TestContext.CancellationToken);
         return added.FileId;
     }
 
-    private async Task<List<RepoFileEntry>> EnumerateAsync(IFileRepo repo)
+    private async Task<List<RepoFileEntry>> EnumerateAsync(ILegacyFileRepo repo)
     {
         var entries = new List<RepoFileEntry>();
 
@@ -1318,13 +1318,13 @@ public sealed class IFileRepoConformanceTests
     // The only places that know the implementation: creating the repository and disposing it, which applications do in their composition root. The format
     // version decides how the local implementation records the deletions of staged transactions, which must not change their behavior.
 
-    private static IFileRepo CreateRepo(
+    private static ILegacyFileRepo CreateRepo(
         IAbsoluteDirectoryPath repoDir,
         DeleteMode deleteMode,
         FileIdMode fileIdMode = FileIdMode.Secure,
         RepoFormatVersion formatVersion = RepoFormatVersion.Latest)
     {
-        var repo = new FileRepo(repoDir, formatVersion, o => {
+        var repo = new LegacyFileRepo(repoDir, formatVersion, o => {
             o.DeleteMode = deleteMode;
             o.FileIdMode = fileIdMode;
             o.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60);
@@ -1334,7 +1334,7 @@ public sealed class IFileRepoConformanceTests
         return repo;
     }
 
-    private static void DisposeRepo(IFileRepo repo) => ((IDisposable)repo).Dispose();
+    private static void DisposeRepo(ILegacyFileRepo repo) => ((IDisposable)repo).Dispose();
 
     private static IAbsoluteDirectoryPath NewRepoDir()
     {

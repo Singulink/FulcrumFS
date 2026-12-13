@@ -3,7 +3,7 @@ namespace FulcrumFS;
 /// <content>
 /// Contains the implementations of file fetch functionality for the file repository.
 /// </content>
-partial class FileRepo
+partial class LegacyFileRepo
 {
     /// <summary>
     /// Gets information about an existing file and all of its variants in the repository.

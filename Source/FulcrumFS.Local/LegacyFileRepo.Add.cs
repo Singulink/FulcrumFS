@@ -7,7 +7,7 @@ namespace FulcrumFS;
 /// Contains the implementation of add functionality for the file repository (main file via transaction + variants), including the recursive auto-variant
 /// runner and the batch-move commit step.
 /// </content>
-partial class FileRepo
+partial class LegacyFileRepo
 {
     private enum VariantAddMode
     {

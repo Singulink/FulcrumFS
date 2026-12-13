@@ -45,7 +45,7 @@ public sealed class FileRepoInterfaceImplementationTests
     public async Task Fetches_ThroughTheInterface_ReturnTheLocalTypes()
     {
         using var repo = CreateRepo();
-        IFileRepo repoView = repo;
+        ILegacyFileRepo repoView = repo;
 
         var fileId = await AddSampleFileAsync(repo);
         await repo.AddVariantAsync(fileId, "thumb", VariantPipelines.RealData([1, 2, 3]), TestContext.CancellationToken);
@@ -110,7 +110,7 @@ public sealed class FileRepoInterfaceImplementationTests
     public async Task Open_EveryWay_OpensTheFileWithTheOptionsOfTheAccessPattern(FileAccessPattern accessPattern)
     {
         using var repo = CreateRepo();
-        IFileRepo repoView = repo;
+        ILegacyFileRepo repoView = repo;
 
         var fileId = await AddSampleFileAsync(repo);
         await repo.AddVariantAsync(fileId, "thumb", VariantPipelines.RealData([1, 2, 3]), TestContext.CancellationToken);
@@ -252,12 +252,12 @@ public sealed class FileRepoInterfaceImplementationTests
     public async Task Transactions_ExplicitMembers_ReturnTheSameObjects()
     {
         using var repo = CreateRepo();
-        IFileRepo repoView = repo;
+        ILegacyFileRepo repoView = repo;
         var fileId = await AddSampleFileAsync(repo);
 
         await using (var txn = await repo.BeginTransactionAsync())
         {
-            IFileRepoTransaction txnView = txn;
+            ILegacyFileRepoTransaction txnView = txn;
             txnView.Repository.ShouldBeSameAs(txn.Repository);
 
             await using var source = File.OpenRead(_sampleFile.PathExport);
@@ -267,27 +267,27 @@ public sealed class FileRepoInterfaceImplementationTests
 
         await using (var txn = await repo.BeginStagedTransactionAsync())
         {
-            IFileRepoStagedTransaction txnView = txn;
+            ILegacyFileRepoStagedTransaction txnView = txn;
             txnView.Repository.ShouldBeSameAs(txn.Repository);
 
             await txnView.DeleteAsync(fileId, TestContext.CancellationToken);
-            IFileRepoStage stage = (await txnView.StageAsync(TestContext.CancellationToken)).ShouldBeOfType<FileRepoStage>();
+            ILegacyFileRepoStage stage = (await txnView.StageAsync(TestContext.CancellationToken)).ShouldBeOfType<LegacyFileRepoStage>();
             await stage.CommitAsync(TestContext.CancellationToken);
         }
 
         await using (var txn = await repoView.BeginTransactionAsync())
-            txn.ShouldBeOfType<FileRepoTransaction>().Repository.ShouldBeSameAs(repo);
+            txn.ShouldBeOfType<LegacyFileRepoTransaction>().Repository.ShouldBeSameAs(repo);
 
         await using (var txn = await repoView.BeginStagedTransactionAsync())
-            txn.ShouldBeOfType<FileRepoStagedTransaction>().Repository.ShouldBeSameAs(repo);
+            txn.ShouldBeOfType<LegacyFileRepoStagedTransaction>().Repository.ShouldBeSameAs(repo);
     }
 
     [TestMethod]
     public async Task TransactionCompletionFailed_SubscribedThroughTheInterface_ReceivesWhatTheRepositoryRaises()
     {
         using var repo = CreateRepo();
-        IFileRepo repoView = repo;
-        var failures = new List<RepoTransactionCompletionFailureInfo>();
+        ILegacyFileRepo repoView = repo;
+        var failures = new List<LegacyRepoTransactionCompletionFailureInfo>();
 
         RepoTransactionCompletionFailedHandler handler = failure =>
         {
@@ -313,7 +313,7 @@ public sealed class FileRepoInterfaceImplementationTests
         failures.ShouldHaveSingleItem();
     }
 
-    private async Task<FileId> AddSampleFileAsync(FileRepo repo)
+    private async Task<FileId> AddSampleFileAsync(LegacyFileRepo repo)
     {
         await using var source = File.OpenRead(_sampleFile.PathExport);
         await using var txn = await repo.BeginTransactionAsync();
@@ -330,9 +330,9 @@ public sealed class FileRepoInterfaceImplementationTests
         actual.Path.ShouldBe(expected.Path);
     }
 
-    private static FileRepo CreateRepo()
+    private static LegacyFileRepo CreateRepo()
     {
-        var repo = new FileRepo(NewRepoDir(), RepoFormatVersion.Latest, o => o.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60));
+        var repo = new LegacyFileRepo(NewRepoDir(), RepoFormatVersion.Latest, o => o.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60));
         repo.EnsureCreated();
         return repo;
     }

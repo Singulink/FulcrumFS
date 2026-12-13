@@ -140,7 +140,7 @@ public sealed partial class EarlierFormatRepoWriterEquivalenceTests
         // The library opens with format version 1 as its minimum, so that it does not upgrade a repository of format version 1 that it opens.
         bool Opens(bool readOnly)
         {
-            using var repo = new FileRepo(writer.BaseDirectory, RepoFormatVersion.Version1, o => o.ReadOnly = readOnly);
+            using var repo = new LegacyFileRepo(writer.BaseDirectory, RepoFormatVersion.Version1, o => o.ReadOnly = readOnly);
 
             try
             {
@@ -169,7 +169,7 @@ public sealed partial class EarlierFormatRepoWriterEquivalenceTests
 
     // The content, built through the library: the steps below, with the IDs it chose and the time it created the repository at. It returns the instance
     // and the transactions it leaves open, in the order it began them.
-    private async Task<(Content Content, FileRepo Repo, List<IAsyncDisposable> Open)> BuildWithTheLibraryAsync(
+    private async Task<(Content Content, LegacyFileRepo Repo, List<IAsyncDisposable> Open)> BuildWithTheLibraryAsync(
         IAbsoluteDirectoryPath baseDirectory, RepoFormatVersion formatVersion, bool logToMarkers)
     {
         var cancellationToken = TestContext.CancellationToken;
@@ -179,7 +179,7 @@ public sealed partial class EarlierFormatRepoWriterEquivalenceTests
 
         baseDirectory.Create();
 
-        var repo = new FileRepo(baseDirectory, formatVersion, o =>
+        var repo = new LegacyFileRepo(baseDirectory, formatVersion, o =>
         {
             o.DeleteMode = DeleteMode.DeferredUntilClean;
             o.MarkerFileLogging = logToMarkers ? RepoLoggingMode.HumanReadable : RepoLoggingMode.None;

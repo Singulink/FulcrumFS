@@ -4,7 +4,7 @@ namespace FulcrumFS;
 
 /// <content>
 /// Repository-wide enumeration of file groups for recovery and audit tooling. It needs nothing beyond the on-disk layout, so an offline tool can use it
-/// without a live <see cref="FileRepo"/>.
+/// without a live <see cref="LegacyFileRepo"/>.
 /// </content>
 partial class RepoFileSystem
 {

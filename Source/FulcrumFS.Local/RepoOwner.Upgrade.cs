@@ -72,11 +72,12 @@ internal sealed partial class RepoOwner
         if (!RepoUpgrade.IsNeeded(info) || info.IsUpgrading || _options.AllowUpgrade)
             return;
 
+        // SEAM (the change-over of the public types): the option is named as a literal while the version 2 options are LegacyFileRepoOptions. The
+        // version 3 FileRepoOptions takes the name back with nameof.
         throw new NotSupportedException(
             $"The FulcrumFS repository at '{Layout.BaseDirectory.PathDisplay}' has format version {info.Versions.Format}, which this version of " +
             $"FulcrumFS opens only by upgrading it to format version {InfoFile.SupportedVersion} in place. FulcrumFS 2.x cannot open it once it is " +
-            $"upgraded. To upgrade it, set {nameof(FileRepoOptions)}.{nameof(FileRepoOptions.MinimumFormatVersion)} to Version3 or Latest; to " +
-            "keep it as it is, use FulcrumFS 2.x.");
+            "upgraded. To upgrade it, set FileRepoOptions.MinimumFormatVersion to Version3 or Latest; to keep it as it is, use FulcrumFS 2.x.");
     }
 
     // MUST BE CALLED BY A TAKE, once its session start has queued what an upgrade did.

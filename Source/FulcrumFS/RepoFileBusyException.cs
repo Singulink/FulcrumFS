@@ -13,7 +13,7 @@ namespace FulcrumFS;
 /// implementation may already have waited briefly for that before it throws, as the local <c>FileRepo</c> does.</para>
 /// <para>
 /// The exception derives from <see cref="IOException"/>, and it is not a <see cref="RepoFileNotFoundException"/>: the file exists. See
-/// <see cref="IFileRepoTransaction.DeleteAsync(FileId, CancellationToken)"/> for which deletions an implementation accepts instead of throwing.</para>
+/// <see cref="ILegacyFileRepoTransaction.DeleteAsync(FileId, CancellationToken)"/> for which deletions an implementation accepts instead of throwing.</para>
 /// </remarks>
 public class RepoFileBusyException : IOException
 {

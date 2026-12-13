@@ -3,7 +3,7 @@ using System.Diagnostics;
 namespace FulcrumFS;
 
 /// <summary>
-/// Represents information about a file stored in a <see cref="FileRepo"/>, including its identity and a recommended way to open it.
+/// Represents information about a file stored in a <see cref="LegacyFileRepo"/>, including its identity and a recommended way to open it.
 /// </summary>
 public sealed class RepoFileInfo : IRepoFile
 {
@@ -44,7 +44,7 @@ public sealed class RepoFileInfo : IRepoFile
     /// <remarks>
     /// <para>
     /// An instance returned by an add knows the size already: the add takes it from the file it has just stored, so it is never read from the file system
-    /// again. The variants that <see cref="FileRepo.GetOrAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>
+    /// again. The variants that <see cref="LegacyFileRepo.GetOrAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>
     /// finds already stored are the exception and behave like fetched files.</para>
     /// <para>
     /// An instance returned by a fetch reads the size from the file system the first time it is needed and keeps it: stored files never change, so it is the

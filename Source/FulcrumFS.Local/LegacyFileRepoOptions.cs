@@ -9,24 +9,24 @@ namespace FulcrumFS;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The <see cref="FileRepo"/> checks and freezes the options when it is constructed, after which they can't be changed, and their setters throw an
+/// The <see cref="LegacyFileRepo"/> checks and freezes the options when it is constructed, after which they can't be changed, and their setters throw an
 /// <see cref="InvalidOperationException"/>.</para>
 /// <para>
 /// The members that are <see langword="required"/> have no default. The compiler requires them when the options are created in code, but not when they are
-/// bound from a configuration, so they read as not set until they are set, in any order, and the <see cref="FileRepo"/> constructor throws, with a message
+/// bound from a configuration, so they read as not set until they are set, in any order, and the <see cref="LegacyFileRepo"/> constructor throws, with a message
 /// that names them, if one is still not set then.</para>
 /// </remarks>
-public sealed class FileRepoOptions
+public sealed class LegacyFileRepoOptions
 {
     /// <summary>
-    /// Initializes a new instance of the <see cref="FileRepoOptions"/> class.
+    /// Initializes a new instance of the <see cref="LegacyFileRepoOptions"/> class.
     /// </summary>
-    public FileRepoOptions()
+    public LegacyFileRepoOptions()
     {
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="FileRepoOptions"/> class with the specified base directory and minimum format version for the file
+    /// Initializes a new instance of the <see cref="LegacyFileRepoOptions"/> class with the specified base directory and minimum format version for the file
     /// repository.
     /// </summary>
     /// <param name="baseDirectory">The base directory for the file repository. Must be an existing directory in the file system.</param>
@@ -36,7 +36,7 @@ public sealed class FileRepoOptions
     /// <see cref="RepoFormatVersion.Version2"/> or <see cref="RepoFormatVersion.Latest"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="baseDirectory"/> has a name that is not friendly (see <see cref="BaseDirectory"/>).</exception>
     [SetsRequiredMembers]
-    public FileRepoOptions(IAbsoluteDirectoryPath baseDirectory, RepoFormatVersion minimumFormatVersion)
+    public LegacyFileRepoOptions(IAbsoluteDirectoryPath baseDirectory, RepoFormatVersion minimumFormatVersion)
     {
         CheckBaseDirectory(baseDirectory, nameof(baseDirectory));
         CheckFormatVersion(minimumFormatVersion, nameof(minimumFormatVersion));
@@ -173,7 +173,7 @@ public sealed class FileRepoOptions
     /// time the files take to commit, so a large commit on slow but healthy storage is never cut short, and an outage is ridden out wherever in the commit it
     /// happens, as long as the commit's waits for its outages together stay within this time. Once the time is used up, each further file is attempted once
     /// without waiting and, if the repository is still inaccessible, fails with the same <see cref="TimeoutException"/>, which the commit or rollback reports
-    /// through <see cref="FileRepo.TransactionCompletionFailed"/> like any file it could not complete, leaving the file for the cleaner (a deletion that a
+    /// through <see cref="LegacyFileRepo.TransactionCompletionFailed"/> like any file it could not complete, leaving the file for the cleaner (a deletion that a
     /// committed delete journal records is committed, so the commit does not report it). So on a volume that has stopped answering, a commit of any number
     /// of files returns after waiting this long once. On a version 1 repository, staging a staged transaction, which writes a marker for each file it
     /// deletes, shares one wait among its files in the same way.</para>
@@ -191,19 +191,19 @@ public sealed class FileRepoOptions
     } = TimeSpan.FromSeconds(8);
 
     /// <summary>
-    /// Gets or sets the lowest format version the repository has once it is opened: a repository below it is upgraded when the <see cref="FileRepo"/>
+    /// Gets or sets the lowest format version the repository has once it is opened: a repository below it is upgraded when the <see cref="LegacyFileRepo"/>
     /// initializes, and one above it, within what this library supports, is used unchanged. Must be set: there is no default, because the right version
     /// depends on which processes and library versions use the repository.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// This is not a precondition: an older repository is upgraded, not refused. <see cref="FileRepo.FormatVersion"/> reports the version the repository
+    /// This is not a precondition: an older repository is upgraded, not refused. <see cref="LegacyFileRepo.FormatVersion"/> reports the version the repository
     /// actually has, which can be newer than this option. The library never changes the format of a repository on its own; this option is the only thing that
     /// does:</para>
     /// <list type="bullet">
-    /// <item><description><see cref="FileRepo.EnsureCreated"/> creates a new repository at this version.</description></item>
-    /// <item><description>An existing repository whose version is older is upgraded to this version when the <see cref="FileRepo"/> is initialized, which
-    /// <see cref="FileRepo.EnsureCreated"/> and <see cref="FileRepo.EnsureInitialized"/> both do, and the first operation does if neither has been called.
+    /// <item><description><see cref="LegacyFileRepo.EnsureCreated"/> creates a new repository at this version.</description></item>
+    /// <item><description>An existing repository whose version is older is upgraded to this version when the <see cref="LegacyFileRepo"/> is initialized, which
+    /// <see cref="LegacyFileRepo.EnsureCreated"/> and <see cref="LegacyFileRepo.EnsureInitialized"/> both do, and the first operation does if neither has been called.
     /// The upgrade is made while the instance holds the repository lock and before any operation runs.</description></item>
     /// <item><description>A repository whose version is newer than this option, but supported by this library, is used with full access and is not
     /// changed.</description></item>
@@ -226,7 +226,7 @@ public sealed class FileRepoOptions
     /// <para>
     /// The requirement to set this option is enforced by the compiler only. Options bound from configuration and passed through
     /// <see cref="Microsoft.Extensions.Options.IOptions{TOptions}"/> must include it as well: there is no fallback. It reads as
-    /// <see cref="RepoFormatVersion.Unspecified"/> while it is not set, and the <see cref="FileRepo"/> constructor throws an <see cref="ArgumentException"/>
+    /// <see cref="RepoFormatVersion.Unspecified"/> while it is not set, and the <see cref="LegacyFileRepo"/> constructor throws an <see cref="ArgumentException"/>
     /// that names the choices when it has not been set.</para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The value is not <see cref="RepoFormatVersion.Version1"/>, <see cref="RepoFormatVersion.Version2"/> or
@@ -250,14 +250,14 @@ public sealed class FileRepoOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// A read-only <see cref="FileRepo"/> reads a repository that another process may be using as its writer at the same time, for example a static file
+    /// A read-only <see cref="LegacyFileRepo"/> reads a repository that another process may be using as its writer at the same time, for example a static file
     /// host serving files from an application's repository, or opens a repository whose format is newer than this library supports for full access but whose
     /// <c>read-compat-version</c> is within what it supports. It takes no repository lock, never writes to the repository and runs no health checks.</para>
     /// <para>
-    /// Fetching files and variants, enumerating the repository and <see cref="FileRepo.FormatVersion"/> work as usual. Every member that would write throws
+    /// Fetching files and variants, enumerating the repository and <see cref="LegacyFileRepo.FormatVersion"/> work as usual. Every member that would write throws
     /// an <see cref="InvalidOperationException"/>: beginning a transaction, adding or retiring variants
-    /// (<see cref="FileRepo.GetOrAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/> only when it would have to
-    /// add one) and cleaning. <see cref="FileRepo.EnsureCreated"/> creates nothing: like <see cref="FileRepo.EnsureInitialized"/>, it opens an existing
+    /// (<see cref="LegacyFileRepo.GetOrAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/> only when it would have to
+    /// add one) and cleaning. <see cref="LegacyFileRepo.EnsureCreated"/> creates nothing: like <see cref="LegacyFileRepo.EnsureInitialized"/>, it opens an existing
     /// repository and throws a <see cref="DirectoryNotFoundException"/> when there is none. The repository is never upgraded, whatever
     /// <see cref="MinimumFormatVersion"/> says.</para>
     /// <para>
@@ -273,14 +273,14 @@ public sealed class FileRepoOptions
     }
 
     /// <summary>
-    /// Gets a value indicating whether the options are in use: a <see cref="FileRepo"/> checked them (see <see cref="Validate"/>) when it was constructed with
+    /// Gets a value indicating whether the options are in use: a <see cref="LegacyFileRepo"/> checked them (see <see cref="Validate"/>) when it was constructed with
     /// them, and they can no longer be changed.
     /// </summary>
     [MemberNotNullWhen(true, nameof(BaseDirectory))]
     public bool IsFrozen { get; private set; }
 
     /// <summary>
-    /// Checks the options as the <see cref="FileRepo"/> constructor does. The required <see cref="BaseDirectory"/> and <see cref="MinimumFormatVersion"/> are
+    /// Checks the options as the <see cref="LegacyFileRepo"/> constructor does. The required <see cref="BaseDirectory"/> and <see cref="MinimumFormatVersion"/> are
     /// set.
     /// </summary>
     /// <exception cref="InvalidOperationException">The options are not valid. The message lists every problem.</exception>
@@ -306,7 +306,7 @@ public sealed class FileRepoOptions
         if (MinimumFormatVersion is RepoFormatVersion.Unspecified)
         {
             problems.Add(
-                $"{nameof(FileRepoOptions)}.{nameof(MinimumFormatVersion)} must be set to {nameof(RepoFormatVersion.Version1)}, " +
+                $"FileRepoOptions.{nameof(MinimumFormatVersion)} must be set to {nameof(RepoFormatVersion.Version1)}, " +
                 $"{nameof(RepoFormatVersion.Version2)} or {nameof(RepoFormatVersion.Latest)}; {nameof(RepoFormatVersion.Version1)} keeps repositories " +
                 "compatible with FulcrumFS 1.0.x.");
         }
@@ -315,7 +315,7 @@ public sealed class FileRepoOptions
     }
 
     /// <summary>
-    /// Checks the options (see <see cref="Validate"/>) and keeps them from being changed from then on, when a <see cref="FileRepo"/> is constructed with them.
+    /// Checks the options (see <see cref="Validate"/>) and keeps them from being changed from then on, when a <see cref="LegacyFileRepo"/> is constructed with them.
     /// Options that are frozen already stay as they are.
     /// </summary>
     /// <param name="paramName">The name of the parameter that the options were passed in, which the exception names.</param>
@@ -339,7 +339,7 @@ public sealed class FileRepoOptions
         if (!value.IsValidFor(PathOptions.NoUnfriendlyNames, out string? errorMessage))
         {
             throw new ArgumentException(
-                $"{nameof(FileRepoOptions)}.{nameof(BaseDirectory)} '{value.PathDisplay}' must be a path with friendly names: {errorMessage}", paramName);
+                $"FileRepoOptions.{nameof(BaseDirectory)} '{value.PathDisplay}' must be a path with friendly names: {errorMessage}", paramName);
         }
     }
 
@@ -354,13 +354,13 @@ public sealed class FileRepoOptions
         }
     }
 
-    private static string NotSetMessage(string property) => $"{nameof(FileRepoOptions)}.{property} is not set. It is required, and has no default.";
+    private static string NotSetMessage(string property) => $"FileRepoOptions.{property} is not set. It is required, and has no default.";
 
     private static InvalidOperationException NotSet(string property) => new(NotSetMessage(property));
 
     private void EnsureNotFrozen()
     {
         if (IsFrozen)
-            throw new InvalidOperationException($"The {nameof(FileRepoOptions)} are in use by a {nameof(FileRepo)}, so they can no longer be changed.");
+            throw new InvalidOperationException("The FileRepoOptions are in use by a FileRepo, so they can no longer be changed.");
     }
 }

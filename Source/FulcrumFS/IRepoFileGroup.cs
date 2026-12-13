@@ -1,7 +1,7 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// Represents a file stored in an <see cref="IFileRepo"/> together with all of its variants.
+/// Represents a file stored in an <see cref="ILegacyFileRepo"/> together with all of its variants.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -35,7 +35,7 @@ public interface IRepoFileGroup
     /// Gets each variant alias in the group whose source data file is missing, or an empty list in a healthy repository.
     /// </summary>
     /// <remarks>
-    /// A dangling alias is corruption, and each one found is also reported through <see cref="IFileRepo.CorruptionDetected"/>. Fetching such a variant by its
+    /// A dangling alias is corruption, and each one found is also reported through <see cref="ILegacyFileRepo.CorruptionDetected"/>. Fetching such a variant by its
     /// ID throws <see cref="DanglingAliasException"/>, and adding a variant with its ID replaces it.
     /// </remarks>
     IReadOnlyList<DanglingAliasInfo> DanglingAliases { get; }

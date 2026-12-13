@@ -1,7 +1,7 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// Represents a transaction for an <see cref="IFileRepo"/>, which adds and deletes main files and is committed or rolled back as a whole.
+/// Represents a transaction for an <see cref="ILegacyFileRepo"/>, which adds and deletes main files and is committed or rolled back as a whole.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -14,19 +14,19 @@ namespace FulcrumFS;
 /// not roll it back. A transaction is disposed that way when something failed before its commit, and it cannot know whether that was before or after the
 /// application's database committed: a database commit that has taken effect on the server still throws if, for example, the connection is lost before the
 /// answer arrives. Implementations must therefore leave the files the transaction added and the files it deleted in the state that a process which ended at
-/// that point leaves them in: readable, reported as indeterminate by <see cref="IFileRepo.EnumerateFilesAsync(CancellationToken)"/>, and resolved by a
+/// that point leaves them in: readable, reported as indeterminate by <see cref="ILegacyFileRepo.EnumerateFilesAsync(CancellationToken)"/>, and resolved by a
 /// cleanup pass through the resolution callback, which keeps the files the database references and deletes the others. A pass without a callback leaves
 /// them as they are. An application that knows that its database did not commit calls <see cref="RollbackAsync(CancellationToken)"/> before the transaction
 /// is disposed, which discards them at once. Disposing a transaction that has been committed or rolled back, or that added and deleted nothing, does
 /// nothing, and disposal does not throw.</para>
 /// </remarks>
-public interface IFileRepoTransaction : IAsyncDisposable
+public interface ILegacyFileRepoTransaction : IAsyncDisposable
 {
     /// <summary>
     /// Gets the repository the transaction belongs to.
     /// </summary>
     /// <exception cref="ObjectDisposedException">The transaction has been disposed.</exception>
-    IFileRepo Repository { get; }
+    ILegacyFileRepo Repository { get; }
 
     /// <summary>
     /// Adds a new file to the repository from the specified file stream, taking the extension from the stream's file name, and processes it through the
@@ -92,7 +92,7 @@ public interface IFileRepoTransaction : IAsyncDisposable
     /// <para>
     /// Deleting a file that this transaction added discards the add. Deleting a file that this transaction has already deleted or discarded does nothing.
     /// The file stays readable until the transaction commits; afterwards, whether it can still be read until a cleanup pass depends on
-    /// <see cref="IFileRepo.DeleteMode"/>.</para>
+    /// <see cref="ILegacyFileRepo.DeleteMode"/>.</para>
     /// <para>
     /// Deleting a file that another transaction has also deleted succeeds, including when that deletion has committed and the file is pending cleanup.
     /// Implementations must make the deletions converge in every delete mode, whichever kind of transaction made them. Only a file that is gone, or never
@@ -151,14 +151,14 @@ public interface IFileRepoTransaction : IAsyncDisposable
     /// <remarks>
     /// <para>
     /// A failure to commit an individual file is not thrown: the file stays accessible in an indeterminate state for the next cleanup pass to resolve, and
-    /// the failure is reported through <see cref="IFileRepo.TransactionCompletionFailed"/>. Once this method has returned, every file of the transaction is
+    /// the failure is reported through <see cref="ILegacyFileRepo.TransactionCompletionFailed"/>. Once this method has returned, every file of the transaction is
     /// therefore committed or indeterminate, and none has been rolled back.</para>
     /// <para>
     /// What has happened when this method throws depends on the exception. An <see cref="OperationCanceledException"/> means that nothing has been
     /// committed: the transaction is still open and can be committed again. Disposing it instead does not roll it back but leaves its files indeterminate
     /// for a cleanup pass to resolve, so once the application's database has committed, pass <see cref="CancellationToken.None"/>, or a cancellation
     /// leaves to the cleanup pass what the commit would have finished. Any other exception comes from a
-    /// <see cref="IFileRepo.TransactionCompletionFailed"/> handler that threw, once every file had been attempted, or from the repository having been
+    /// <see cref="ILegacyFileRepo.TransactionCompletionFailed"/> handler that threw, once every file had been attempted, or from the repository having been
     /// disposed. Neither means that the transaction was rolled back: every file is committed or left indeterminate as above, and disposing the transaction
     /// rolls nothing back.</para>
     /// <para>
@@ -180,11 +180,11 @@ public interface IFileRepoTransaction : IAsyncDisposable
     /// <para>
     /// The files the transaction added are deleted now, and the files it deleted stay in the repository as if the transaction had not deleted them. Rolling
     /// back is how an application that knows that its database did not commit discards the transaction's files at once: disposing the transaction without
-    /// rolling it back does not discard them but leaves them indeterminate for a cleanup pass to resolve (see <see cref="IFileRepoTransaction"/>). Do not
+    /// rolling it back does not discard them but leaves them indeterminate for a cleanup pass to resolve (see <see cref="ILegacyFileRepoTransaction"/>). Do not
     /// roll back once the database commit has been attempted and its outcome is not known, or files that a committed row references are deleted.</para>
     /// <para>
     /// A failure to roll back an individual file is not thrown: the file stays accessible in an indeterminate state for the next cleanup pass to resolve, and
-    /// the failure is reported through <see cref="IFileRepo.TransactionCompletionFailed"/>.</para>
+    /// the failure is reported through <see cref="ILegacyFileRepo.TransactionCompletionFailed"/>.</para>
     /// </remarks>
     Task RollbackAsync(CancellationToken cancellationToken = default);
 }

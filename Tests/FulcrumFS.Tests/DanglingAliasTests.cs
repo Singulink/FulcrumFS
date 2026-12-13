@@ -606,7 +606,7 @@ public sealed class DanglingAliasTests
 
         // A reader of the same repository returns the variants that exist and throws once it would have to add one. Taking the alias for one that is not
         // there, on the strength of a marker that a retirement has replaced, would make it throw for a variant that exists.
-        using var reader = new FileRepo(repo.BaseDirectory, RepoFormatVersion.Latest, o => o.ReadOnly = true);
+        using var reader = new LegacyFileRepo(repo.BaseDirectory, RepoFormatVersion.Latest, o => o.ReadOnly = true);
         var corruption = TrackCorruption(reader);
         var rereads = OnSourceMissing(reader, viaGroup: false, _ => alias.Promote());
 
@@ -789,7 +789,7 @@ public sealed class DanglingAliasTests
 
     // A real 'a' with the aliases 'b' and 'c', and a retirement of 'a' that a crash interrupted right after its commit point: 'a' is retired with its data
     // file still in place, both survivors still alias it, and only a cleanup pass finishes the retirement.
-    private async Task<(FileId FileId, RepoFileInfo A, byte[] OriginalData)> AddRealWithTwoAliasesAndCrashItsRetirementAsync(FileRepo repo)
+    private async Task<(FileId FileId, RepoFileInfo A, byte[] OriginalData)> AddRealWithTwoAliasesAndCrashItsRetirementAsync(LegacyFileRepo repo)
     {
         var fileId = await AddBaseFileAsync(repo);
 
@@ -815,7 +815,7 @@ public sealed class DanglingAliasTests
     }
 
     // Adds a variant in one of the three ways, by the name of the method without its affixes.
-    private async Task<AddResult> AddAsync(FileRepo repo, FileId fileId, string variantId, string addMethod, FileProcessingPipeline pipeline)
+    private async Task<AddResult> AddAsync(LegacyFileRepo repo, FileId fileId, string variantId, string addMethod, FileProcessingPipeline pipeline)
     {
         try
         {
@@ -858,7 +858,7 @@ public sealed class DanglingAliasTests
         }
     }
 
-    private async Task<MissingSourceAlias> AddAliasWithMissingSourceAsync(FileRepo repo)
+    private async Task<MissingSourceAlias> AddAliasWithMissingSourceAsync(LegacyFileRepo repo)
     {
         var fileId = await AddBaseFileAsync(repo);
 
@@ -872,7 +872,7 @@ public sealed class DanglingAliasTests
         return new MissingSourceAlias(fileId, a.Path.ParentDirectory, a.Extension, sourceData);
     }
 
-    private static async Task<FetchResult> FetchAsync(FileRepo repo, FileId fileId, string variantId, bool viaGroup)
+    private static async Task<FetchResult> FetchAsync(LegacyFileRepo repo, FileId fileId, string variantId, bool viaGroup)
     {
         if (viaGroup)
         {
@@ -897,7 +897,7 @@ public sealed class DanglingAliasTests
     /// counts them: the fetch reads the variant's slot (or lists the group, for <paramref name="viaGroup"/>) once more than that. The repository calls the
     /// hook without a lock, so the action can change the group as a retirement that has just finished did.
     /// </summary>
-    private static StrongBox<int> OnSourceMissing(FileRepo repo, bool viaGroup, Action<int>? action = null)
+    private static StrongBox<int> OnSourceMissing(LegacyFileRepo repo, bool viaGroup, Action<int>? action = null)
     {
         var step = viaGroup ? DebugStep.GroupAliasSourceMissing : DebugStep.VariantAliasSourceMissing;
         var rereads = new StrongBox<int>();
@@ -914,7 +914,7 @@ public sealed class DanglingAliasTests
         return rereads;
     }
 
-    private static List<RepoCorruptionInfo> TrackCorruption(FileRepo repo)
+    private static List<RepoCorruptionInfo> TrackCorruption(LegacyFileRepo repo)
     {
         var captured = new List<RepoCorruptionInfo>();
 
@@ -937,7 +937,7 @@ public sealed class DanglingAliasTests
         return ms.ToArray();
     }
 
-    private async Task<FileId> AddBaseFileAsync(FileRepo repo)
+    private async Task<FileId> AddBaseFileAsync(LegacyFileRepo repo)
     {
         await using var source = File.OpenRead(_sampleDir.CombineFile("sample.jpg").PathExport);
         await using var txn = await repo.BeginTransactionAsync();
@@ -946,7 +946,7 @@ public sealed class DanglingAliasTests
         return added.FileId;
     }
 
-    private static FileRepo CreateRepo()
+    private static LegacyFileRepo CreateRepo()
     {
         var dir = _appDir.CombineDirectory("RepoRoot_DanglingAlias_" + Interlocked.Increment(ref _counter).ToString(System.Globalization.CultureInfo.InvariantCulture));
 
@@ -955,7 +955,7 @@ public sealed class DanglingAliasTests
 
         dir.Create();
 
-        var repo = new FileRepo(dir, RepoFormatVersion.Latest, options => {
+        var repo = new LegacyFileRepo(dir, RepoFormatVersion.Latest, options => {
             options.DeleteMode = DeleteMode.Immediate;
             options.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60);
         });

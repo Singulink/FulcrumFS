@@ -8,10 +8,10 @@ namespace FulcrumFS;
 /// Represents a transactional file repository stored in a local directory.
 /// </summary>
 /// <remarks>
-/// Code that only uses a repository, rather than creating and configuring it, can depend on <see cref="IFileRepo"/> instead, so that another implementation
+/// Code that only uses a repository, rather than creating and configuring it, can depend on <see cref="ILegacyFileRepo"/> instead, so that another implementation
 /// can replace this one. The members that return local types, such as <see cref="RepoFileInfo"/> with its path, implement the interface members explicitly.
 /// </remarks>
-public sealed partial class FileRepo : IFileRepo, IDisposable
+public sealed partial class LegacyFileRepo : ILegacyFileRepo, IDisposable
 {
     private readonly IAbsoluteFilePath _infoFile;
     private readonly IAbsoluteFilePath _lockFile;
@@ -53,10 +53,10 @@ public sealed partial class FileRepo : IFileRepo, IDisposable
     /// <summary>
     /// Gets the configuration options for the file repository. The returned instance is frozen and cannot be modified.
     /// </summary>
-    public FileRepoOptions Options { get; }
+    public LegacyFileRepoOptions Options { get; }
 
     /// <summary>
-    /// Gets a value indicating whether the repository was opened read-only, as configured by <see cref="FileRepoOptions.ReadOnly"/>.
+    /// Gets a value indicating whether the repository was opened read-only, as configured by <see cref="LegacyFileRepoOptions.ReadOnly"/>.
     /// </summary>
     public bool IsReadOnly => Options.ReadOnly;
 
@@ -67,8 +67,8 @@ public sealed partial class FileRepo : IFileRepo, IDisposable
     /// <remarks>
     /// <para>
     /// The value is a specific version, never <see cref="RepoFormatVersion.Latest"/>. Once the repository is open it is at least
-    /// <see cref="FileRepoOptions.MinimumFormatVersion"/>, and it is higher when the repository already had a newer version, which is not changed. In
-    /// <see cref="FileRepoOptions.ReadOnly"/> mode, which never upgrades, it can also be lower than the option, or a version this library only supports for
+    /// <see cref="LegacyFileRepoOptions.MinimumFormatVersion"/>, and it is higher when the repository already had a newer version, which is not changed. In
+    /// <see cref="LegacyFileRepoOptions.ReadOnly"/> mode, which never upgrades, it can also be lower than the option, or a version this library only supports for
     /// reading, which is then not a defined <see cref="RepoFormatVersion"/> value.</para>
     /// <para>
     /// On a version 1 repository, transactions record their deletions with per-file markers instead of a delete journal, with the same behavior.</para>
@@ -93,12 +93,12 @@ public sealed partial class FileRepo : IFileRepo, IDisposable
 
     /// <summary>
     /// Gets a value indicating whether background health checks are currently running (test-only). They run while the repository is being accessed and
-    /// stop once it has been idle for <see cref="FileRepoOptions.HealthCheckInterval"/>.
+    /// stop once it has been idle for <see cref="LegacyFileRepoOptions.HealthCheckInterval"/>.
     /// </summary>
     internal bool HealthChecksActive => _healthChecksActive;
 
     /// <summary>
-    /// Gets the base directory of the repository, as configured by <see cref="FileRepoOptions.BaseDirectory"/>.
+    /// Gets the base directory of the repository, as configured by <see cref="LegacyFileRepoOptions.BaseDirectory"/>.
     /// </summary>
     public IAbsoluteDirectoryPath BaseDirectory { get; }
 
@@ -108,17 +108,17 @@ public sealed partial class FileRepo : IFileRepo, IDisposable
     public IAbsoluteDirectoryPath FilesDirectory => _fs.FilesDirectory;
 
     /// <summary>
-    /// Gets the mode in which deletions take physical effect, as configured by <see cref="FileRepoOptions.DeleteMode"/>.
+    /// Gets the mode in which deletions take physical effect, as configured by <see cref="LegacyFileRepoOptions.DeleteMode"/>.
     /// </summary>
     public DeleteMode DeleteMode => Options.DeleteMode;
 
     /// <summary>
-    /// Gets the algorithm the repository uses to generate file IDs, as configured by <see cref="FileRepoOptions.FileIdMode"/>.
+    /// Gets the algorithm the repository uses to generate file IDs, as configured by <see cref="LegacyFileRepoOptions.FileIdMode"/>.
     /// </summary>
     public FileIdMode FileIdMode => Options.FileIdMode;
 
     /// <summary>
-    /// Occurs when a transaction-completion step (commit or rollback) fails. The handler receives a <see cref="RepoTransactionCompletionFailureInfo"/> carrying
+    /// Occurs when a transaction-completion step (commit or rollback) fails. The handler receives a <see cref="LegacyRepoTransactionCompletionFailureInfo"/> carrying
     /// the operation that failed and the underlying exception, and can be used to log errors or perform custom error handling.
     /// </summary>
     /// <remarks>
@@ -126,7 +126,7 @@ public sealed partial class FileRepo : IFileRepo, IDisposable
     /// This event fires only for failures of the final commit or rollback step itself, not for in-flight exceptions raised while operating on the
     /// transaction (validation errors, processor failures, etc., which surface directly to the calling code).</para>
     /// <para>
-    /// If multiple errors occurred during the completion step, <see cref="RepoTransactionCompletionFailureInfo.Exception"/> will be an
+    /// If multiple errors occurred during the completion step, <see cref="LegacyRepoTransactionCompletionFailureInfo.Exception"/> will be an
     /// <see cref="AggregateException"/>.</para>
     /// <para>
     /// Exceptions are not thrown automatically for completion-step failures since the affected files (added during commit or scheduled for deletion during
@@ -135,8 +135,8 @@ public sealed partial class FileRepo : IFileRepo, IDisposable
     /// <para>
     /// The event is raised once the commit or rollback has done all it can, and the handlers are awaited in turn. An exception that a handler throws
     /// therefore propagates from the commit or rollback call after the fact and undoes nothing, and it keeps the handlers subscribed after it from being
-    /// called. A caller that sees one from <see cref="FileRepoTransaction.CommitAsync(CancellationToken)"/> or
-    /// <see cref="FileRepoStage.CommitAsync(CancellationToken)"/> must not conclude that the transaction was not committed or was rolled back: every file
+    /// called. A caller that sees one from <see cref="LegacyFileRepoTransaction.CommitAsync(CancellationToken)"/> or
+    /// <see cref="LegacyFileRepoStage.CommitAsync(CancellationToken)"/> must not conclude that the transaction was not committed or was rolled back: every file
     /// of it is committed or left indeterminate, stays accessible, and is not rolled back when the transaction is disposed.</para>
     /// </remarks>
     public event RepoTransactionCompletionFailedHandler? TransactionCompletionFailed;
@@ -156,15 +156,15 @@ public sealed partial class FileRepo : IFileRepo, IDisposable
     public event RepoCorruptionHandler? CorruptionDetected;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="FileRepo"/> class with the specified options.
+    /// Initializes a new instance of the <see cref="LegacyFileRepo"/> class with the specified options.
     /// </summary>
     /// <remarks>
-    /// The options are checked (see <see cref="FileRepoOptions.Validate"/>) and frozen (see <see cref="FileRepoOptions.IsFrozen"/>), after which they can't be
+    /// The options are checked (see <see cref="LegacyFileRepoOptions.Validate"/>) and frozen (see <see cref="LegacyFileRepoOptions.IsFrozen"/>), after which they can't be
     /// changed.
     /// </remarks>
     /// <exception cref="ArgumentException">The options are not valid, such as when the base directory or the minimum format version is not set. The message
     /// lists every problem.</exception>
-    public FileRepo(FileRepoOptions options)
+    public LegacyFileRepo(LegacyFileRepoOptions options)
     {
         // The required properties can be unset in options that were not created in code, for example bound from configuration. There is no fallback for the
         // minimum format version: the right version depends on which processes use the repository, so the application has to choose it.
@@ -183,34 +183,34 @@ public sealed partial class FileRepo : IFileRepo, IDisposable
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="FileRepo"/> class with the specified options.
+    /// Initializes a new instance of the <see cref="LegacyFileRepo"/> class with the specified options.
     /// </summary>
     /// <exception cref="ArgumentException">The options are not valid, such as when the base directory or the minimum format version is not set. The message
     /// lists every problem.</exception>
-    public FileRepo(IOptions<FileRepoOptions> options) : this(options.Value) { }
+    public LegacyFileRepo(IOptions<LegacyFileRepoOptions> options) : this(options.Value) { }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="FileRepo"/> class with the specified base directory, minimum format version and optional configuration
+    /// Initializes a new instance of the <see cref="LegacyFileRepo"/> class with the specified base directory, minimum format version and optional configuration
     /// action.
     /// </summary>
     /// <param name="baseDirectory">The base directory for the file repository. Must be an existing directory in the file system.</param>
     /// <param name="minimumFormatVersion">The lowest format version the repository has once it is opened: a new repository is created at it and an older one
-    /// is upgraded to it; see <see cref="FileRepoOptions.MinimumFormatVersion"/>.</param>
+    /// is upgraded to it; see <see cref="LegacyFileRepoOptions.MinimumFormatVersion"/>.</param>
     /// <param name="configure">An optional action that configures additional options.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="minimumFormatVersion"/> is not <see cref="RepoFormatVersion.Version1"/>,
     /// <see cref="RepoFormatVersion.Version2"/> or <see cref="RepoFormatVersion.Latest"/>, or an option that <paramref name="configure"/> sets is out of
     /// range.</exception>
     /// <exception cref="ArgumentException"><paramref name="baseDirectory"/>, or a base directory that <paramref name="configure"/> sets, has a name that is
-    /// not friendly (see <see cref="FileRepoOptions.BaseDirectory"/>).</exception>
-    public FileRepo(IAbsoluteDirectoryPath baseDirectory, RepoFormatVersion minimumFormatVersion, Action<FileRepoOptions>? configure = null)
+    /// not friendly (see <see cref="LegacyFileRepoOptions.BaseDirectory"/>).</exception>
+    public LegacyFileRepo(IAbsoluteDirectoryPath baseDirectory, RepoFormatVersion minimumFormatVersion, Action<LegacyFileRepoOptions>? configure = null)
         : this(BuildOptions(baseDirectory, minimumFormatVersion, configure)) { }
 
-    private static FileRepoOptions BuildOptions(
+    private static LegacyFileRepoOptions BuildOptions(
         IAbsoluteDirectoryPath baseDirectory,
         RepoFormatVersion minimumFormatVersion,
-        Action<FileRepoOptions>? configure)
+        Action<LegacyFileRepoOptions>? configure)
     {
-        var options = new FileRepoOptions(baseDirectory, minimumFormatVersion);
+        var options = new LegacyFileRepoOptions(baseDirectory, minimumFormatVersion);
         configure?.Invoke(options);
         return options;
     }
@@ -222,19 +222,19 @@ public sealed partial class FileRepo : IFileRepo, IDisposable
     /// </summary>
     /// <remarks>
     /// <para>If the base directory does not exist or is empty, it is created as a FulcrumFS repository with the format version configured by
-    /// <see cref="FileRepoOptions.MinimumFormatVersion"/>.</para>
+    /// <see cref="LegacyFileRepoOptions.MinimumFormatVersion"/>.</para>
     /// <para>If the base directory contains an existing FulcrumFS repository (identified by the presence of the <see cref="FileRepoPaths.InfoFileName"/>
     /// marker file), any missing required subdirectories are restored. Foreign files and folders alongside the repository are left untouched.</para>
     /// <para>If the base directory exists, contains foreign content, and is not already a FulcrumFS repository, an exception is thrown rather than initializing
     /// the directory as a repository.</para>
     /// <para>The instance is then initialized: it acquires the repository lock, which it holds until it is disposed, and upgrades a repository with an older
-    /// format version than <see cref="FileRepoOptions.MinimumFormatVersion"/> to that version, so the repository is at least at that version and
+    /// format version than <see cref="LegacyFileRepoOptions.MinimumFormatVersion"/> to that version, so the repository is at least at that version and
     /// <see cref="FormatVersion"/> reports the version it has. Like <see cref="EnsureInitialized"/>, this method does not wait for the lock: if another
     /// instance holds the repository, it throws an <see cref="IOException"/>. This is what an overlapped restart looks like, since the previous process holds
     /// the lock until it exits, and waiting would not help because that process may hold it for minutes: do not restart a process that owns a repository with
     /// overlap, or open the repository lazily on first use rather than at startup. <see cref="EnsureInitialized"/> is the variant that throws a
     /// <see cref="DirectoryNotFoundException"/> instead of creating a repository that does not exist. Both methods can be called any number of times.</para>
-    /// <para>In <see cref="FileRepoOptions.ReadOnly"/> mode this method behaves exactly as <see cref="EnsureInitialized"/>: an existing repository is verified
+    /// <para>In <see cref="LegacyFileRepoOptions.ReadOnly"/> mode this method behaves exactly as <see cref="EnsureInitialized"/>: an existing repository is verified
     /// and opened without a lock, nothing is created, repaired or upgraded, and a <see cref="DirectoryNotFoundException"/> is thrown if the repository does
     /// not exist.</para>
     /// </remarks>
@@ -260,24 +260,24 @@ public sealed partial class FileRepo : IFileRepo, IDisposable
 
     /// <summary>
     /// Initializes this instance on an existing repository: verifies it, acquires the repository lock and upgrades it to
-    /// <see cref="FileRepoOptions.MinimumFormatVersion"/> if it is older. Unlike <see cref="EnsureCreated"/>, this method does not create a repository that
+    /// <see cref="LegacyFileRepoOptions.MinimumFormatVersion"/> if it is older. Unlike <see cref="EnsureCreated"/>, this method does not create a repository that
     /// does not exist.
     /// </summary>
     /// <remarks>
     /// <para>
     /// Repository operations initialize the repository too, so calling this method (or <see cref="EnsureCreated"/>) is only needed to verify the repository,
     /// acquire its lock and make any format upgrade up front. It does not wait for the lock: if another instance holds the repository, it throws an
-    /// <see cref="IOException"/>, while an operation retries for up to <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/> and then throws a
+    /// <see cref="IOException"/>, while an operation retries for up to <see cref="LegacyFileRepoOptions.MaxAccessWaitOrRetryTime"/> and then throws a
     /// <see cref="TimeoutException"/>. The <see cref="IOException"/> is what an overlapped restart looks like, since the previous process holds the lock until
     /// it exits, and waiting would not help because that process may hold it for minutes: do not restart a process that owns a repository with overlap, or
     /// open the repository lazily on first use rather than at startup. Calling it again on an initialized instance does nothing.</para>
     /// <para>
-    /// If the repository has an older format version than <see cref="FileRepoOptions.MinimumFormatVersion"/>, initializing it upgrades it to that version
+    /// If the repository has an older format version than <see cref="LegacyFileRepoOptions.MinimumFormatVersion"/>, initializing it upgrades it to that version
     /// while holding the repository lock: the info file is replaced in one atomic step and flushed to disk, keeping the time the repository was created.
     /// After that, older versions of FulcrumFS refuse to open or clean the repository. A repository with the configured version or a newer one is not
     /// changed.</para>
     /// <para>
-    /// In <see cref="FileRepoOptions.ReadOnly"/> mode no lock is acquired: the repository's <c>read-compat-version</c> and structure are verified once, and
+    /// In <see cref="LegacyFileRepoOptions.ReadOnly"/> mode no lock is acquired: the repository's <c>read-compat-version</c> and structure are verified once, and
     /// nothing is written or upgraded.</para>
     /// </remarks>
     /// <exception cref="DirectoryNotFoundException">The configured base directory is not a FulcrumFS repository or is missing required structure.</exception>
@@ -348,7 +348,7 @@ public sealed partial class FileRepo : IFileRepo, IDisposable
     }
 
     /// <summary>
-    /// Ensures that the repository is initialized and accessible, waiting for access for up to <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/> from
+    /// Ensures that the repository is initialized and accessible, waiting for access for up to <see cref="LegacyFileRepoOptions.MaxAccessWaitOrRetryTime"/> from
     /// the start of the call, or for no longer than what is left of <paramref name="waitBudget"/> if one is specified, and then throws a
     /// <see cref="TimeoutException"/>.
     /// </summary>
@@ -448,7 +448,7 @@ public sealed partial class FileRepo : IFileRepo, IDisposable
 
     /// <summary>
     /// Timer callback: probes the repository volume and, on failure, releases the lock stream so that the next repository operation re-initializes the
-    /// repository (waiting up to <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/>). The probe runs outside the state lock so a slow volume never
+    /// repository (waiting up to <see cref="LegacyFileRepoOptions.MaxAccessWaitOrRetryTime"/>). The probe runs outside the state lock so a slow volume never
     /// blocks operations, and the timer is re-armed only once the probe has finished so probes never overlap. Once the repository has been idle for the
     /// interval the timer stops instead; the next access probes inline and re-arms it.
     /// </summary>
@@ -543,7 +543,7 @@ public sealed partial class FileRepo : IFileRepo, IDisposable
 
     /// <summary>
     /// MUST BE CALLED WITHIN A STATE SYNC LOCK. Acquires the repository lock, verifies the repository structure exists, upgrades the format of a repository
-    /// that is older than <see cref="FileRepoOptions.MinimumFormatVersion"/>, then prepares per-session state. Does not create the repository:
+    /// that is older than <see cref="LegacyFileRepoOptions.MinimumFormatVersion"/>, then prepares per-session state. Does not create the repository:
     /// <see cref="EnsureCreated"/> creates it first if needed.
     /// </summary>
     /// <remarks>
@@ -642,7 +642,7 @@ public sealed partial class FileRepo : IFileRepo, IDisposable
     }
 
     /// <summary>
-    /// Gets the format version that a new repository is created at and an older one is upgraded to: <see cref="FileRepoOptions.MinimumFormatVersion"/>, with
+    /// Gets the format version that a new repository is created at and an older one is upgraded to: <see cref="LegacyFileRepoOptions.MinimumFormatVersion"/>, with
     /// <see cref="RepoFormatVersion.Latest"/> resolved to the newest version this library supports.
     /// </summary>
     private int TargetFormatVersion =>

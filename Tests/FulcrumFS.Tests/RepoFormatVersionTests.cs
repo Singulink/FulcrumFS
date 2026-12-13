@@ -25,13 +25,13 @@ public sealed class RepoFormatVersionTests
     [TestMethod]
     public void MinimumFormatVersionOption_RejectsUndefinedValues_AndIsFrozen()
     {
-        var options = new FileRepoOptions(NewRepoDir(), RepoFormatVersion.Version1);
+        var options = new LegacyFileRepoOptions(NewRepoDir(), RepoFormatVersion.Version1);
         options.MinimumFormatVersion.ShouldBe(RepoFormatVersion.Version1);
 
         Should.Throw<ArgumentOutOfRangeException>(() => options.MinimumFormatVersion = 0);
         Should.Throw<ArgumentOutOfRangeException>(() => options.MinimumFormatVersion = (RepoFormatVersion)(-2));
         Should.Throw<ArgumentOutOfRangeException>(() => options.MinimumFormatVersion = (RepoFormatVersion)(RepoInfoFile.SupportedVersion + 1));
-        Should.Throw<ArgumentOutOfRangeException>(() => new FileRepoOptions(NewRepoDir(), 0));
+        Should.Throw<ArgumentOutOfRangeException>(() => new LegacyFileRepoOptions(NewRepoDir(), 0));
         options.MinimumFormatVersion.ShouldBe(RepoFormatVersion.Version1);
 
         // Latest orders above every real version.
@@ -39,7 +39,7 @@ public sealed class RepoFormatVersionTests
         Enum.GetValues<RepoFormatVersion>().Max().ShouldBe(RepoFormatVersion.Latest);
 
         options.MinimumFormatVersion = RepoFormatVersion.Version2;
-        using var repo = new FileRepo(options);
+        using var repo = new LegacyFileRepo(options);
 
         Should.Throw<InvalidOperationException>(() => options.MinimumFormatVersion = RepoFormatVersion.Version1);
         repo.Options.MinimumFormatVersion.ShouldBe(RepoFormatVersion.Version2);
@@ -49,7 +49,7 @@ public sealed class RepoFormatVersionTests
     public void MinimumFormatVersionOption_NeverSet_RepositoryConstructionThrows_NamingTheOption()
     {
         // The property is required in code, but options bound from configuration are created without it, as here.
-        var options = Activator.CreateInstance<FileRepoOptions>();
+        var options = Activator.CreateInstance<LegacyFileRepoOptions>();
         options.BaseDirectory = NewRepoDir();
         ((int)options.MinimumFormatVersion).ShouldBe(0);
 
@@ -57,11 +57,11 @@ public sealed class RepoFormatVersionTests
         const string message =
             "FileRepoOptions.MinimumFormatVersion must be set to Version1, Version2 or Latest; Version1 keeps repositories compatible with FulcrumFS 1.0.x.";
 
-        var ex = Should.Throw<ArgumentException>(() => new FileRepo(options));
+        var ex = Should.Throw<ArgumentException>(() => new LegacyFileRepo(options));
         ex.ParamName.ShouldBe("options");
         ex.Message.ShouldStartWith(message);
 
-        ex = Should.Throw<ArgumentException>(() => new FileRepo(Microsoft.Extensions.Options.Options.Create(options)));
+        ex = Should.Throw<ArgumentException>(() => new LegacyFileRepo(Microsoft.Extensions.Options.Options.Create(options)));
         ex.ParamName.ShouldBe("options");
         ex.Message.ShouldStartWith(message);
     }
@@ -74,7 +74,7 @@ public sealed class RepoFormatVersionTests
     public void NewRepository_VersionOne_InfoFileIsWrittenAsFulcrumFS10xWroteIt()
     {
         var repoDir = NewRepoDir();
-        var repo = new FileRepo(repoDir, RepoFormatVersion.Version1);
+        var repo = new LegacyFileRepo(repoDir, RepoFormatVersion.Version1);
 
         try
         {
@@ -111,7 +111,7 @@ public sealed class RepoFormatVersionTests
     public void NewRepository_VersionTwoOrLatest_InfoFileDeclaresVersionTwo_WithCompatVersionsAndCreationTime(RepoFormatVersion formatVersion)
     {
         var repoDir = NewRepoDir();
-        var repo = new FileRepo(repoDir, formatVersion);
+        var repo = new LegacyFileRepo(repoDir, formatVersion);
 
         try
         {
@@ -144,7 +144,7 @@ public sealed class RepoFormatVersionTests
     public void NewRepository_EnsureCreated_OpensIt_HoldingTheLock_WithItsFormatVersionKnown()
     {
         var repoDir = NewRepoDir();
-        var repo = new FileRepo(repoDir, RepoFormatVersion.Version1);
+        var repo = new LegacyFileRepo(repoDir, RepoFormatVersion.Version1);
 
         try
         {
@@ -173,10 +173,10 @@ public sealed class RepoFormatVersionTests
     public void EnsureCreated_WhileAnotherInstanceHoldsTheRepository_ThrowsIOExceptionAtOnce_AsEnsureInitializedDoes()
     {
         var repoDir = NewRepoDir();
-        var first = new FileRepo(repoDir, RepoFormatVersion.Version2);
+        var first = new LegacyFileRepo(repoDir, RepoFormatVersion.Version2);
 
         // A long wait, so that a retry like the one operations make would show as a TimeoutException after a minute instead of the IOException.
-        var second = new FileRepo(repoDir, RepoFormatVersion.Version2, o => o.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60));
+        var second = new LegacyFileRepo(repoDir, RepoFormatVersion.Version2, o => o.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60));
 
         try
         {
@@ -207,7 +207,7 @@ public sealed class RepoFormatVersionTests
     [TestMethod]
     public void FormatVersion_BeforeTheRepositoryIsOpened_Throws()
     {
-        using var repo = new FileRepo(NewRepoDir(), RepoFormatVersion.Version1);
+        using var repo = new LegacyFileRepo(NewRepoDir(), RepoFormatVersion.Version1);
         Should.Throw<InvalidOperationException>(() => repo.FormatVersion);
     }
 
@@ -220,7 +220,7 @@ public sealed class RepoFormatVersionTests
     {
         var repoDir = NewVersionOneRepoDir();
         byte[] hash = HashInfo(repoDir);
-        var repo = new FileRepo(repoDir, RepoFormatVersion.Version1);
+        var repo = new LegacyFileRepo(repoDir, RepoFormatVersion.Version1);
 
         try
         {
@@ -248,7 +248,7 @@ public sealed class RepoFormatVersionTests
     {
         var repoDir = NewVersionOneRepoDir();
         var tempFile = UpgradeTempFile(repoDir);
-        var repo = new FileRepo(repoDir, formatVersion);
+        var repo = new LegacyFileRepo(repoDir, formatVersion);
 
         try
         {
@@ -283,7 +283,7 @@ public sealed class RepoFormatVersionTests
     {
         var repoDir = NewVersionOneRepoDir();
         var tempFile = UpgradeTempFile(repoDir);
-        var repo = new FileRepo(repoDir, formatVersion);
+        var repo = new LegacyFileRepo(repoDir, formatVersion);
 
         try
         {
@@ -317,7 +317,7 @@ public sealed class RepoFormatVersionTests
     public async Task VersionOneRepository_VersionTwoOrLatest_IsUpgradedByTheFirstOperation(RepoFormatVersion formatVersion)
     {
         var repoDir = NewVersionOneRepoDir();
-        var repo = new FileRepo(repoDir, formatVersion);
+        var repo = new LegacyFileRepo(repoDir, formatVersion);
 
         try
         {
@@ -340,7 +340,7 @@ public sealed class RepoFormatVersionTests
     public void VersionOneRepository_HeldByAnotherInstance_IsNotUpgradedUntilThisInstanceGetsTheLock()
     {
         var repoDir = NewVersionOneRepoDir();
-        var repo = new FileRepo(repoDir, RepoFormatVersion.Version2);
+        var repo = new LegacyFileRepo(repoDir, RepoFormatVersion.Version2);
 
         try
         {
@@ -366,7 +366,7 @@ public sealed class RepoFormatVersionTests
     {
         var repoDir = NewVersionOneRepoDir();
         File.WriteAllText(UpgradeTempFile(repoDir).PathExport, "version=2\nread-comp");
-        var repo = new FileRepo(repoDir, RepoFormatVersion.Version2);
+        var repo = new LegacyFileRepo(repoDir, RepoFormatVersion.Version2);
 
         try
         {
@@ -386,11 +386,11 @@ public sealed class RepoFormatVersionTests
     {
         var repoDir = NewRepoDir();
 
-        using (var creator = new FileRepo(repoDir, RepoFormatVersion.Version2))
+        using (var creator = new LegacyFileRepo(repoDir, RepoFormatVersion.Version2))
             creator.EnsureCreated();
 
         byte[] hash = HashInfo(repoDir);
-        var repo = new FileRepo(repoDir, RepoFormatVersion.Version1);
+        var repo = new LegacyFileRepo(repoDir, RepoFormatVersion.Version1);
 
         try
         {
@@ -424,7 +424,7 @@ public sealed class RepoFormatVersionTests
     public async Task VersionOneRepositoryWrittenByFulcrumFS10x_StagedTransaction_UsesPerFileMarkers(DeleteMode deleteMode)
     {
         var repoDir = NewVersionOneRepoDir();
-        var repo = new FileRepo(repoDir, RepoFormatVersion.Version1, o => o.DeleteMode = deleteMode);
+        var repo = new LegacyFileRepo(repoDir, RepoFormatVersion.Version1, o => o.DeleteMode = deleteMode);
 
         try
         {
@@ -473,11 +473,11 @@ public sealed class RepoFormatVersionTests
     {
         var repoDir = NewRepoDir();
 
-        using (var creator = new FileRepo(repoDir, RepoFormatVersion.Version1))
+        using (var creator = new LegacyFileRepo(repoDir, RepoFormatVersion.Version1))
             creator.EnsureCreated();
 
         WriteInfo(repoDir, content);
-        var repo = new FileRepo(repoDir, RepoFormatVersion.Version2);
+        var repo = new LegacyFileRepo(repoDir, RepoFormatVersion.Version2);
 
         try
         {
@@ -500,14 +500,14 @@ public sealed class RepoFormatVersionTests
         var repoDir = NewRepoDir();
         FileId fileId;
 
-        using (var creator = new FileRepo(repoDir, RepoFormatVersion.Version1))
+        using (var creator = new LegacyFileRepo(repoDir, RepoFormatVersion.Version1))
         {
             creator.EnsureCreated();
             fileId = await AddSampleFileAsync(creator);
         }
 
         WriteInfo(repoDir, content);
-        var repo = new FileRepo(repoDir, RepoFormatVersion.Latest, o => o.ReadOnly = true);
+        var repo = new LegacyFileRepo(repoDir, RepoFormatVersion.Latest, o => o.ReadOnly = true);
 
         try
         {
@@ -532,11 +532,11 @@ public sealed class RepoFormatVersionTests
     {
         var repoDir = NewRepoDir();
 
-        using (var creator = new FileRepo(repoDir, RepoFormatVersion.Version1))
+        using (var creator = new LegacyFileRepo(repoDir, RepoFormatVersion.Version1))
             creator.EnsureCreated();
 
         WriteInfo(repoDir, content);
-        var repo = new FileRepo(repoDir, RepoFormatVersion.Latest, o => o.ReadOnly = true);
+        var repo = new LegacyFileRepo(repoDir, RepoFormatVersion.Latest, o => o.ReadOnly = true);
 
         try
         {
@@ -560,10 +560,10 @@ public sealed class RepoFormatVersionTests
 
         FileId fileId;
 
-        using (var writer = new FileRepo(repoDir, RepoFormatVersion.Version1))
+        using (var writer = new LegacyFileRepo(repoDir, RepoFormatVersion.Version1))
             fileId = await AddSampleFileAsync(writer);
 
-        var repo = new FileRepo(repoDir, formatVersion, o => o.ReadOnly = true);
+        var repo = new LegacyFileRepo(repoDir, formatVersion, o => o.ReadOnly = true);
 
         try
         {
@@ -630,7 +630,7 @@ public sealed class RepoFormatVersionTests
         var repoDir = NewRepoDir();
         FileId fileId;
 
-        using (var repo = new FileRepo(repoDir, RepoFormatVersion.Version1, o => o.DeleteMode = DeleteMode.DeferredUntilClean))
+        using (var repo = new LegacyFileRepo(repoDir, RepoFormatVersion.Version1, o => o.DeleteMode = DeleteMode.DeferredUntilClean))
         {
             repo.EnsureCreated();
             fileId = await AddSampleFileAsync(repo);
@@ -648,7 +648,7 @@ public sealed class RepoFormatVersionTests
         return (repoDir, fileDir);
     }
 
-    private async Task<FileId> AddSampleFileAsync(FileRepo repo)
+    private async Task<FileId> AddSampleFileAsync(LegacyFileRepo repo)
     {
         await using var source = File.OpenRead(_sampleDir.CombineFile("sample.jpg").PathExport);
         await using var txn = await repo.BeginTransactionAsync();
@@ -666,7 +666,7 @@ public sealed class RepoFormatVersionTests
     {
         var repoDir = NewRepoDir();
 
-        using (var creator = new FileRepo(repoDir, RepoFormatVersion.Version1))
+        using (var creator = new LegacyFileRepo(repoDir, RepoFormatVersion.Version1))
             creator.EnsureCreated();
 
         WriteInfo(repoDir, VersionOneContent);

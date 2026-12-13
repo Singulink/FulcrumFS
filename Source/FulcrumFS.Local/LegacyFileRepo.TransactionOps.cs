@@ -5,7 +5,7 @@ namespace FulcrumFS;
 /// <content>
 /// Contains the implementations of transaction-related functionality for the file repository.
 /// </content>
-partial class FileRepo
+partial class LegacyFileRepo
 {
     /// <summary>
     /// The number of deletions from which the deferred commit of an ordinary transaction records them in one committed delete journal instead of a delete
@@ -24,7 +24,7 @@ partial class FileRepo
     /// that starts at <see cref="MarkerInUseFirstRetryDelay"/> and doubles (10, 20, 40, 80 and 160 ms, then what remains of the 500 ms): an attempt costs
     /// one failed open, and the wait is normally over after the first one or two. The wait is short because it cannot always end: a caller that deletes,
     /// from a second transaction, a file that its own open transaction added waits for itself, and should hear so soon. The length of the wait is also
-    /// stated in the documentation of <see cref="FileRepoTransaction.DeleteAsync(FileId, CancellationToken)"/> and in the article on deleting files, which a
+    /// stated in the documentation of <see cref="LegacyFileRepoTransaction.DeleteAsync(FileId, CancellationToken)"/> and in the article on deleting files, which a
     /// change of it has to follow.
     /// </remarks>
     internal static readonly TimeSpan MarkerInUseMaxWait = TimeSpan.FromMilliseconds(500);
@@ -65,28 +65,28 @@ partial class FileRepo
     /// Begins a new transaction for the file repository, allowing changes to be committed or rolled back.
     /// </summary>
     /// <exception cref="InvalidOperationException">The repository was opened read-only.</exception>
-    public async ValueTask<FileRepoTransaction> BeginTransactionAsync()
+    public async ValueTask<LegacyFileRepoTransaction> BeginTransactionAsync()
     {
         ThrowIfReadOnly();
         await EnsureInitializedAsync().ConfigureAwait(false);
-        return new FileRepoTransaction(this);
+        return new LegacyFileRepoTransaction(this);
     }
 
     /// <summary>
     /// Begins a new staged transaction for the file repository: a transaction that records all of its deletions in a single journal file, for application
-    /// transactions that delete many files. It is committed in two calls, <see cref="FileRepoStagedTransaction.StageAsync(CancellationToken)"/> before the
-    /// application commits its database and <see cref="FileRepoStage.CommitAsync(CancellationToken)"/> after.
+    /// transactions that delete many files. It is committed in two calls, <see cref="LegacyFileRepoStagedTransaction.StageAsync(CancellationToken)"/> before the
+    /// application commits its database and <see cref="LegacyFileRepoStage.CommitAsync(CancellationToken)"/> after.
     /// </summary>
     /// <remarks>
-    /// See <see cref="FileRepoStagedTransaction"/> for when to use a staged transaction instead of one started with <see cref="BeginTransactionAsync"/>, and
+    /// See <see cref="LegacyFileRepoStagedTransaction"/> for when to use a staged transaction instead of one started with <see cref="BeginTransactionAsync"/>, and
     /// for how it records its deletions on a version 1 repository, which has no journals.
     /// </remarks>
     /// <exception cref="InvalidOperationException">The repository was opened read-only.</exception>
-    public async ValueTask<FileRepoStagedTransaction> BeginStagedTransactionAsync()
+    public async ValueTask<LegacyFileRepoStagedTransaction> BeginStagedTransactionAsync()
     {
         ThrowIfReadOnly();
         await EnsureInitializedAsync().ConfigureAwait(false);
-        return new FileRepoStagedTransaction(this);
+        return new LegacyFileRepoStagedTransaction(this);
     }
 
     internal async Task<(RepoFileGroupInfo Result, IAsyncDisposable IndeterminateMarker)> TxnAddAsync(
@@ -433,7 +433,7 @@ partial class FileRepo
     }
 
     /// <summary>
-    /// Commits the deletion of a file according to the repository's <see cref="FileRepoOptions.DeleteMode"/>: releases the transaction's handle on the file's
+    /// Commits the deletion of a file according to the repository's <see cref="LegacyFileRepoOptions.DeleteMode"/>: releases the transaction's handle on the file's
     /// indeterminate marker, and records or carries out the deletion, which removes the marker, as one step under the file's lock.
     /// </summary>
     /// <remarks>
@@ -657,7 +657,7 @@ partial class FileRepo
         if (TransactionCompletionFailed is not { } handler)
             return;
 
-        var failure = new RepoTransactionCompletionFailureInfo(operation, ex);
+        var failure = new LegacyRepoTransactionCompletionFailureInfo(operation, ex);
 
         if (handler.HasSingleTarget)
         {
@@ -686,7 +686,7 @@ partial class FileRepo
     /// moment it is opened until it is disposed. Disposing it is what takes the deletion out of the count, so the count is right whichever way a transaction
     /// lets go of the handle: by finishing the deletion, or by releasing what it still holds when it is disposed without having finished.
     /// </summary>
-    private sealed class PendingDeleteMarker(FileRepo repository, FileId fileId, IAsyncDisposable handle) : IAsyncDisposable
+    private sealed class PendingDeleteMarker(LegacyFileRepo repository, FileId fileId, IAsyncDisposable handle) : IAsyncDisposable
     {
         private IAsyncDisposable? _handle = handle;
 

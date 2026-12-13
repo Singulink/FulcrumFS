@@ -5,7 +5,7 @@ namespace FulcrumFS;
 /// <content>
 /// Contains the implementation of repository enumeration for the file repository.
 /// </content>
-partial class FileRepo
+partial class LegacyFileRepo
 {
     /// <summary>
     /// Enumerates every file group in the repository. Intended for recovery and audit tooling.

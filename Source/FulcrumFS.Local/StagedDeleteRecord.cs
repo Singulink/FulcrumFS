@@ -1,14 +1,14 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// The durable record of the deletions of a staged <see cref="FileRepoStagedTransaction"/>, written when the transaction is staged and held open until it has
+/// The durable record of the deletions of a staged <see cref="LegacyFileRepoStagedTransaction"/>, written when the transaction is staged and held open until it has
 /// committed or rolled back. Not thread-safe: the owning transaction serializes every call through its own lock.
 /// </summary>
 /// <remarks>
 /// <para>
 /// On a repository whose format has delete journals, the record is one journal listing every deletion, committed by a single rename. A version 1 repository
 /// must not contain journals, so there the record is the indeterminate marker of each deleted file, written, flushed and held exactly as an ordinary
-/// <see cref="FileRepoTransaction"/> does, and each deletion is committed or rolled back the way an ordinary transaction does it. The guarantees are the same
+/// <see cref="LegacyFileRepoTransaction"/> does, and each deletion is committed or rolled back the way an ordinary transaction does it. The guarantees are the same
 /// either way; the markers cost a flush and a file handle per file.</para>
 /// <para>
 /// Holding the record open is what keeps the cleaner from resolving its files while the transaction can still commit or roll back. Releasing it without
@@ -20,7 +20,7 @@ internal abstract class StagedDeleteRecord : IAsyncDisposable
     /// <summary>
     /// Creates a record over a staged delete journal that lists the specified files.
     /// </summary>
-    public static StagedDeleteRecord FromJournal(FileRepo repository, RepoFileSystem.DeleteJournal journal, IReadOnlyCollection<FileId> fileIds) =>
+    public static StagedDeleteRecord FromJournal(LegacyFileRepo repository, RepoFileSystem.DeleteJournal journal, IReadOnlyCollection<FileId> fileIds) =>
         new JournalRecord(repository, journal, fileIds);
 
     /// <summary>
@@ -31,7 +31,7 @@ internal abstract class StagedDeleteRecord : IAsyncDisposable
     /// this makes, the rollback included, waits within the staging's wait budget.
     /// </summary>
     public static async Task<StagedDeleteRecord> CreateMarkersAsync(
-        FileRepo repository, IReadOnlyCollection<FileId> fileIds, AccessWaitBudget waitBudget, CancellationToken cancellationToken)
+        LegacyFileRepo repository, IReadOnlyCollection<FileId> fileIds, AccessWaitBudget waitBudget, CancellationToken cancellationToken)
     {
         var record = new MarkerRecord(repository);
 
@@ -58,7 +58,7 @@ internal abstract class StagedDeleteRecord : IAsyncDisposable
     public abstract void Commit();
 
     /// <summary>
-    /// Applies the committed deletions according to the repository's <see cref="FileRepoOptions.DeleteMode"/> and releases the record. Each access to the
+    /// Applies the committed deletions according to the repository's <see cref="LegacyFileRepoOptions.DeleteMode"/> and releases the record. Each access to the
     /// repository waits within the commit's <paramref name="waitBudget"/>.
     /// </summary>
     /// <remarks>
@@ -79,7 +79,7 @@ internal abstract class StagedDeleteRecord : IAsyncDisposable
     /// </summary>
     public abstract ValueTask DisposeAsync();
 
-    private sealed class JournalRecord(FileRepo repository, RepoFileSystem.DeleteJournal journal, IReadOnlyCollection<FileId> fileIds) : StagedDeleteRecord
+    private sealed class JournalRecord(LegacyFileRepo repository, RepoFileSystem.DeleteJournal journal, IReadOnlyCollection<FileId> fileIds) : StagedDeleteRecord
     {
         private bool _isCommitted;
 
@@ -137,7 +137,7 @@ internal abstract class StagedDeleteRecord : IAsyncDisposable
         }
     }
 
-    private sealed class MarkerRecord(FileRepo repository) : StagedDeleteRecord
+    private sealed class MarkerRecord(LegacyFileRepo repository) : StagedDeleteRecord
     {
         // The shared handle on each deleted file's indeterminate marker, in the order the deletions were recorded. An entry is taken out before its deletion
         // is finished, so whatever is left is still held. The repository releases the handle of a deletion in the same step in which it finishes it.

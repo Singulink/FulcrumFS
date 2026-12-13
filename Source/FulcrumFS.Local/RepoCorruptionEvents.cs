@@ -2,7 +2,7 @@ namespace FulcrumFS;
 
 /// <summary>
 /// Extension methods that build the <see cref="RepoCorruptionInfo"/> for each corruption kind and dispatch it to a nullable corruption handler. Co-locates
-/// every message template and the multicast invocation loop so callsites in <see cref="FileRepo"/> and <see cref="RepoFileSystem"/> read as a single
+/// every message template and the multicast invocation loop so callsites in <see cref="LegacyFileRepo"/> and <see cref="RepoFileSystem"/> read as a single
 /// <c>handler.RaiseXxxAsync(...)</c> call without per-event sink properties or repeated null-check / message-composition boilerplate.
 /// </summary>
 internal static class RepoCorruptionEvents
