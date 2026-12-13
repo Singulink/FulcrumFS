@@ -59,7 +59,8 @@ public abstract class FileProcessor : IFileProcessingPipelineProvider, IFileProc
     /// Returns a new <see cref="FileProcessingPipeline"/> containing this processor with the specified variant appended. Sugar for
     /// <c>ToPipeline().WithVariant(variantId, pipeline)</c>.
     /// </summary>
-    /// <param name="variantId">The variant ID. Must only contain ASCII letters, digits, hyphens and underscores.</param>
+    /// <param name="variantId">The variant ID. Must only contain ASCII letters, digits, hyphens and underscores. A repository of format version 3
+    /// refuses to add a variant whose ID has more than 100 characters.</param>
     /// <param name="pipeline">The pipeline used to process the variant.</param>
     public FileProcessingPipeline WithVariant(string variantId, IFileProcessingPipelineProvider pipeline) => ToPipeline().WithVariant(variantId, pipeline);
 

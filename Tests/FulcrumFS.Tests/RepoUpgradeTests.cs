@@ -161,6 +161,24 @@ public sealed class RepoUpgradeTests
     }
 
     [TestMethod]
+    public async Task Upgrade_VariantHintWithAnIdLongerThanANewVariantCanHave_BecomesTheTouchOfTheVariant()
+    {
+        var h = new RepoUpgradeTestHarness();
+
+        // The longest that a hint of format version 2 has room for: "{fileId} {variantId}.del" in a name of 255 characters.
+        string longest = new('a', 255 - 36 - 1 - CleanupDirectoryFormat.DeleteMarkerExtension.Length);
+        longest.Length.ShouldBeGreaterThan(RepoVariants.MaxVariantIdLength);
+
+        h.WriteVariantHint(longest);
+
+        var upgrade = (await h.UpgradeAsync()).ShouldNotBeNull();
+
+        ShouldBeComplete(upgrade, fromVersion: 2);
+        (upgrade.GetCount(RepoUpgradeEntryKind.VariantHint), upgrade.TouchesCreated).ShouldBe((1, 1));
+        h.ShouldBeUpgraded();
+    }
+
+    [TestMethod]
     public async Task Upgrade_LockFileOfACleanerLeftBehind_IsRemoved()
     {
         var h = new RepoUpgradeTestHarness();

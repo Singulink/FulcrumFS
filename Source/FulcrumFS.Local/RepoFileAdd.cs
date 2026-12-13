@@ -71,7 +71,8 @@ internal sealed class RepoFileAdd : IAsyncDisposable
     }
 
     /// <summary>
-    /// Throws if the tree of variants that a pipeline declares names a variant twice.
+    /// Throws if the tree of variants that a pipeline declares names a variant twice, or names one whose ID is longer than a new variant's can be
+    /// (<see cref="RepoVariants.MaxVariantIdLength"/>).
     /// </summary>
     public static void ValidateVariants(FileProcessingPipeline pipeline)
     {
@@ -227,6 +228,8 @@ internal sealed class RepoFileAdd : IAsyncDisposable
     {
         foreach (var variant in pipeline.Variants)
         {
+            RepoVariants.ThrowIfTooLongForAdd(variant.VariantId, nameof(pipeline));
+
             if (!variantIds.Add(variant.VariantId))
                 throw new ArgumentException($"Pipeline variants processing tree contains duplicate variant ID '{variant.VariantId}'.", nameof(pipeline));
 

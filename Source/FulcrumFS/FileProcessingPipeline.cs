@@ -137,7 +137,8 @@ public class FileProcessingPipeline : IFileProcessingPipelineProvider, IFileProc
     /// <summary>
     /// Returns a new <see cref="FileProcessingPipeline"/> with the specified variant appended to <see cref="Variants"/>.
     /// </summary>
-    /// <param name="variantId">The variant ID. Must only contain ASCII letters, digits, hyphens and underscores.</param>
+    /// <param name="variantId">The variant ID. Must only contain ASCII letters, digits, hyphens and underscores. A repository of format version 3
+    /// refuses to add a variant whose ID has more than 100 characters.</param>
     /// <param name="pipeline">The pipeline used to process the variant.</param>
     public FileProcessingPipeline WithVariant(string variantId, IFileProcessingPipelineProvider pipeline)
     {

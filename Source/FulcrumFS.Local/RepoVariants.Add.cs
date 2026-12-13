@@ -21,17 +21,23 @@ internal sealed partial class RepoVariants
     /// declares.
     /// </summary>
     /// <param name="fileId">The ID of the file.</param>
-    /// <param name="variantId">The ID of the variant, which is normalized.</param>
-    /// <param name="sourceVariantId">The ID of the source variant, or <see langword="null"/> for the main file.</param>
+    /// <param name="variantId">The ID of the variant, which is normalized. It has at most <see cref="MaxVariantIdLength"/> (100) characters, and so
+    /// does the ID of each variant that the pipeline declares.</param>
+    /// <param name="sourceVariantId">The ID of the source variant, or <see langword="null"/> for the main file. It is not held to the length of a new
+    /// ID: a variant that format version 2 added with a longer one is a source like any other.</param>
     /// <param name="pipeline">The pipeline, or the selector that chooses it by the extension of the source.</param>
     /// <param name="cancellationToken">A token that cancels the add.</param>
     /// <returns>The variants that the add stored, in pre-order: the variant first, then each variant it declares with the variants those declare. An
     /// alias is given by the data file it resolves to.</returns>
     /// <remarks>
     /// <para>
+    /// SEAM (the change-over of the public types): the public add of a variant, in its three forms, takes this documentation over, the limit of 100
+    /// characters on the ID of the variant and of each variant that its pipeline declares with it.</para>
+    /// <para>
     /// In order:</para>
     /// <list type="number">
-    /// <item>The variant IDs are checked: the tree may not name a variant twice, and a touch must be able to carry each ID.</item>
+    /// <item>The variant IDs are checked: the tree may not name a variant twice, and each ID has at most <see cref="MaxVariantIdLength"/> characters.
+    /// The ID of the variant is checked before anything else, and those that the pipeline declares once it is chosen.</item>
     /// <item>The floor of free space (see <see cref="RepoOwner.EnsureFreeSpaceForAdd"/>), and the lock is made sure of.</item>
     /// <item>The locks of the variants it creates and of its source are taken, in ordinal order, and only if they are free.</item>
     /// <item>The group is read: the file must exist, no variant it creates may exist, and none may be retired and not yet tidied away; the source must
@@ -47,8 +53,8 @@ internal sealed partial class RepoVariants
     /// latter throws comes out of an add that succeeded, which stands all the same.</item>
     /// </list>
     /// </remarks>
-    /// <exception cref="ArgumentException">The pipeline's tree names a variant twice, or a variant ID is longer than a touch can carry
-    /// (<see cref="TouchMarker.MaxVariantIdLength"/>). Nothing was done.</exception>
+    /// <exception cref="ArgumentException">The ID of the variant, or of a variant that the pipeline declares, has more than
+    /// <see cref="MaxVariantIdLength"/> characters, or the pipeline's tree names a variant twice. Nothing was done.</exception>
     /// <exception cref="RepoFileNotFoundException">The file, or its source variant, does not exist. A source that is a malformed or dangling alias does
     /// not exist.</exception>
     /// <exception cref="RepoCorruptedException">A variant that the add creates, or its source, has two entries in the group. Nothing was done.
@@ -82,8 +88,12 @@ internal sealed partial class RepoVariants
     /// Returns the variant of a file and the variants that its pipeline declares, adding those that do not exist as <see cref="AddAsync"/> does.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// If every one of them exists, they are returned from one read of the group, without a lock, a floor of free space or a take. Otherwise the add
-    /// waits for the variant locks, keeps the variants that exist, and runs the pipelines of the others against the data file of their parent.
+    /// waits for the variant locks, keeps the variants that exist, and runs the pipelines of the others against the data file of their parent.</para>
+    /// <para>
+    /// The IDs are held to <see cref="MaxVariantIdLength"/> characters as those of an add are, whether the variants exist or not: a call whose
+    /// arguments are valid for one file is valid for every file. A variant that format version 2 added with a longer ID is fetched.</para>
     /// </remarks>
     public TaskWithProgress<IReadOnlyList<RepoFileInfo>> GetOrAddAsync(
         FileId fileId, string variantId, string? sourceVariantId, IFileProcessingPipelineSelector pipeline, CancellationToken cancellationToken = default)
@@ -93,8 +103,9 @@ internal sealed partial class RepoVariants
     }
 
     // The variants that an add brings into existence, in pre-order, which is the order its pipelines run in: the variant and every variant its pipeline
-    // declares. Each is checked here, before anything is done: the tree names no variant twice, and a touch can carry each ID.
-    private static List<string> GetDeclaredVariants(Guid fileGuid, string variantId, FileProcessingPipeline pipeline)
+    // declares. Each that the pipeline declares is checked here, before anything is done: the tree names no variant twice, and no ID is longer than a
+    // new one may be. The variant's own ID is checked before the pipeline is chosen.
+    private static List<string> GetDeclaredVariants(string variantId, FileProcessingPipeline pipeline)
     {
         var declared = new List<string>(pipeline.AllVariants.Count + 1) { variantId };
 
@@ -103,13 +114,22 @@ internal sealed partial class RepoVariants
             if (variant.VariantId == variantId)
                 throw new ArgumentException($"Pipeline variants processing tree contains duplicate variant ID '{variant.VariantId}'.", nameof(pipeline));
 
+            ThrowIfTooLongForAdd(variant.VariantId, nameof(pipeline));
             declared.Add(variant.VariantId);
         }
 
-        foreach (string declaredId in declared)
-            TouchMarker.ForVariant(fileGuid, declaredId);
-
         return declared;
+    }
+
+    // The limit on the ID of a new variant (decision 81), which is checked where a variant is defined and nowhere else, so that a variant that format
+    // version 2 added with a longer ID is still read, fetched, retired and tidied by it.
+    internal static void ThrowIfTooLongForAdd(string variantId, string paramName)
+    {
+        if (variantId.Length > MaxVariantIdLength)
+        {
+            throw new ArgumentException(
+                $"The ID of a new variant can have at most {MaxVariantIdLength} characters, and '{variantId}' has {variantId.Length}.", paramName);
+        }
     }
 
     private async Task<IReadOnlyList<RepoFileInfo>?> AddCoreAsync(
@@ -156,6 +176,9 @@ internal sealed partial class RepoVariants
         variantId = Utilities.VariantId.Normalize(variantId);
         sourceVariantId = sourceVariantId is null ? null : Utilities.VariantId.Normalize(sourceVariantId);
 
+        // The source is read, not defined, and is not held to the limit.
+        ThrowIfTooLongForAdd(variantId, nameof(variantId));
+
         var listing = new RepoGroupListing();
 
         for (int restarts = 0; ; restarts++)
@@ -170,7 +193,7 @@ internal sealed partial class RepoVariants
             cancellationToken.ThrowIfCancellationRequested();
 
             var pipeline = SelectPipeline(fileId, sourceVariantId, selector, listing, found);
-            var declared = GetDeclaredVariants(fileId.Guid, variantId, pipeline);
+            var declared = GetDeclaredVariants(variantId, pipeline);
 
             // A get-or-add whose variants all exist returns them from one read, with no lock. A read that finds a variant missing, or a slot that is
             // not steady, goes on to take the locks.

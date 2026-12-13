@@ -74,8 +74,11 @@ internal enum RepoVariantStep
 /// transaction removes the group with the variant in it; the run then removes the touch (the plan's 7.5 step 1 keeps a touch only while that add is
 /// unfinished).</para>
 /// <para>
-/// <b>A variant ID that a touch cannot carry</b>, one longer than <see cref="TouchMarker.MaxVariantIdLength"/> (decision 81), is refused with an
-/// <see cref="ArgumentException"/> before anything is done.</para>
+/// <b>The ID of a new variant</b> has at most <see cref="MaxVariantIdLength"/> characters (decision 81): an add refuses a longer one, for the variant
+/// it adds and for each variant that its pipeline declares, with an <see cref="ArgumentException"/> before anything is done. A variant that is there
+/// already is not held to it: one that format version 2 added with a longer ID is read, fetched, retired and tidied by its ID, and can be the source
+/// of an add. Only an ID longer than a touch can carry (<see cref="TouchMarker.MaxVariantIdLength"/>) is refused by a retirement, which format version 2
+/// could not retire either: its hint in the cleanup directory, <c>{fileId} {variantId}.del</c>, has room for 214 characters of it.</para>
 /// <para>
 /// <b>Damage that an operation finds in the group is its own corruption event</b> (the plan's 15.1 rule 4): a malformed or dangling alias, or two
 /// entries of one variant (see <see cref="RepoGroupDamage"/>), in a slot that the operation reads to decide what it does, each once however often it
@@ -90,6 +93,12 @@ internal enum RepoVariantStep
 /// </remarks>
 internal sealed partial class RepoVariants
 {
+    /// <summary>
+    /// The most characters that the ID of a new variant can have (decision 81), which every touch can carry (see
+    /// <see cref="TouchMarker.MaxVariantIdLength"/>). It is checked where a variant is defined, by an add, and nowhere else.
+    /// </summary>
+    public const int MaxVariantIdLength = 100;
+
     /// <summary>
     /// How old the last confirmation of ownership may be for an operation to act on its group on it, as a run's steps have it.
     /// </summary>

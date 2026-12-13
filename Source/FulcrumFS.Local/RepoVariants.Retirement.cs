@@ -9,7 +9,9 @@ internal sealed partial class RepoVariants
     /// Retires variants of a file: each becomes unreadable at once, and what is left of it is removed straight after, as far as it can be.
     /// </summary>
     /// <param name="fileId">The ID of the file.</param>
-    /// <param name="variantIds">The IDs of the variants to retire, which are normalized. Duplicates are ignored and the order is irrelevant.</param>
+    /// <param name="variantIds">The IDs of the variants to retire, which are normalized. Duplicates are ignored and the order is irrelevant. They are
+    /// not held to the length of a new ID (<see cref="MaxVariantIdLength"/>): a variant that format version 2 added with a longer one is retired by
+    /// it.</param>
     /// <param name="cancellationToken">A token that cancels the waits for the locks.</param>
     /// <returns>The normalized IDs of the variants that this call retired, in ordinal order. Variants that were retired already, that do not exist,
     /// and every variant of a file that does not exist, are left out: the call is idempotent.</returns>

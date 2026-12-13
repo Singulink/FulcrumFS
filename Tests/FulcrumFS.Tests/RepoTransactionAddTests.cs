@@ -253,6 +253,35 @@ public sealed class RepoTransactionAddTests
     }
 
     [TestMethod]
+    public async Task Add_PipelineThatDeclaresAVariantWithAnIdLongerThanANewVariantCanHave_ThrowsBeforeAnythingIsReserved_AtAnyDepth()
+    {
+        await using var h = await RepoTransactionTestHarness.CreateAsync();
+        var transaction = h.Begin();
+
+        string longest = new('a', RepoVariants.MaxVariantIdLength);
+        string tooLong = longest + "a";
+
+        var ex = await Should.ThrowAsync<ArgumentException>(() => RepoTransactionTestHarness.AddAsync(
+            transaction, pipeline: FileProcessingPipeline.Empty.WithVariant(tooLong, FileProcessingPipeline.Empty)));
+
+        ex.ParamName.ShouldBe("pipeline");
+        ex.Message.ShouldBe($"The ID of a new variant can have at most 100 characters, and '{tooLong}' has 101. (Parameter 'pipeline')");
+
+        // One that a retirement could not even name, declared under another variant.
+        var nested = FileProcessingPipeline.Empty.WithVariant(
+            "thumb", FileProcessingPipeline.Empty.WithVariant(new string('b', TouchMarker.MaxVariantIdLength + 12), FileProcessingPipeline.Empty));
+
+        (await Should.ThrowAsync<ArgumentException>(() => RepoTransactionTestHarness.AddAsync(transaction, pipeline: nested))).ParamName.ShouldBe("pipeline");
+
+        transaction.Journal.ShouldBeNull();
+        h.Owner.Temp.ReservedCount.ShouldBe(0);
+        h.TempEntries().ShouldBeEmpty();
+
+        // The longest that a new variant can have is added.
+        await RepoTransactionTestHarness.AddAsync(transaction, pipeline: FileProcessingPipeline.Empty.WithVariant(longest, FileProcessingPipeline.Empty));
+    }
+
+    [TestMethod]
     [DataRow(false, 7)]
     [DataRow(true, 4)]
     public async Task Add_MakesTheFileIdAsTheSettingSays(bool secure, int expectedVersion)

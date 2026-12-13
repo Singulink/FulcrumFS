@@ -16,8 +16,9 @@ namespace FulcrumFS;
 /// variant marker, as a string, and nothing for a marker without one.</para>
 /// <para>
 /// A name has at most <see cref="MaxLength"/> characters, the length of a file name that every supported file system allows, so a variant ID has at most
-/// <see cref="MaxVariantIdLength"/>. The variant ID rule itself sets no limit; a longer variant ID cannot be touched. <b>Open:</b> whether variant IDs
-/// should be limited to that length where they are defined.</para>
+/// <see cref="MaxVariantIdLength"/>. The variant ID rule itself sets no limit. The ID of a new variant is limited where it is defined, to
+/// <see cref="RepoVariants.MaxVariantIdLength"/> characters, which a touch always carries (decision 81); a longer ID that format version 2 gave a variant
+/// cannot be touched.</para>
 /// </remarks>
 internal readonly struct TouchMarker : IEquatable<TouchMarker>
 {

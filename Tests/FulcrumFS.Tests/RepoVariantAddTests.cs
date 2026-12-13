@@ -159,31 +159,88 @@ public sealed class RepoVariantAddTests
     }
 
     [TestMethod]
-    public async Task Add_WhoseTreeNamesAVariantTwice_OrHasAnIdThatATouchCannotCarry_IsRefusedBeforeAnything()
+    public async Task Add_WhoseTreeNamesAVariantTwice_OrHasAnIdLongerThanTheLimit_IsRefusedBeforeAnything()
     {
         await using var h = await CreateAsync();
         var file = h.CreateFile();
+        var missing = FileId.CreateSequential();
 
         await Should.ThrowAsync<ArgumentException>(() => h.AddAsync(file, "thumb", DataWith("big", ("thumb", Data()))));
 
-        // A touch is "{file-id} {variant-id}" in a name of at most 255 characters (decision 81).
-        string tooLong = new('a', TouchMarker.MaxVariantIdLength + 1);
+        // The ID of a new variant has at most 100 characters (decision 81), which a touch always carries.
+        RepoVariants.MaxVariantIdLength.ShouldBe(100);
+        RepoVariants.MaxVariantIdLength.ShouldBeLessThanOrEqualTo(TouchMarker.MaxVariantIdLength);
 
-        await Should.ThrowAsync<ArgumentException>(() => h.AddAsync(file, tooLong));
-        await Should.ThrowAsync<ArgumentException>(() => h.AddAsync(file, "big", DataWith("big", (tooLong, Alias()))));
+        string tooLong = new('A', RepoVariants.MaxVariantIdLength + 1);
+
+        var ex = await Should.ThrowAsync<ArgumentException>(() => h.AddAsync(file, tooLong));
+        ex.ParamName.ShouldBe("variantId");
+        ex.Message.ShouldBe($"The ID of a new variant can have at most 100 characters, and '{tooLong.ToLowerInvariant()}' has 101. (Parameter 'variantId')");
+
+        await Should.ThrowAsync<ArgumentException>(() => h.TryAddAsync(file, tooLong));
         await Should.ThrowAsync<ArgumentException>(() => h.GetOrAddAsync(file, tooLong));
+
+        // One that the pipeline declares, at any depth.
+        ex = await Should.ThrowAsync<ArgumentException>(() => h.AddAsync(file, "big", DataWith("big", ("small", AliasWith((tooLong, Alias()))))));
+        ex.ParamName.ShouldBe("pipeline");
+
+        await Should.ThrowAsync<ArgumentException>(() => h.TryAddAsync(file, "big", DataWith("big", (tooLong, Alias()))));
+        await Should.ThrowAsync<ArgumentException>(() => h.GetOrAddAsync(file, "big", DataWith("big", (tooLong, Alias()))));
+
+        // Before anything else: a file that is not there is not looked at.
+        await Should.ThrowAsync<ArgumentException>(() => h.AddAsync(missing, tooLong));
 
         h.Entries(file).ShouldBe(["$main.txt"]);
         h.Touches().ShouldBeEmpty();
 
-        // The longest that a touch can carry is added.
-        string longest = new('a', TouchMarker.MaxVariantIdLength);
+        // The longest that a new variant can have is added, and touched.
+        string longest = new('a', RepoVariants.MaxVariantIdLength);
 
-        await h.AddAsync(file, longest, Alias());
+        await h.AddAsync(file, longest, AliasWith((longest[..^1] + "b", Alias())));
 
-        h.Touches().ShouldBe([TouchName(file, longest)]);
-        h.Touches()[0].Length.ShouldBe(TouchMarker.MaxLength);
+        h.Touches().ShouldBe([TouchName(file, longest), TouchName(file, longest[..^1] + "b")], ignoreOrder: true);
         h.ReadVariant(file, longest).ShouldBe($"content of {file.Guid:D}");
+    }
+
+    [TestMethod]
+    public async Task Variant_ThatFormatVersion2AddedWithAnIdLongerThanTheLimit_IsRead_Listed_UsedAsASource_Retired_AndTidied_ButNotGotOrAdded()
+    {
+        await using var h = await CreateAsync();
+        var file = h.CreateFile();
+
+        // As format version 2 left them: a data file, and a longer ID than any touch can carry, which a variant of format version 2 could have.
+        string longId = new('a', 150);
+        string longerThanATouch = new('b', TouchMarker.MaxVariantIdLength + 12);
+
+        h.WriteEntry(file, longId + ".txt", "long");
+        h.WriteEntry(file, longerThanATouch + ".txt", "longer");
+
+        // Read, fetched and listed.
+        (h.ReadVariant(file, longId), h.ReadVariant(file, longerThanATouch.ToUpperInvariant())).ShouldBe(("long", "longer"));
+        new RepoGroupReader(h.Layout).ReadGroup(file).Variants.Select(v => v.VariantId).ShouldBe([longId, longerThanATouch], ignoreOrder: true);
+
+        // The source of an add, which is not held to the limit.
+        await h.AddAsync(file, "small", Alias(), source: longId);
+        h.ReadVariant(file, "small").ShouldBe("long");
+
+        // Not got by a get-or-add, which is an add: its arguments are refused whatever the file holds.
+        await Should.ThrowAsync<ArgumentException>(() => h.GetOrAddAsync(file, longId));
+        await h.RunAsync();
+
+        // Retired by its ID, touched, and its leftover tidied away. Its alias keeps its data file, as any alias does.
+        (await h.RetireAsync(file, longId)).ShouldBe([longId]);
+        h.ReadVariant(file, longId).ShouldBeNull();
+        h.Touches().ShouldBe([TouchName(file, longId)]);
+
+        await h.RetireAsync(file, "small");
+        await h.RunAsync();
+
+        h.Entries(file).ShouldBe(["$main.txt", longerThanATouch + ".txt"]);
+        h.Touches().ShouldBeEmpty();
+
+        // An ID that no touch can name stays readable, and is refused by a retirement, as format version 2 could not retire it either.
+        await Should.ThrowAsync<ArgumentException>(() => h.RetireAsync(file, longerThanATouch));
+        h.ReadVariant(file, longerThanATouch).ShouldBe("longer");
     }
 
     // Files and sources that are not there

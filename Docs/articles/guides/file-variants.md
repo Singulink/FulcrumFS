@@ -24,6 +24,8 @@ There are two ways to create variants. Both end up as addressable entries in the
 
 Attach a variant to a pipeline or a processor with <xref:FulcrumFS.FileProcessingPipeline.WithVariant*> (or <xref:FulcrumFS.FileProcessor.WithVariant*>), giving it a variant ID and the pipeline that produces it. When the main file is added, each declared variant is generated from the main result.
 
+<!-- TODO(format-v3): the ID of a new variant has at most 100 characters, which every add of a variant checks, for the variant and for each variant its pipeline declares; a variant that 2.x stored with a longer ID is still fetched, used as a source and retired by it -->
+
 ```csharp
 // On upload, store the original image and a 256x256 thumbnail at the same time.
 var pipeline = new ImageProcessor(ImageProcessingOptions.Preserve)
