@@ -5,7 +5,7 @@ namespace FulcrumFS;
 // stopped reaches (RepoUpgradeTests), with no line lost and no group removed. Lines that a stop makes the next open write again are harmless, and are
 // not told apart from the first.
 //
-// The repository holds one entry of each kind of the table, a deletion committed by the FileRepo of format version 2 among them, and no entry that is
+// The repository holds one entry of each kind of the table, a deletion committed by an instance of format version 2 among them, and no entry that is
 // not recognized, so that the cleanup directory is removed.
 [PrefixTestClass]
 public sealed class RepoUpgradeInterruptionTests
@@ -34,7 +34,7 @@ public sealed class RepoUpgradeInterruptionTests
     public async Task Upgrade_NotStopped_ReachesTheStateThatTheEntriesCallFor()
     {
         var h = new RepoUpgradeTestHarness();
-        await RepoUpgradeTests.WriteEveryKindAsync(h);
+        RepoUpgradeTests.WriteEveryKind(h);
 
         var steps = new List<RepoUpgradeStep>();
 
@@ -57,7 +57,7 @@ public sealed class RepoUpgradeInterruptionTests
     {
         var where = Enum.Parse<RepoUpgradeStep>(point);
         var h = new RepoUpgradeTestHarness();
-        await RepoUpgradeTests.WriteEveryKindAsync(h);
+        RepoUpgradeTests.WriteEveryKind(h);
 
         await using (var owner = h.NewOwner())
         {

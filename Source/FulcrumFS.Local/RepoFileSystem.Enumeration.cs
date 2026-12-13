@@ -26,7 +26,7 @@ partial class RepoFileSystem
             if (marker.Extension is FileRepoPaths.DeleteMarkerExtension)
             {
                 // Variant delete hints ({fileId} {variantId}.del) are skipped: only a main-file delete marker means the whole file is pending deletion.
-                if (TryParseFileIdAndVariant(marker.NameWithoutExtension, out var fileId, out string? variantId) && variantId is null)
+                if (CleanupDirectoryFormat.TryParseFileIdAndVariant(marker.NameWithoutExtension, out var fileId, out string? variantId) && variantId is null)
                     pendingDeletion.Add(fileId);
             }
             else if (marker.Extension is FileRepoPaths.IndeterminateMarkerExtension)
@@ -34,7 +34,7 @@ partial class RepoFileSystem
                 if (FileId.TryParseUnsafe(marker.NameWithoutExtension, out var fileId))
                     indeterminate.Add(fileId);
             }
-            else if (marker.Extension is FileRepoPaths.CommittedJournalExtension && IsJournalName(marker.NameWithoutExtension))
+            else if (marker.Extension is FileRepoPaths.CommittedJournalExtension && CleanupDirectoryFormat.IsJournalId(marker.NameWithoutExtension))
             {
                 // A committed journal is the delete record of every file it lists. A journal that cannot be read is skipped: it is either damaged (which the
                 // cleaner reports) or being applied by a cleaner that holds it exclusively, in which case its files are disappearing anyway.
@@ -45,7 +45,7 @@ partial class RepoFileSystem
                 }
                 catch (IOException) { }
             }
-            else if (marker.Extension is FileRepoPaths.StagedJournalExtension && IsJournalName(marker.NameWithoutExtension))
+            else if (marker.Extension is FileRepoPaths.StagedJournalExtension && CleanupDirectoryFormat.IsJournalId(marker.NameWithoutExtension))
             {
                 // Whether a staged journal commits is not known yet, held or not, so its files are indeterminate: the same state the per-file markers of an
                 // ordinary transaction, or of a staged one on a version 1 repository, report. A torn journal was never staged, so its files are not. A journal

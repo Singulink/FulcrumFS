@@ -170,7 +170,7 @@ public class FileRepoCleaner : IFileRepoCleaner
                     if (markerInfo.CreationTimeUtc + deleteDelay > DateTime.UtcNow)
                         continue;
 
-                    if (!RepoFileSystem.TryParseFileIdAndVariant(marker.NameWithoutExtension, out var deleteFileId, out string? variantId))
+                    if (!CleanupDirectoryFormat.TryParseFileIdAndVariant(marker.NameWithoutExtension, out var deleteFileId, out string? variantId))
                         continue;
 
                     // Take over exclusive (FileShare.None) ownership of the hint for the duration of the delete attempt. Unlike the probe pattern used for
@@ -223,7 +223,7 @@ public class FileRepoCleaner : IFileRepoCleaner
                 }
                 else if (marker.Extension is FileRepoPaths.StagedJournalExtension)
                 {
-                    if (!RepoFileSystem.IsJournalName(marker.NameWithoutExtension))
+                    if (!CleanupDirectoryFormat.IsJournalId(marker.NameWithoutExtension))
                         continue;
 
                     // Probe whether the staged transaction that wrote the journal still holds it, exactly as for indeterminate markers, and read it through
@@ -256,7 +256,7 @@ public class FileRepoCleaner : IFileRepoCleaner
                 else if (marker.Extension is FileRepoPaths.CommittedJournalExtension)
                 {
                     // A committed journal is the delete record of every file it lists, so the delete delay applies to it as to a delete marker.
-                    if (markerInfo.CreationTimeUtc + deleteDelay > DateTime.UtcNow || !RepoFileSystem.IsJournalName(marker.NameWithoutExtension))
+                    if (markerInfo.CreationTimeUtc + deleteDelay > DateTime.UtcNow || !CleanupDirectoryFormat.IsJournalId(marker.NameWithoutExtension))
                         continue;
 
                     // Take over exclusive ownership of the journal while applying it, as for a delete hint, so that another cleaner, or the transaction that

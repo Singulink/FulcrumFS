@@ -168,11 +168,6 @@ internal sealed class RepoUpgrade
     // How often a name that is taken is given a new random transaction ID before the upgrade gives up. A taken name is not expected at all.
     private const int MaxNameAttempts = 16;
 
-    private const string IndeterminateExtension = FileRepoPaths.IndeterminateMarkerExtension;
-    private const string DeleteExtension = FileRepoPaths.DeleteMarkerExtension;
-    private const string StagedExtension = FileRepoPaths.StagedJournalExtension;
-    private const string CommittedExtension = FileRepoPaths.CommittedJournalExtension;
-
     private static readonly EnumerationOptions _listOptions = new()
     {
         AttributesToSkip = FileAttributes.None,
@@ -207,8 +202,8 @@ internal sealed class RepoUpgrade
     {
         _layout = layout;
         _time = timeProvider;
-        _cleanupDirectory = layout.BaseDirectory.CombineDirectory(FileRepoPaths.CleanupDirectoryName, PathOptions.None);
-        _cleanupLockFile = _cleanupDirectory.CombineFile(FileRepoPaths.CleanupLockFileName, PathOptions.None);
+        _cleanupDirectory = layout.BaseDirectory.CombineDirectory(CleanupDirectoryFormat.DirectoryName, PathOptions.None);
+        _cleanupLockFile = _cleanupDirectory.CombineFile(CleanupDirectoryFormat.LockFileName, PathOptions.None);
     }
 
     /// <summary>
@@ -377,7 +372,7 @@ internal sealed class RepoUpgrade
         {
             foreach (var (name, isDirectory) in ListCleanupDirectory())
             {
-                if (!isDirectory && name is FileRepoPaths.CleanupLockFileName)
+                if (!isDirectory && name is CleanupDirectoryFormat.LockFileName)
                 {
                     result.Count(RepoUpgradeEntryKind.CleanupLock);
                     continue;
@@ -449,7 +444,7 @@ internal sealed class RepoUpgrade
             return false;
         }
 
-        bool isValid = RepoFileSystem.TryParseJournal(content, out var fileIds);
+        bool isValid = CleanupJournalFormat.TryParse(content, out var fileIds);
 
         if (kind is RepoUpgradeEntryKind.StagedJournal)
         {
@@ -531,7 +526,7 @@ internal sealed class RepoUpgrade
             }
 
             // The upgrade's own lock.
-            if (name is FileRepoPaths.CleanupLockFileName)
+            if (name is CleanupDirectoryFormat.LockFileName)
                 continue;
 
             if (_converted.TryGetValue(name, out var convertedKind))
@@ -592,7 +587,7 @@ internal sealed class RepoUpgrade
     // of a waiting file, and one that failed validation is reported as damaged and its well-formed lines become lines of a lost file.
     private void ConvertJournal(string name, RepoUpgradeEntryKind kind, byte[] content)
     {
-        bool isValid = RepoFileSystem.TryParseJournal(content, out var fileIds);
+        bool isValid = CleanupJournalFormat.TryParse(content, out var fileIds);
 
         if (!isValid)
         {
@@ -819,7 +814,7 @@ internal sealed class RepoUpgrade
         string stem = name[..dot];
         var extension = name.AsSpan(dot);
 
-        if (extension.SequenceEqual(IndeterminateExtension))
+        if (extension.SequenceEqual(CleanupDirectoryFormat.IndeterminateMarkerExtension))
         {
             if (!FileId.TryParseUnsafe(stem, out var fileId))
                 return false;
@@ -830,9 +825,9 @@ internal sealed class RepoUpgrade
             return true;
         }
 
-        if (extension.SequenceEqual(DeleteExtension))
+        if (extension.SequenceEqual(CleanupDirectoryFormat.DeleteMarkerExtension))
         {
-            if (!RepoFileSystem.TryParseFileIdAndVariant(stem, out var fileId, out variantId))
+            if (!CleanupDirectoryFormat.TryParseFileIdAndVariant(stem, out var fileId, out variantId))
                 return false;
 
             // A variant ID that a name in the cleanup directory can hold always fits a touch. The check keeps the conversion from throwing on one
@@ -846,12 +841,14 @@ internal sealed class RepoUpgrade
             return true;
         }
 
-        if (extension.SequenceEqual(StagedExtension) || extension.SequenceEqual(CommittedExtension))
+        bool isStaged = extension.SequenceEqual(CleanupDirectoryFormat.StagedJournalExtension);
+
+        if (isStaged || extension.SequenceEqual(CleanupDirectoryFormat.CommittedJournalExtension))
         {
-            if (!RepoFileSystem.IsJournalName(stem))
+            if (!CleanupDirectoryFormat.IsJournalId(stem))
                 return false;
 
-            kind = extension.SequenceEqual(StagedExtension) ? RepoUpgradeEntryKind.StagedJournal : RepoUpgradeEntryKind.CommittedJournal;
+            kind = isStaged ? RepoUpgradeEntryKind.StagedJournal : RepoUpgradeEntryKind.CommittedJournal;
             return true;
         }
 

@@ -4,15 +4,13 @@ using FulcrumFS.Utilities;
 
 namespace FulcrumFS;
 
+// The format of a delete journal of format version 2, which format version 3 reads to upgrade a repository: what is written, and that a journal that a
+// crash tore or that was damaged on disk is never taken for a valid one.
 [PrefixTestClass]
-public sealed class DeleteJournalTests
+public sealed class CleanupJournalFormatTests
 {
     private const string Header = "FULCRUMFS DELETE JOURNAL 1\n";
     private const int IdLineLength = 37;
-
-    private static readonly IAbsoluteDirectoryPath _appDir = DirectoryPath.GetAppBase();
-
-    private static int _counter;
 
     [TestMethod]
     public void Crc32_MatchesStandardCheckValue()
@@ -22,23 +20,22 @@ public sealed class DeleteJournalTests
     }
 
     [TestMethod]
-    public void FormatJournal_WritesHeaderIdLinesAndEndLine()
+    public void Format_WritesHeaderIdLinesAndEndLine()
     {
         FileId[] fileIds = [FileId.CreateSequential(), FileId.CreateSecure()];
 
-        byte[] content = RepoFileSystem.FormatJournal(fileIds);
+        byte[] content = CleanupJournalFormat.Format(fileIds);
 
         content.ShouldBe(BuildJournal(fileIds.Select(id => id.ToString())));
         Encoding.ASCII.GetString(content).ShouldStartWith(Header + fileIds[0] + "\n" + fileIds[1] + "\nEND 2 ");
     }
 
     [TestMethod]
-    public void TryReadJournal_WellFormed_ReturnsIdsInOrder()
+    public void TryParse_WellFormed_ReturnsIdsInOrder()
     {
         FileId[] fileIds = [FileId.CreateSequential(), FileId.CreateSecure(), FileId.CreateSequential()];
-        var journal = WriteJournal(BuildJournal(fileIds.Select(id => id.ToString())));
 
-        RepoFileSystem.TryReadJournal(journal, out var read).ShouldBeTrue();
+        CleanupJournalFormat.TryParse(BuildJournal(fileIds.Select(id => id.ToString())), out var read).ShouldBeTrue();
         read.ShouldBe(fileIds);
     }
 
@@ -58,7 +55,7 @@ public sealed class DeleteJournalTests
     [DataRow("CRLF line endings")]
     [DataRow("trailing bytes")]
     [DataRow("zeroed block")]
-    public void TryReadJournal_TornOrDamaged_ReturnsFalse(string damage)
+    public void TryParse_TornOrDamaged_ReturnsFalse(string damage)
     {
         string[] ids;
 
@@ -72,7 +69,7 @@ public sealed class DeleteJournalTests
         byte[] valid = BuildJournal(ids);
 
         // The undamaged journal is accepted, so a rejection below is caused by the damage alone.
-        RepoFileSystem.TryReadJournal(WriteJournal(valid), out _).ShouldBeTrue();
+        CleanupJournalFormat.TryParse(valid, out _).ShouldBeTrue();
 
         byte[] content = damage switch
         {
@@ -97,7 +94,7 @@ public sealed class DeleteJournalTests
 
         content.SequenceEqual(valid).ShouldBeFalse();
 
-        RepoFileSystem.TryReadJournal(WriteJournal(content), out var fileIds).ShouldBeFalse();
+        CleanupJournalFormat.TryParse(content, out var fileIds).ShouldBeFalse();
         fileIds.ShouldBeNull();
     }
 
@@ -135,20 +132,5 @@ public sealed class DeleteJournalTests
         byte[] zeroed = [.. content];
         zeroed.AsSpan(start, length).Clear();
         return zeroed;
-    }
-
-    private static IAbsoluteFilePath WriteJournal(byte[] content)
-    {
-        var dir = _appDir.CombineDirectory(
-            "DeleteJournal_" + Interlocked.Increment(ref _counter).ToString(CultureInfo.InvariantCulture), PathOptions.None);
-
-        if (dir.Exists)
-            dir.Delete(true);
-
-        dir.Create();
-
-        var journal = dir.CombineFile(Guid.CreateVersion7().ToString("D") + FileRepoPaths.CommittedJournalExtension, PathOptions.None);
-        File.WriteAllBytes(journal.PathExport, content);
-        return journal;
     }
 }

@@ -24,7 +24,7 @@ public sealed class InfoFileTests
         var baseDir = CreateBaseDirectory();
         var info = InfoFile.CreateNew(_created);
 
-        info.Write(baseDir);
+        Write(info, baseDir);
 
         info.RepositoryId.ShouldNotBeNull().ShouldNotBe(Guid.Empty);
         InfoFile.CreateNew(_created).RepositoryId.ShouldNotBe(info.RepositoryId);
@@ -48,7 +48,7 @@ public sealed class InfoFileTests
         var baseDir = CreateBaseDirectory();
         var written = InfoFile.CreateNew(_created).WithBackupPolicyAttached(true).WithDetaching(true);
 
-        written.Write(baseDir);
+        Write(written, baseDir);
         var result = InfoFile.Read(baseDir);
 
         result.Status.ShouldBe(InfoFileReadStatus.Valid);
@@ -79,7 +79,7 @@ public sealed class InfoFileTests
         WriteText(baseDir, Header + "backup-policy=true\nupgrading=true\ndetaching=true\n");
 
         var info = InfoFile.Read(baseDir).File!.WithBackupPolicyAttached(policy).WithUpgrading(upgrading).WithDetaching(detaching);
-        info.Write(baseDir);
+        Write(info, baseDir);
 
         ReadText(baseDir).ShouldBe(Header + flagLines);
 
@@ -122,13 +122,13 @@ public sealed class InfoFileTests
         var info = InfoFile.Read(baseDir).File.ShouldNotBeNull();
         info.UnknownLines.ShouldBe(unknown.TrimEnd('\n').Split('\n'));
 
-        info.WithDetaching(true).Write(baseDir);
+        Write(info.WithDetaching(true), baseDir);
 
         // The canonical text: the known keys in their order, then what is not known, as it was read but trimmed, with line feeds only.
         byte[] expected = Encoding.UTF8.GetBytes(Header + $"created={Created}\n" + "detaching=true\n" + unknown);
         File.ReadAllBytes(InfoPath(baseDir).PathExport).ShouldBe(expected);
 
-        InfoFile.Read(baseDir).File!.WithDetaching(false).Write(baseDir);
+        Write(InfoFile.Read(baseDir).File!.WithDetaching(false), baseDir);
         File.ReadAllBytes(InfoPath(baseDir).PathExport).ShouldBe(Encoding.UTF8.GetBytes(Header + $"created={Created}\n" + unknown));
     }
 
@@ -170,13 +170,13 @@ public sealed class InfoFileTests
     public void Read_FileWrittenByVersionTwoCode_IsValid()
     {
         var baseDir = CreateBaseDirectory();
-        RepoInfoFile.Write(InfoPath(baseDir), 2);
+        WriteText(baseDir, EarlierFormatRepoWriter.GetInfoFileText(2, _created));
 
         var result = InfoFile.Read(baseDir);
 
         result.Status.ShouldBe(InfoFileReadStatus.Valid);
         result.Versions.ShouldBe(new InfoFileVersions(2, 1, 2));
-        result.File!.Created.ShouldNotBeNull();
+        result.File!.Created.ShouldBe(_created);
     }
 
     [TestMethod]
@@ -189,7 +189,7 @@ public sealed class InfoFileTests
         WriteText(baseDir, earlier);
 
         var upgrading = InfoFile.Read(baseDir).File!.StartUpgrade();
-        upgrading.Write(baseDir);
+        Write(upgrading, baseDir);
 
         string unknown = earlier.Contains("custom", StringComparison.Ordinal) ? "custom=kept as it is\n" : string.Empty;
         ReadText(baseDir).ShouldBe(
@@ -198,14 +198,15 @@ public sealed class InfoFileTests
         // The upgrade ends by clearing the flag; the ID stays.
         var read = InfoFile.Read(baseDir).File!;
         read.IsUpgrading.ShouldBeTrue();
-        read.WithUpgrading(false).Write(baseDir);
+        Write(read.WithUpgrading(false), baseDir);
 
         var done = InfoFile.Read(baseDir).File!;
         done.IsUpgrading.ShouldBeFalse();
         done.RepositoryId.ShouldBe(upgrading.RepositoryId);
 
-        // The version 2 code no longer opens the repository.
-        Should.Throw<NotSupportedException>(() => RepoInfoFile.VerifyFullAccessSupported(InfoPath(baseDir)));
+        // A library of format version 2 no longer opens the repository.
+        byte[] bytes = Encoding.UTF8.GetBytes(ReadText(baseDir));
+        EarlierFormatLibrary.GetAccess(bytes, libraryVersion: 2).ShouldBe(new EarlierFormatLibrary.Access(false, false, false));
     }
 
     [TestMethod]
@@ -293,7 +294,7 @@ public sealed class InfoFileTests
 
         var baseDir = CreateBaseDirectory();
         WriteText(baseDir, content);
-        InfoFile.Read(baseDir).File!.Write(baseDir);
+        Write(InfoFile.Read(baseDir).File!, baseDir);
         ReadText(baseDir).ShouldBe(canonical);
     }
 
@@ -322,7 +323,7 @@ public sealed class InfoFileTests
         info.IsUpgrading.ShouldBeTrue();
         info.UnknownLines.ShouldBe(["# Repaired by hand.", "custom=kept"]);
 
-        info.WithUpgrading(false).Write(baseDir);
+        Write(info.WithUpgrading(false), baseDir);
 
         File.ReadAllBytes(InfoPath(baseDir).PathExport).ShouldBe(Encoding.UTF8.GetBytes(Header + $"created={Created}\n# Repaired by hand.\ncustom=kept\n"));
     }
@@ -433,14 +434,14 @@ public sealed class InfoFileTests
         WriteText(baseDir, versionOne);
 
         var upgrading = InfoFile.Read(baseDir).File!.StartUpgrade();
-        upgrading.Write(baseDir);
+        Write(upgrading, baseDir);
 
         ReadText(baseDir).ShouldBe(
             $"version=3\nread-compat-version=3\nclean-compat-version=3\nid={upgrading.RepositoryId:D}\ncreated={Created}\nupgrading=true\n# made by FulcrumFS 1.0\n");
 
         WriteText(baseDir, versionTwo);
         upgrading = InfoFile.Read(baseDir).File!.StartUpgrade();
-        upgrading.Write(baseDir);
+        Write(upgrading, baseDir);
 
         ReadText(baseDir).ShouldBe($"version=3\nread-compat-version=3\nclean-compat-version=3\nid={upgrading.RepositoryId:D}\ncreated={Created}\nupgrading=true\n");
     }
@@ -496,7 +497,7 @@ public sealed class InfoFileTests
     {
         var baseDir = CreateBaseDirectory();
         var info = InfoFile.CreateNew(_created);
-        info.Write(baseDir);
+        Write(info, baseDir);
 
         // A crash after the temporary file was written, partly or wholly, and before the rename.
         var tempFile = baseDir.CombineFile(InfoFile.TempFileName, PathOptions.None);
@@ -507,7 +508,7 @@ public sealed class InfoFileTests
         result.File!.GetText().ShouldBe(info.GetText());
 
         var changed = result.File.WithBackupPolicyAttached(true);
-        changed.Write(baseDir);
+        Write(changed, baseDir);
 
         tempFile.Exists.ShouldBeFalse();
         ReadText(baseDir).ShouldBe(changed.GetText());
@@ -521,7 +522,7 @@ public sealed class InfoFileTests
         File.WriteAllText(baseDir.CombineFile(InfoFile.TempFileName, PathOptions.None).PathExport, VersionTwo + VersionTwo + VersionTwo);
 
         var upgrading = InfoFile.Read(baseDir).File!.StartUpgrade();
-        upgrading.Write(baseDir);
+        Write(upgrading, baseDir);
 
         ReadText(baseDir).ShouldBe(upgrading.GetText());
         baseDir.CombineFile(InfoFile.TempFileName, PathOptions.None).Exists.ShouldBeFalse();
@@ -532,7 +533,7 @@ public sealed class InfoFileTests
     public void Write_FlushesTheWholeTempFileBeforeTheRenameAndTheDirectoryAfterIt()
     {
         var baseDir = CreateBaseDirectory();
-        InfoFile.CreateNew(_created).Write(baseDir);
+        Write(InfoFile.CreateNew(_created), baseDir);
         string before = ReadText(baseDir);
 
         var changed = InfoFile.Read(baseDir).File!.WithBackupPolicyAttached(true);
@@ -572,7 +573,7 @@ public sealed class InfoFileTests
     {
         var baseDir = CreateBaseDirectory();
         var info = InfoFile.CreateNew(_created);
-        info.Write(baseDir);
+        Write(info, baseDir);
 
         var tempFile = baseDir.CombineFile(InfoFile.TempFileName, PathOptions.None);
 
@@ -600,7 +601,7 @@ public sealed class InfoFileTests
     {
         var baseDir = CreateBaseDirectory();
         var info = InfoFile.CreateNew(_created);
-        info.Write(baseDir);
+        Write(info, baseDir);
 
         // Opened as Read opens it. Windows does not replace a file that has a handle open, even one that shares deletion; Unix does.
         using (InfoPath(baseDir).OpenStream(FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
@@ -615,8 +616,26 @@ public sealed class InfoFileTests
         baseDir.CombineFile(InfoFile.TempFileName, PathOptions.None).Exists.ShouldBeFalse();
 
         // Once the reader has closed it, the rewrite succeeds.
-        info.WithDetaching(true).Write(baseDir);
+        Write(info.WithDetaching(true), baseDir);
         InfoFile.Read(baseDir).File!.IsDetaching.ShouldBeTrue();
+    }
+
+    // Writes the file as a caller of the library does: again, for a moment, while Windows refuses the rename because something outside the test has the
+    // info file open, as a scanner has a file that was just written (see the remarks of InfoFile.Write).
+    private static void Write(InfoFile info, IAbsoluteDirectoryPath baseDir)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                info.Write(baseDir);
+                return;
+            }
+            catch (UnauthorizedIOAccessException) when (attempt < 100)
+            {
+                Thread.Sleep(50);
+            }
+        }
     }
 
     private static InfoFileReadResult Parse(string content) => InfoFile.Parse(Encoding.UTF8.GetBytes(content));

@@ -2,8 +2,8 @@ using FulcrumFS.Journal;
 
 namespace FulcrumFS;
 
-// A repository of format version 1 or 2, made with the FileRepo of that version, with entries in its cleanup directory as that format writes them, and
-// what an upgrade made of it.
+// A repository of format version 1 or 2, written as the library of that version leaves it (EarlierFormatRepoWriter), with entries in its cleanup
+// directory as that format writes them, and what an upgrade made of it.
 //
 // Every entry that the harness puts in the cleanup directory is noted with what the table of the plan's section 12 makes of it, in Expected, so that a
 // test checks the end state of an upgrade against what the entries call for, whatever took the upgrade there: a single open, or opens that stopped part
@@ -16,35 +16,24 @@ internal sealed class RepoUpgradeTestHarness
     {
         Owners = new RepoOwnerTestHarness(createDirectory: false);
         FormatVersion = formatVersion;
+        Writer = new EarlierFormatRepoWriter(Owners.BaseDirectory, (int)formatVersion);
 
-        using var repo = NewFileRepo();
-
-        repo.EnsureCreated();
-        repo.FormatVersion.ShouldBe(formatVersion);
+        Writer.CreateRepository();
     }
 
     public RepoOwnerTestHarness Owners { get; }
 
     public RepoFormatVersion FormatVersion { get; }
 
+    public EarlierFormatRepoWriter Writer { get; }
+
     public IAbsoluteDirectoryPath BaseDirectory => Owners.BaseDirectory;
 
     public RepoLayout Layout => Owners.Layout;
 
-    public IAbsoluteDirectoryPath CleanupDirectory => BaseDirectory.CombineDirectory(FileRepoPaths.CleanupDirectoryName, PathOptions.None);
+    public IAbsoluteDirectoryPath CleanupDirectory => Writer.CleanupDirectory;
 
     public ExpectedState Expected { get; } = new();
-
-    // An instance of the earlier format on the repository. Deletions are deferred, so that a commit leaves its delete record in the cleanup directory.
-    public FileRepo NewFileRepo(bool readOnly = false)
-    {
-        return new FileRepo(BaseDirectory, FormatVersion, o =>
-        {
-            o.DeleteMode = DeleteMode.DeferredUntilClean;
-            o.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60);
-            o.ReadOnly = readOnly;
-        });
-    }
 
     public RepoOwner NewOwner(bool allowUpgrade = true, TimeSpan? accessWait = null) => Owners.NewOwner(accessWait: accessWait, allowUpgrade: allowUpgrade);
 
@@ -77,44 +66,30 @@ internal sealed class RepoUpgradeTestHarness
         return (start, [.. notices.Where(n => n.SessionStart is null)]);
     }
 
-    // Through an instance of the earlier format
+    // As an instance of the earlier format leaves them
 
-    // Files added and committed by an instance of the earlier format: each a group in the files directory, which an upgrade never removes.
-    public async Task<FileId[]> AddFilesAsync(int count)
+    // Files added and committed by an instance of the earlier format: each a group in the files directory with its main file, which an upgrade never
+    // removes.
+    public FileId[] AddFiles(int count)
     {
+        byte[] content = File.ReadAllBytes(_sample.PathExport);
         var fileIds = new FileId[count];
-        using var repo = NewFileRepo();
 
-        await using (var txn = await repo.BeginTransactionAsync())
+        for (int i = 0; i < count; i++)
         {
-            for (int i = 0; i < count; i++)
-            {
-                await using var source = File.OpenRead(_sample.PathExport);
-                fileIds[i] = (await txn.AddAsync(source, ".jpg", leaveOpen: true, FileProcessingPipeline.Empty)).FileId;
-            }
-
-            await txn.CommitAsync();
+            fileIds[i] = FileId.CreateSequential();
+            Writer.WriteMainFile(fileIds[i], ".jpg", content);
+            Expected.Files.Add(fileIds[i].Guid);
         }
-
-        foreach (var fileId in fileIds)
-            Expected.Files.Add(fileId.Guid);
 
         return fileIds;
     }
 
-    // Deletes files in one committed transaction of an instance of the earlier format. The deletion is deferred, so the groups stay, and its record is
+    // Files deleted in one committed transaction of an instance of the earlier format. The deletion is deferred, so the groups stay, and its record is
     // what the cleanup directory keeps: a committed journal on format version 2 and a delete marker for each file on format version 1.
-    public async Task DeleteFilesAsync(params FileId[] fileIds)
+    public void DeleteFiles(params FileId[] fileIds)
     {
-        using var repo = NewFileRepo();
-
-        await using (var txn = await repo.BeginTransactionAsync())
-        {
-            foreach (var fileId in fileIds)
-                await txn.DeleteAsync(fileId);
-
-            await txn.CommitAsync();
-        }
+        Writer.CommitDeletions(fileIds);
 
         foreach (var fileId in fileIds)
             Expected.Waiting.Add(fileId.Guid);
@@ -122,20 +97,23 @@ internal sealed class RepoUpgradeTestHarness
 
     // Written as the earlier format writes them
 
+    // The indeterminate marker of a file whose deletion a transaction left pending.
     public string WriteIndeterminateMarker(out Guid file)
     {
-        file = NewFile();
+        var fileId = FileId.CreateSequential();
+        file = fileId.Guid;
         Expected.Lost.Add(file);
 
-        return WriteEntry(file.ToString("D") + FileRepoPaths.IndeterminateMarkerExtension);
+        return Writer.WritePendingDeleteMarker(fileId);
     }
 
     public string WriteDeleteMarker(out Guid file)
     {
-        file = NewFile();
+        var fileId = FileId.CreateSequential();
+        file = fileId.Guid;
         Expected.Waiting.Add(file);
 
-        return WriteEntry(file.ToString("D") + FileRepoPaths.DeleteMarkerExtension);
+        return Writer.WriteDeleteMarker(fileId);
     }
 
     // The hint of a variant retirement, which becomes the touch of the variant.
@@ -144,33 +122,21 @@ internal sealed class RepoUpgradeTestHarness
         var fileId = FileId.CreateSequential();
         Expected.Touches.Add(TouchMarker.ForVariant(fileId.Guid, variantId).ToString());
 
-        return WriteEntry(RepoFileSystem.GetFileIdAndVariantString(fileId, variantId) + FileRepoPaths.DeleteMarkerExtension);
+        return Writer.WriteVariantHint(fileId, variantId);
     }
 
-    public string WriteStagedJournal(int files = 3) => WriteJournal(FileRepoPaths.StagedJournalExtension, NewFiles(files, Expected.Lost));
+    public string WriteStagedJournal(int files = 3) => Writer.WriteStagedJournal(NewFiles(files, Expected.Lost));
 
-    public string WriteCommittedJournal(int files = 3) => WriteJournal(FileRepoPaths.CommittedJournalExtension, NewFiles(files, Expected.Waiting));
+    public string WriteCommittedJournal(int files = 3) => Writer.WriteCommittedJournal(NewFiles(files, Expected.Waiting));
 
     // A staged journal that a crash cut short while it was written: it was never staged, and nothing replaces it.
-    public string WriteTornStagedJournal()
-    {
-        byte[] content = RepoFileSystem.FormatJournal([.. NewFiles(3, null)]);
-        return WriteEntry(Guid.NewGuid().ToString("D") + FileRepoPaths.StagedJournalExtension, content[..^5]);
-    }
+    public string WriteTornStagedJournal() => Writer.WriteTornStagedJournal(NewFiles(3, null));
 
     // A committed journal whose checksum does not match its lines: damage. Each of its lines is well formed, and each becomes a line of a lost file.
-    public string WriteDamagedJournal(int files = 2)
-    {
-        byte[] content = RepoFileSystem.FormatJournal([.. NewFiles(files, Expected.Lost)]);
-
-        // The last hex digit of the checksum, before the final line feed.
-        content[^2] = content[^2] == (byte)'0' ? (byte)'1' : (byte)'0';
-
-        return WriteEntry(Guid.NewGuid().ToString("D") + FileRepoPaths.CommittedJournalExtension, content);
-    }
+    public string WriteDamagedJournal(int files = 2) => Writer.WriteDamagedCommittedJournal(NewFiles(files, Expected.Lost));
 
     // The lock file of a cleaner of format version 2 that a crash left behind, which only a cleaner on Unix can leave.
-    public string WriteCleanupLock() => WriteEntry(FileRepoPaths.CleanupLockFileName);
+    public string WriteCleanupLock() => Writer.WriteCleanupLock();
 
     // An entry that the earlier format would not act on, and that the upgrade leaves where it is.
     public string WriteUnrecognized(string name)
@@ -187,13 +153,9 @@ internal sealed class RepoUpgradeTestHarness
         return name;
     }
 
-    public string WriteEntry(string name, byte[]? content = null)
-    {
-        File.WriteAllBytes(CleanupDirectory.CombineFile(name, PathOptions.None).PathExport, content ?? []);
-        return name;
-    }
+    public string WriteEntry(string name, byte[]? content = null) => Writer.WriteEntry(name, content);
 
-    public IAbsoluteFilePath GetEntry(string name) => CleanupDirectory.CombineFile(name, PathOptions.None);
+    public IAbsoluteFilePath GetEntry(string name) => Writer.GetEntry(name);
 
     // What is on disk
 
@@ -231,7 +193,7 @@ internal sealed class RepoUpgradeTestHarness
     public InfoFile ReadInfo() => InfoFile.Read(BaseDirectory).File.ShouldNotBeNull();
 
     // Every file of the repository by its path and its length, and the text of the info file, but for the lock file, which an owner creates when it
-    // first takes the lock and an instance of format version 2 holds without sharing while it runs.
+    // first takes the lock and an instance of format version 2 holds without sharing while it runs (EarlierFormatLibrary.HoldLockFile).
     public string Snapshot()
     {
         var lines = Directory.EnumerateFileSystemEntries(BaseDirectory.PathExport, "*", SearchOption.AllDirectories)
@@ -264,17 +226,31 @@ internal sealed class RepoUpgradeTestHarness
         Expected.Files.ShouldAllBe(file => Layout.GetGroupDirectory(file).Exists);
     }
 
-    // A library of format version 2 opens the repository neither with full access nor read-only.
+    // A library of format version 1 or 2 opens the repository neither with full access nor read-only, and does not clean it, by the versions of its info
+    // file (see EarlierFormatLibrary).
     public void ShouldRefuseVersion2()
     {
-        using (var repo = NewFileRepo())
-            Should.Throw<NotSupportedException>(repo.EnsureCreated);
+        byte[] info = File.ReadAllBytes(Layout.InfoFilePath.PathExport);
 
-        using (var reader = NewFileRepo(readOnly: true))
-            Should.Throw<NotSupportedException>(reader.EnsureInitialized);
+        EarlierFormatLibrary.GetAccess(info, libraryVersion: 2).ShouldBe(new EarlierFormatLibrary.Access(false, false, false));
+        EarlierFormatLibrary.GetAccess(info, libraryVersion: 1).ShouldBe(new EarlierFormatLibrary.Access(false, false, false));
     }
 
-    private static Guid NewFile() => FileId.CreateSequential().Guid;
+    // The info file still lets a library of the earlier format open the repository with full access, read-only where that format has it, and clean it
+    // (see EarlierFormatLibrary), and the files directory and the cleanup directory, which that library requires (FileRepo.VerifyRepoStructure), are there.
+    public void ShouldOpenWithTheEarlierFormat()
+    {
+        byte[] info = File.ReadAllBytes(Layout.InfoFilePath.PathExport);
+        var access = EarlierFormatLibrary.GetAccess(info, libraryVersion: (int)FormatVersion);
+
+        access.ShouldBe(new EarlierFormatLibrary.Access(FullAccess: true, ReadOnly: FormatVersion is RepoFormatVersion.Version2, Clean: true));
+
+        if (FormatVersion is RepoFormatVersion.Version1)
+            EarlierFormatLibrary.GetAccess(info, libraryVersion: 2).ShouldBe(new EarlierFormatLibrary.Access(true, true, true));
+
+        Writer.FilesDirectory.Exists.ShouldBeTrue();
+        Writer.CleanupDirectory.Exists.ShouldBeTrue();
+    }
 
     // New file IDs, each noted in a set of the expected state unless it is null.
     private static FileId[] NewFiles(int count, HashSet<Guid>? expected)
@@ -288,11 +264,6 @@ internal sealed class RepoUpgradeTestHarness
         }
 
         return fileIds;
-    }
-
-    private string WriteJournal(string extension, FileId[] fileIds)
-    {
-        return WriteEntry(Guid.NewGuid().ToString("D") + extension, RepoFileSystem.FormatJournal(fileIds));
     }
 
     private static List<Guid> ReadRecords(IEnumerable<IAbsoluteFilePath> records)

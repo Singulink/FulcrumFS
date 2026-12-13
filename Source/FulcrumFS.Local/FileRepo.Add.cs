@@ -655,7 +655,8 @@ partial class FileRepo
         // the process is enough: only the instance that holds the repository lock works in temp, and its first initialization empties temp of what other
         // processes left in it.
         long workingDirNumber = Interlocked.Increment(ref _lastWorkingDirNumber);
-        string workingDirName = string.Create(CultureInfo.InvariantCulture, $"{RepoFileSystem.GetFileIdAndVariantString(fileId, variantId)} {workingDirNumber}");
+        string fileIdAndVariant = CleanupDirectoryFormat.GetFileIdAndVariantName(fileId, variantId);
+        string workingDirName = string.Create(CultureInfo.InvariantCulture, $"{fileIdAndVariant} {workingDirNumber}");
         var tempWorkingDir = _tempDirectory.CombineDirectory(workingDirName, PathOptions.None);
         FileProcessingContext context;
 

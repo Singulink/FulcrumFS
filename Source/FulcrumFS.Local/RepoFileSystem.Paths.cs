@@ -22,7 +22,7 @@ partial class RepoFileSystem
 
     public IAbsoluteFilePath GetDeleteMarker(FileId fileId, string? variant)
     {
-        string name = variant is null ? fileId.ToString() : GetFileIdAndVariantString(fileId, variant);
+        string name = CleanupDirectoryFormat.GetFileIdAndVariantName(fileId, variant);
         return CleanupDirectory.CombineFile(name + FileRepoPaths.DeleteMarkerExtension, PathOptions.None);
     }
 
@@ -96,38 +96,22 @@ partial class RepoFileSystem
         if (markerFile.Extension != FileRepoPaths.RebaseMarkerExtension)
             return false;
 
-        return TryParseRebaseMarkerName(markerFile.NameWithoutExtension, out sourceVariantId, out chosenVariantId);
+        return RepoGroupMarkerName.TryParseRebase(markerFile.NameWithoutExtension, out sourceVariantId, out chosenVariantId);
     }
 
     /// <summary>
-    /// Attempts to parse the name of a rebase marker without its extension, <c>{sourceVariantId}.{chosenVariantId}</c>. Format version 3 reads the
-    /// rebase markers that a version 2 retirement left by this, so that both read a name alike.
+    /// Attempts to parse the name of a rebase marker without its extension, as <see cref="RepoGroupMarkerName.TryParseRebase"/> does.
     /// </summary>
+    /// <remarks>
+    /// SEAM (the change-over of the public types): <see cref="RepoGroupEntry.Parse"/> calls this, and calls <see cref="RepoGroupMarkerName.TryParseRebase"/>
+    /// instead once this goes with the rest of format version 2.
+    /// </remarks>
     public static bool TryParseRebaseMarkerName(
         ReadOnlySpan<char> name,
         [NotNullWhen(true)] out string? sourceVariantId,
         [NotNullWhen(true)] out string? chosenVariantId)
     {
-        sourceVariantId = null;
-        chosenVariantId = null;
-
-        int dot = name.IndexOf('.');
-        if (dot <= 0 || dot == name.Length - 1)
-            return false;
-
-        // Reject names with more than one dot in the parsed portion (filenames are exactly two dot-separated segments).
-        var sourceSpan = name[..dot];
-        var chosenSpan = name[(dot + 1)..];
-
-        if (chosenSpan.IndexOf('.') >= 0)
-            return false;
-
-        if (!VariantId.IsValidAndNormalized(sourceSpan) || !VariantId.IsValidAndNormalized(chosenSpan))
-            return false;
-
-        sourceVariantId = sourceSpan.ToString();
-        chosenVariantId = chosenSpan.ToString();
-        return true;
+        return RepoGroupMarkerName.TryParseRebase(name, out sourceVariantId, out chosenVariantId);
     }
 
     /// <summary>
@@ -148,82 +132,22 @@ partial class RepoFileSystem
         if (markerFile.Extension != FileRepoPaths.AliasMarkerExtension)
             return false;
 
-        return TryParseAliasMarkerName(markerFile.NameWithoutExtension, out variantId, out sourceVariantId, out sourceExtension);
+        return RepoGroupMarkerName.TryParseAlias(markerFile.NameWithoutExtension, out variantId, out sourceVariantId, out sourceExtension);
     }
 
     /// <summary>
-    /// Attempts to parse the name of an alias marker without its extension, <c>{variantId}.{sourceVariantId}.{sourceExt}</c>, as
-    /// <see cref="TryParseAliasMarker"/> does. Format version 3 reads the aliases of a group by this, so that both versions read a name alike.
+    /// Attempts to parse the name of an alias marker without its extension, as <see cref="RepoGroupMarkerName.TryParseAlias"/> does.
     /// </summary>
+    /// <remarks>
+    /// SEAM (the change-over of the public types): <see cref="RepoGroupEntry.Parse"/> calls this, and calls <see cref="RepoGroupMarkerName.TryParseAlias"/>
+    /// instead once this goes with the rest of format version 2.
+    /// </remarks>
     public static bool TryParseAliasMarkerName(
         ReadOnlySpan<char> name,
         [NotNullWhen(true)] out string? variantId,
         out string? sourceVariantId,
         [NotNullWhen(true)] out string? sourceExtension)
     {
-        variantId = null;
-        sourceVariantId = null;
-        sourceExtension = null;
-
-        int firstDot = name.IndexOf('.');
-        if (firstDot <= 0)
-            return false;
-
-        int secondDot = name[(firstDot + 1)..].IndexOf('.');
-        if (secondDot < 0)
-            return false;
-
-        secondDot += firstDot + 1;
-
-        var variantIdSpan = name[..firstDot];
-        var sourceVariantSpan = name[(firstDot + 1)..secondDot];
-        var sourceExtSpan = name[(secondDot + 1)..];
-
-        if (!VariantId.IsValidAndNormalized(variantIdSpan))
-            return false;
-
-        bool sourceIsMain = sourceVariantSpan.SequenceEqual(FileRepoPaths.MainFileName.AsSpan());
-        if (!sourceIsMain && !VariantId.IsValidAndNormalized(sourceVariantSpan))
-            return false;
-
-        string sourceExt = sourceExtSpan.Length is 0 ? string.Empty : "." + sourceExtSpan.ToString();
-        if (sourceExt.Length is not 0 && !FileExtension.IsValidAndNormalized(sourceExt))
-            return false;
-
-        variantId = variantIdSpan.ToString();
-        sourceVariantId = sourceIsMain ? null : sourceVariantSpan.ToString();
-        sourceExtension = sourceExt;
-        return true;
+        return RepoGroupMarkerName.TryParseAlias(name, out variantId, out sourceVariantId, out sourceExtension);
     }
-
-    public static bool TryParseFileIdAndVariant(string entryName, [MaybeNullWhen(false)] out FileId fileId, out string? variantId)
-    {
-        int separatorIndex = entryName.IndexOf(' ');
-
-        if (separatorIndex < 0)
-        {
-            variantId = null;
-            return FileId.TryParseUnsafe(entryName, out fileId);
-        }
-
-        var fileIdChars = entryName.AsSpan()[..separatorIndex];
-        var variantIdChars = entryName.AsSpan()[(separatorIndex + 1)..];
-
-        // The same lowercase-only rule as the plain form: a name the repository did not write is not acted on.
-        if (FileId.TryParseUnsafe(fileIdChars.ToString(), out fileId) && VariantId.IsValidAndNormalized(variantIdChars))
-        {
-            variantId = variantIdChars.ToString();
-            return true;
-        }
-
-        fileId = null;
-        variantId = null;
-        return false;
-    }
-
-    /// <summary>
-    /// Gets a unique entry name for a given file ID and variant ID which is used to name cleanup files associated with the file, and which the names of its
-    /// working directories in temp start with (followed by a number that makes each of them unique).
-    /// </summary>
-    public static string GetFileIdAndVariantString(FileId fileId, string? variantId) => variantId is null ? fileId.ToString() : $"{fileId} {variantId}";
 }

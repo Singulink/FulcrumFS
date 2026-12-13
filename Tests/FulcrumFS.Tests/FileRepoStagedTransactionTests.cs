@@ -1072,7 +1072,7 @@ public sealed class FileRepoStagedTransactionTests
         {
             var keep = await AddSampleFileAsync(repo);
             var delete = await AddSampleFileAsync(repo);
-            var journal = WriteJournal(repoDir, FileRepoPaths.StagedJournalExtension, RepoFileSystem.FormatJournal([keep, delete]));
+            var journal = WriteJournal(repoDir, FileRepoPaths.StagedJournalExtension, CleanupJournalFormat.Format([keep, delete]));
 
             var asked = new List<FileId>();
             var delay = withDelay ? TimeSpan.FromHours(1) : TimeSpan.Zero;
@@ -1119,7 +1119,7 @@ public sealed class FileRepoStagedTransactionTests
         try
         {
             var fileId = await AddSampleFileAsync(repo);
-            var journal = WriteJournal(repoDir, FileRepoPaths.StagedJournalExtension, RepoFileSystem.FormatJournal([fileId]));
+            var journal = WriteJournal(repoDir, FileRepoPaths.StagedJournalExtension, CleanupJournalFormat.Format([fileId]));
 
             await repo.CleanAsync(TimeSpan.Zero, TestContext.CancellationToken);
 
@@ -1146,7 +1146,7 @@ public sealed class FileRepoStagedTransactionTests
         try
         {
             var fileId = await AddSampleFileAsync(repo);
-            var journal = WriteJournal(repoDir, FileRepoPaths.StagedJournalExtension, RepoFileSystem.FormatJournal([fileId]));
+            var journal = WriteJournal(repoDir, FileRepoPaths.StagedJournalExtension, CleanupJournalFormat.Format([fileId]));
             var asked = new List<FileId>();
 
             using (journal.OpenStream(FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
@@ -1186,7 +1186,7 @@ public sealed class FileRepoStagedTransactionTests
         try
         {
             var fileIds = await AddSampleFilesAsync(repo, 2);
-            byte[] content = RepoFileSystem.FormatJournal(fileIds);
+            byte[] content = CleanupJournalFormat.Format(fileIds);
             var journal = WriteJournal(repoDir, FileRepoPaths.StagedJournalExtension, content[..^5]);
             var asked = new List<FileId>();
 
@@ -1231,7 +1231,7 @@ public sealed class FileRepoStagedTransactionTests
             foreach (var fileId in existing)
                 File.WriteAllBytes(IndeterminateMarker(repoDir, fileId).PathExport, []);
 
-            var journal = WriteJournal(repoDir, FileRepoPaths.CommittedJournalExtension, RepoFileSystem.FormatJournal([.. existing, gone]));
+            var journal = WriteJournal(repoDir, FileRepoPaths.CommittedJournalExtension, CleanupJournalFormat.Format([.. existing, gone]));
 
             await repo.CleanAsync(TimeSpan.Zero, TestContext.CancellationToken);
 
@@ -1261,9 +1261,9 @@ public sealed class FileRepoStagedTransactionTests
             var deletedByStagedJournal = await AddSampleFileAsync(repo);
 
             await DeleteWithOrdinaryTransactionAsync(repo, deletedByMarker);
-            WriteJournal(repoDir, FileRepoPaths.StagedJournalExtension, RepoFileSystem.FormatJournal([deletedByStagedJournal]));
+            WriteJournal(repoDir, FileRepoPaths.StagedJournalExtension, CleanupJournalFormat.Format([deletedByStagedJournal]));
 
-            byte[] content = RepoFileSystem.FormatJournal([listed]);
+            byte[] content = CleanupJournalFormat.Format([listed]);
             content[^3] ^= 1; // Damage the checksum.
             var journal = WriteJournal(repoDir, FileRepoPaths.CommittedJournalExtension, content);
 

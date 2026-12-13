@@ -55,7 +55,7 @@ public sealed class FileRepoEnumerationTests
             using (CleanupFile(repoDir, indeterminateId + FileRepoPaths.IndeterminateMarkerExtension).OpenStream(FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
 
             // A variant delete hint must not mark the whole file as pending deletion.
-            string variantHintName = RepoFileSystem.GetFileIdAndVariantString(liveId, "thumbnail") + FileRepoPaths.DeleteMarkerExtension;
+            string variantHintName = CleanupDirectoryFormat.GetFileIdAndVariantName(liveId, "thumbnail") + FileRepoPaths.DeleteMarkerExtension;
             using (CleanupFile(repoDir, variantHintName).OpenStream(FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
 
             var entries = await CollectAsync(repo);

@@ -1,40 +1,16 @@
-using System.Globalization;
-using System.Text;
-
 namespace FulcrumFS;
 
 /// <content>
-/// Delete journals: the single file in the cleanup directory in which a staged transaction records the files it deletes. Contains the on-disk format, its
-/// strict parser, and the handle a staged transaction holds on its journal.
+/// Delete journals: the single file in the cleanup directory in which a staged transaction records the files it deletes. Contains the reading and writing of
+/// a journal, whose on-disk format is <see cref="CleanupJournalFormat"/>, and the handle a staged transaction holds on its journal.
 /// </content>
 partial class RepoFileSystem
 {
-    // Journal format (UTF-8, LF line endings):
-    //
-    //   FULCRUMFS DELETE JOURNAL 1
-    //   {file ID, 36 characters, lowercase D format}     (N lines, N >= 1)
-    //   END {N as decimal} {CRC-32 of the N ID lines including their line feeds, as 8 lowercase hex digits}
-    //
-    // Parsing is strict so that a journal torn by a crash or damaged on disk (truncated, a zeroed block, a changed character) is never taken for a valid one.
-
-    // 36 characters of the ID plus the line feed.
-    private const int JournalIdLineLength = 37;
-
-    private static ReadOnlySpan<byte> JournalHeaderLine => "FULCRUMFS DELETE JOURNAL 1\n"u8;
-
-    private static ReadOnlySpan<byte> JournalEndLinePrefix => "END "u8;
-
     /// <summary>
     /// Builds the absolute path of a staged delete journal: <c>cleanup/{journalId}.staged</c>. Its committed path differs only in the extension.
     /// </summary>
     public IAbsoluteFilePath GetStagedJournal(Guid journalId) =>
         CleanupDirectory.CombineFile(journalId.ToString("D") + FileRepoPaths.StagedJournalExtension, PathOptions.None);
-
-    /// <summary>
-    /// Returns <see langword="true"/> if a cleanup directory entry name (without its extension) is a journal ID: a GUID in lowercase <c>D</c> format.
-    /// </summary>
-    public static bool IsJournalName(string nameWithoutExtension) =>
-        Guid.TryParseExact(nameWithoutExtension, "D", out var journalId) && journalId.ToString("D") == nameWithoutExtension;
 
     /// <summary>
     /// Creates a staged delete journal listing the specified files, flushes it and the cleanup directory to disk, and returns the handle that keeps it open.
@@ -43,7 +19,7 @@ partial class RepoFileSystem
     public async Task<DeleteJournal> CreateStagedJournalAsync(Guid journalId, IReadOnlyCollection<FileId> fileIds)
     {
         var stagedFile = GetStagedJournal(journalId);
-        byte[] content = FormatJournal(fileIds);
+        byte[] content = CleanupJournalFormat.Format(fileIds);
 
         // Any open handle keeps out the cleaner's exclusive (FileShare.None) probe, which is how it tells that the transaction is still active. Sharing
         // deletion is what Windows requires to rename the journal while the handle stays open; sharing reading lets it be inspected.
@@ -77,7 +53,7 @@ partial class RepoFileSystem
     {
         var stagedFile = GetStagedJournal(journalId);
         var committedFile = stagedFile.WithExtension(FileRepoPaths.CommittedJournalExtension, PathOptions.None);
-        byte[] content = FormatJournal(fileIds);
+        byte[] content = CleanupJournalFormat.Format(fileIds);
 
         // The open handle keeps the cleaner from resolving the staged journal or applying the committed one before it is durable. Sharing deletion is what
         // Windows requires to rename it while the handle stays open.
@@ -135,89 +111,8 @@ partial class RepoFileSystem
         stream.Position = 0;
         stream.ReadExactly(content);
 
-        return TryParseJournal(content, out fileIds);
+        return CleanupJournalFormat.TryParse(content, out fileIds);
     }
-
-    /// <summary>
-    /// Formats the content of a delete journal listing the specified files, in their enumeration order.
-    /// </summary>
-    internal static byte[] FormatJournal(IReadOnlyCollection<FileId> fileIds)
-    {
-        if (fileIds.Count is 0)
-            throw new ArgumentException("A delete journal must list at least one file.", nameof(fileIds));
-
-        byte[] idLines = new byte[JournalIdLineLength * fileIds.Count];
-        int position = 0;
-
-        foreach (var fileId in fileIds)
-        {
-            Encoding.ASCII.GetBytes(fileId.ToString(), idLines.AsSpan(position, JournalIdLineLength - 1));
-            idLines[position + JournalIdLineLength - 1] = (byte)'\n';
-            position += JournalIdLineLength;
-        }
-
-        byte[] endLine = Encoding.ASCII.GetBytes(GetJournalEndLine(fileIds.Count, Crc32.Compute(idLines)));
-        byte[] content = new byte[JournalHeaderLine.Length + idLines.Length + endLine.Length];
-
-        JournalHeaderLine.CopyTo(content);
-        idLines.CopyTo(content, JournalHeaderLine.Length);
-        endLine.CopyTo(content, JournalHeaderLine.Length + idLines.Length);
-
-        return content;
-    }
-
-    /// <summary>
-    /// Parses and strictly validates the content of a delete journal. Returns <see langword="false"/> for anything other than exactly the header line, one
-    /// or more ID lines and an END line whose count and checksum match them, with nothing after its line feed. An empty content is torn.
-    /// </summary>
-    internal static bool TryParseJournal(ReadOnlySpan<byte> content, [NotNullWhen(true)] out IReadOnlyList<FileId>? fileIds)
-    {
-        fileIds = null;
-
-        if (!content.StartsWith(JournalHeaderLine))
-            return false;
-
-        var body = content[JournalHeaderLine.Length..];
-        var ids = new List<FileId>();
-        int idLinesLength = 0;
-
-        // Every ID line has the same length and no file ID starts with "END ", so the ID lines run up to the first line that does. Anything else is torn.
-        while (!body[idLinesLength..].StartsWith(JournalEndLinePrefix))
-        {
-            var line = body[idLinesLength..];
-
-            if (line.Length < JournalIdLineLength || line[JournalIdLineLength - 1] is not (byte)'\n')
-                return false;
-
-            if (!TryParseJournalFileId(line[..(JournalIdLineLength - 1)], out var fileId))
-                return false;
-
-            ids.Add(fileId);
-            idLinesLength += JournalIdLineLength;
-        }
-
-        if (ids.Count is 0)
-            return false;
-
-        // Comparing the rest with the exact expected END line checks the count, the checksum and the final line feed, and that nothing follows it, which
-        // together fix the total length at the header plus 37 bytes per ID plus the END line.
-        byte[] expectedEndLine = Encoding.ASCII.GetBytes(GetJournalEndLine(ids.Count, Crc32.Compute(body[..idLinesLength])));
-
-        if (!body[idLinesLength..].SequenceEqual(expectedEndLine))
-            return false;
-
-        fileIds = ids;
-        return true;
-    }
-
-    private static bool TryParseJournalFileId(ReadOnlySpan<byte> idChars, [NotNullWhen(true)] out FileId? fileId)
-    {
-        // A non-ASCII byte decodes to '?', which fails to parse. Journals are written in lowercase, so an uppercase ID is damage even though it would name the
-        // same file; TryParseUnsafe rejects it.
-        return FileId.TryParseUnsafe(Encoding.ASCII.GetString(idChars), out fileId);
-    }
-
-    private static string GetJournalEndLine(int count, uint crc) => string.Create(CultureInfo.InvariantCulture, $"END {count} {crc:x8}\n");
 
     /// <summary>
     /// The open handle a staged transaction holds on its delete journal from staging until its commit or rollback has finished. While it is open the cleaner

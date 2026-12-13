@@ -4,9 +4,9 @@ using FulcrumFS.Journal;
 namespace FulcrumFS;
 
 // The upgrade of a repository of format version 1 or 2 to format version 3, in place, by the owner's open (the plan's section 12): each row of the
-// table alone and together, what an upgrade leaves and reports, the dry run, and what refuses or holds an upgrade up. Every repository is made with the
-// FileRepo of the earlier format; the entries of its cleanup directory that no call of that library leaves behind, such as the record of a transaction
-// that a crash cut off, are written as the earlier format writes them.
+// table alone and together, what an upgrade leaves and reports, the dry run, and what refuses or holds an upgrade up. Every repository is written as
+// the library of the earlier format leaves it, entries of its cleanup directory that only a crash leaves behind among them (EarlierFormatRepoWriter); no
+// code of that library runs.
 //
 // The upgrade stopped at every point, and carried on, is in RepoUpgradeInterruptionTests.
 [PrefixTestClass]
@@ -74,10 +74,10 @@ public sealed class RepoUpgradeTests
     public async Task Upgrade_CommittedJournalOfADeletion_BecomesLinesOfAWaitingFile_FiledOnTheDayOfTheUpgrade()
     {
         var h = new RepoUpgradeTestHarness();
-        var files = await h.AddFilesAsync(3);
-        await h.DeleteFilesAsync(files[0], files[1]);
+        var files = h.AddFiles(3);
+        h.DeleteFiles(files[0], files[1]);
 
-        h.CleanupEntries().ShouldHaveSingleItem().ShouldEndWith(FileRepoPaths.CommittedJournalExtension);
+        h.CleanupEntries().ShouldHaveSingleItem().ShouldEndWith(CleanupDirectoryFormat.CommittedJournalExtension);
 
         var upgrade = (await h.UpgradeAsync()).ShouldNotBeNull();
 
@@ -149,7 +149,7 @@ public sealed class RepoUpgradeTests
     public async Task Upgrade_EveryKindOfEntryTogether_ConvertsEachAsItIsConvertedAlone()
     {
         var h = new RepoUpgradeTestHarness();
-        await WriteEveryKindAsync(h);
+        WriteEveryKind(h);
 
         var upgrade = (await h.UpgradeAsync()).ShouldNotBeNull();
 
@@ -209,7 +209,7 @@ public sealed class RepoUpgradeTests
     public async Task Upgrade_MadeTwice_TheSecondOpenFindsNothingToDo()
     {
         var h = new RepoUpgradeTestHarness();
-        await WriteEveryKindAsync(h);
+        WriteEveryKind(h);
 
         (await h.UpgradeAsync()).ShouldNotBeNull().IsComplete.ShouldBeTrue();
         var lost = h.LostFiles().Select(f => f.Name).ToList();
@@ -291,9 +291,9 @@ public sealed class RepoUpgradeTests
         string[] unrecognized =
         [
             h.WriteUnrecognized("notes.txt"),
-            h.WriteUnrecognized(FileId.CreateSequential().ToString().ToUpperInvariant() + FileRepoPaths.DeleteMarkerExtension),
-            h.WriteUnrecognized("not-a-journal" + FileRepoPaths.CommittedJournalExtension),
-            h.WriteUnrecognized(FileId.CreateSequential() + " Thumb" + FileRepoPaths.DeleteMarkerExtension),
+            h.WriteUnrecognized(FileId.CreateSequential().ToString().ToUpperInvariant() + CleanupDirectoryFormat.DeleteMarkerExtension),
+            h.WriteUnrecognized("not-a-journal" + CleanupDirectoryFormat.CommittedJournalExtension),
+            h.WriteUnrecognized(FileId.CreateSequential() + " Thumb" + CleanupDirectoryFormat.DeleteMarkerExtension),
             h.WriteUnrecognized("README"),
             h.CreateUnrecognizedDirectory("old"),
         ];
@@ -341,7 +341,7 @@ public sealed class RepoUpgradeTests
         h.WriteStagedJournal();
 
         // As a transaction of format version 2 that is still running holds its records.
-        using (var handle = h.GetEntry(held).OpenStream(FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var handle = EarlierFormatLibrary.HoldPendingDelete(h.GetEntry(held)))
         {
             var (owner, start, _) = await h.OpenAsync();
 
@@ -449,10 +449,10 @@ public sealed class RepoUpgradeTests
     public async Task Upgrade_EntryHeldOpenInOneListing_AndGoneByTheNext_IsNotLeft()
     {
         var h = new RepoUpgradeTestHarness();
-        string held = h.WriteEntry(Guid.NewGuid().ToString("D") + FileRepoPaths.IndeterminateMarkerExtension);
+        string held = h.Writer.WritePendingDeleteMarker(FileId.CreateSecure());
         h.WriteDeleteMarker(out _);
 
-        var handle = h.GetEntry(held).OpenStream(FileMode.Open, FileAccess.Read, FileShare.Read);
+        var handle = EarlierFormatLibrary.HoldPendingDelete(h.GetEntry(held));
 
         try
         {
@@ -541,7 +541,7 @@ public sealed class RepoUpgradeTests
     public async Task Dispose_DuringAnUpgrade_StopsItAtTheNextEntry_AndTheNextOpenCarriesItOn()
     {
         var h = new RepoUpgradeTestHarness();
-        await WriteEveryKindAsync(h);
+        WriteEveryKind(h);
 
         var owner = h.NewOwner();
         var gate = new RepoOwnerTestHarness.Gate();
@@ -600,15 +600,14 @@ public sealed class RepoUpgradeTests
         h.Layout.LockFilePath.Exists.ShouldBeFalse();
 
         // And an instance of the earlier format still opens it.
-        using var repo = h.NewFileRepo();
-        repo.EnsureCreated();
+        h.ShouldOpenWithTheEarlierFormat();
     }
 
     [TestMethod]
     public async Task Open_LibraryOfFormatVersion2_IsRefusedFromTheMomentTheInfoFileIsWritten()
     {
         var h = new RepoUpgradeTestHarness();
-        await WriteEveryKindAsync(h);
+        WriteEveryKind(h);
 
         await using var owner = h.NewOwner();
         var reached = new List<RepoUpgradeStep>();
@@ -625,9 +624,8 @@ public sealed class RepoUpgradeTests
             }
             else
             {
-                // Before then nothing has changed, and a reader of format version 2 opens the repository.
-                using var reader = h.NewFileRepo(readOnly: true);
-                reader.EnsureInitialized();
+                // Before then nothing has changed, and a library of format version 2 opens the repository.
+                h.ShouldOpenWithTheEarlierFormat();
             }
         };
 
@@ -644,15 +642,15 @@ public sealed class RepoUpgradeTests
     public async Task DryRun_WhileAnInstanceOfFormatVersion2UsesTheRepository_ReportsWhatTheUpgradeThenDoes_AndChangesNothing()
     {
         var h = new RepoUpgradeTestHarness();
-        await WriteEveryKindAsync(h);
+        WriteEveryKind(h);
         h.WriteUnrecognized("notes.txt");
         h.WriteStagedJournal(files: 1500);
 
         RepoUpgradeResult dryRun;
 
-        using (var repo = h.NewFileRepo())
+        // An instance of format version 2 holds the lock file while it has the repository open.
+        using (EarlierFormatLibrary.HoldLockFile(h.BaseDirectory))
         {
-            repo.EnsureCreated();
             string before = h.Snapshot();
 
             dryRun = RepoUpgrade.DryRun(h.BaseDirectory);
@@ -703,11 +701,11 @@ public sealed class RepoUpgradeTests
     public async Task Upgrade_RepositoryOfFormatVersion1_IsConvertedAsOneOfFormatVersion2Is()
     {
         var h = new RepoUpgradeTestHarness(RepoFormatVersion.Version1);
-        var files = await h.AddFilesAsync(3);
+        var files = h.AddFiles(3);
 
         // Format version 1 has no journals: a deferred deletion leaves a delete marker for each file.
-        await h.DeleteFilesAsync(files[0], files[1]);
-        h.CleanupEntries().ShouldNotBeNull().ShouldAllBe(e => e.EndsWith(FileRepoPaths.DeleteMarkerExtension, StringComparison.Ordinal));
+        h.DeleteFiles(files[0], files[1]);
+        h.CleanupEntries().ShouldNotBeNull().ShouldAllBe(e => e.EndsWith(CleanupDirectoryFormat.DeleteMarkerExtension, StringComparison.Ordinal));
         h.WriteIndeterminateMarker(out _);
         h.WriteCleanupLock();
 
@@ -727,15 +725,15 @@ public sealed class RepoUpgradeTests
     public async Task HousekeepingRun_AfterAnUpgrade_FindsWhatWasConverted_AndCarriesOutTheDeletionsOnceTheyAreDue()
     {
         var h = new RepoUpgradeTestHarness();
-        var files = await h.AddFilesAsync(4);
-        await h.DeleteFilesAsync(files[0], files[1]);
+        var files = h.AddFiles(4);
+        h.DeleteFiles(files[0], files[1]);
 
         // The marker of a file that is in the repository: a lost file whose files have all gone is deleted by a run.
         var indeterminate = files[3].Guid;
-        h.WriteEntry(indeterminate.ToString("D") + FileRepoPaths.IndeterminateMarkerExtension);
+        h.Writer.WritePendingDeleteMarker(files[3]);
 
         string touch = TouchMarker.ForVariant(files[2].Guid, "thumb").ToString();
-        h.WriteEntry(RepoFileSystem.GetFileIdAndVariantString(files[2], "thumb") + FileRepoPaths.DeleteMarkerExtension);
+        h.Writer.WriteVariantHint(files[2], "thumb");
 
         var (owner, start, _) = await h.OpenAsync();
         await using var run = RepoHousekeepingTestHarness.Over(h.Owners, owner);
@@ -786,10 +784,10 @@ public sealed class RepoUpgradeTests
     }
 
     // One entry of each kind of the table, and a file deleted by an instance of format version 2 among them.
-    internal static async Task WriteEveryKindAsync(RepoUpgradeTestHarness h)
+    internal static void WriteEveryKind(RepoUpgradeTestHarness h)
     {
-        var files = await h.AddFilesAsync(2);
-        await h.DeleteFilesAsync(files[0], files[1]);
+        var files = h.AddFiles(2);
+        h.DeleteFiles(files[0], files[1]);
 
         h.WriteIndeterminateMarker(out _);
         h.WriteIndeterminateMarker(out _);
