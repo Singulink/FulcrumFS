@@ -711,7 +711,7 @@ public sealed class RepoOwnerSessionTests
     // The queue of notices
 
     [TestMethod]
-    public async Task Notices_AFileThatStaysDamaged_HoldsOnePlaceForEachKindOfReport_HoweverOftenItIsReported()
+    public async Task Notices_AFileThatStaysDamaged_HoldsOnePlace_HoweverOftenItIsReported()
     {
         var h = new RepoOwnerTestHarness();
         await using var owner = await h.OpenNewOwnerAsync();
@@ -722,31 +722,24 @@ public sealed class RepoOwnerSessionTests
         var lost = new JournalLostFileName(JournalTransactionId.Create(), now);
         var segment = JournalFileName.Segment(7);
 
-        // A file that stays damaged or unreadable is reported each time it is read: at every run, and at every session start.
+        // A file that stays damaged is reported each time it is read: at every run, and at every session start.
         for (int i = 0; i < RepoOwner.MaxQueuedNotices * 3; i++)
         {
             owner.ReportDamagedWaitingFile(waiting);
-            owner.ReportUnreadableWaitingFile(waiting, new IOException("The file is held."));
             ((IJournalHost)owner).ReportDamagedJournalFile(segment);
+            owner.ReportDamagedLostFile(lost);
         }
 
-        owner.ReportDamagedLostFile(lost);
-        owner.ReportUnreadableLostFile(lost, new IOException("The file is held."));
-
-        (owner.NoticeCount, owner.DroppedNoticeCount).ShouldBe((5, 0));
+        (owner.NoticeCount, owner.DroppedNoticeCount).ShouldBe((3, 0));
 
         var notices = RepoOwnerTestHarness.DrainNotices(owner);
 
         notices.Select(n => (n.Kind, n.WaitingFile, n.LostFile, n.JournalFile)).ShouldBe(
         [
             (RepoOwnerNoticeKind.DamagedWaitingFile, waiting, default, default),
-            (RepoOwnerNoticeKind.UnreadableWaitingFile, waiting, default, default),
             (RepoOwnerNoticeKind.DamagedJournalFile, default, default, segment),
             (RepoOwnerNoticeKind.DamagedLostFile, default, lost, default),
-            (RepoOwnerNoticeKind.UnreadableLostFile, default, lost, default),
         ]);
-
-        notices.Select(n => n.Error is IOException).ShouldBe([false, true, false, false, true]);
 
         // Once its notice has been taken, the next report of the file is queued again.
         owner.ReportDamagedWaitingFile(waiting);
@@ -774,10 +767,7 @@ public sealed class RepoOwnerSessionTests
             if (i >= RepoOwner.MaxQueuedNotices)
                 dropped.Add(name);
 
-            if (i % 2 is 0)
-                owner.ReportDamagedLostFile(name);
-            else
-                owner.ReportUnreadableLostFile(name, new IOException("The file is held."));
+            owner.ReportDamagedLostFile(name);
         }
 
         (owner.NoticeCount, owner.DroppedNoticeCount).ShouldBe((RepoOwner.MaxQueuedNotices, 50));

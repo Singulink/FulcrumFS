@@ -142,27 +142,10 @@ internal sealed partial class RepoOwner
     public void ReportDamagedLostFile(JournalLostFileName name) => EnqueueFileNotice(RepoOwnerNotice.ForDamagedLostFile(name));
 
     /// <summary>
-    /// Reports a lost file that a run had to read and could not. The call never throws and never runs application code: it only queues the report.
-    /// </summary>
-    public void ReportUnreadableLostFile(JournalLostFileName name, Exception error)
-    {
-        EnqueueFileNotice(RepoOwnerNotice.ForUnreadableLostFile(name, error));
-    }
-
-    /// <summary>
     /// Reports a waiting file that holds damage, which a run found when it went to carry it out. The call never throws and never runs application
     /// code: it only queues the report.
     /// </summary>
     public void ReportDamagedWaitingFile(JournalWaitingFileName name) => EnqueueFileNotice(RepoOwnerNotice.ForDamagedWaitingFile(name));
-
-    /// <summary>
-    /// Reports a waiting file that was due and that a run could not read. The call never throws and never runs application code: it only queues
-    /// the report.
-    /// </summary>
-    public void ReportUnreadableWaitingFile(JournalWaitingFileName name, Exception error)
-    {
-        EnqueueFileNotice(RepoOwnerNotice.ForUnreadableWaitingFile(name, error));
-    }
 
     /// <summary>
     /// Makes one health check, which is an ownership check. The timer calls it while the instance is being used; a test can call it directly.

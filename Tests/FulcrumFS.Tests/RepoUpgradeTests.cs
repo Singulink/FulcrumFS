@@ -772,7 +772,7 @@ public sealed class RepoUpgradeTests
         await using var owner = h.NewOwner();
         var raised = new List<string>();
 
-        owner.Events.CorruptionDetected = notice => raised.Add($"{notice.Kind} {notice.CleanupEntry}");
+        owner.Events.CorruptionDetected = info => raised.Add($"{info.Kind} {info.JournalFilePath}");
         owner.Events.RepositoryUpgraded = upgrade => raised.Add($"upgraded, complete {upgrade.IsComplete}");
 
         await owner.OpenAsync(create: false);
@@ -780,7 +780,7 @@ public sealed class RepoUpgradeTests
 
         owner.Events.RaiseQueued();
 
-        raised.ShouldBe([$"{RepoOwnerNoticeKind.DamagedCleanupJournal} {damaged}", "upgraded, complete True"]);
+        raised.ShouldBe([$"{RepoCorruptionKind.DamagedJournalFile} cleanup/{damaged}", "upgraded, complete True"]);
     }
 
     // One entry of each kind of the table, and a file deleted by an instance of format version 2 among them.

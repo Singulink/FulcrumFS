@@ -26,22 +26,10 @@ internal enum RepoOwnerNoticeKind
     DamagedLostFile,
 
     /// <summary>
-    /// A lost file that a run had to read could not be opened or could not be read to its end. It is left where it is and read again by the next
-    /// run. <see cref="RepoOwnerNotice.LostFile"/> names it and <see cref="RepoOwnerNotice.Error"/> holds the failure.
-    /// </summary>
-    UnreadableLostFile,
-
-    /// <summary>
     /// A waiting file that was due was read and holds damage. No line of it was acted on as it stands: its well-formed lines were written as a
     /// lost file, so that its files are indeterminate and not unaccounted for. <see cref="RepoOwnerNotice.WaitingFile"/> names it.
     /// </summary>
     DamagedWaitingFile,
-
-    /// <summary>
-    /// A waiting file that was due could not be opened or could not be read to its end. It is left where it is and read again by the next run.
-    /// <see cref="RepoOwnerNotice.WaitingFile"/> names it and <see cref="RepoOwnerNotice.Error"/> holds the failure.
-    /// </summary>
-    UnreadableWaitingFile,
 
     /// <summary>
     /// The housekeeping is overdue under <see cref="HousekeepingSchedule.Manual"/>: the lines that no run has consumed have passed
@@ -67,9 +55,8 @@ internal enum RepoOwnerNoticeKind
 
 /// <summary>
 /// Something the owner found in the middle of its own work that the repository turns into an event later: what a session start found, the
-/// reports of a file of the journal that holds damage or cannot be read, and the housekeeping that is overdue under the manual schedule. It is also
-/// what <see cref="RepoEvents.CorruptionDetected"/> is told of damage in a group that a call found itself (see
-/// <see cref="RepoOwnerNoticeKind.DamagedGroup"/>), which is not queued but raised by that call.
+/// reports of a file of the journal that holds damage, and the housekeeping that is overdue under the manual schedule; and damage in a group that a
+/// call made from inside one of a run's own callbacks found (see <see cref="RepoOwnerNoticeKind.DamagedGroup"/>).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -82,15 +69,17 @@ internal enum RepoOwnerNoticeKind
 /// the next run's result.</para>
 /// <para>
 /// The notices are not a log of events. Reports of files are handed out before the notices of session starts whatever happened first, and a
-/// report of a file says "look at this file": it is the first report that was made of the file since the last one was taken, with the failure
-/// of that moment (see <see cref="RepoOwner.TryDequeueNotice"/>).</para>
+/// report of a file says "look at this file": it is the first report that was made of the file since the last one was taken (see
+/// <see cref="RepoOwner.TryDequeueNotice"/>).</para>
+/// <para>
+/// A file of the journal that cannot be read for an input or output error is not damage, and is not reported here: the run that met it counts it
+/// in its result, and the next run reads it again.</para>
 /// </remarks>
 internal readonly struct RepoOwnerNotice
 {
-    private RepoOwnerNotice(RepoOwnerNoticeKind kind, Exception? error = null, RepoSessionStart? sessionStart = null)
+    private RepoOwnerNotice(RepoOwnerNoticeKind kind, RepoSessionStart? sessionStart = null)
     {
         Kind = kind;
-        Error = error;
         SessionStart = sessionStart;
     }
 
@@ -122,11 +111,6 @@ internal readonly struct RepoOwnerNotice
     public string? CleanupEntry { get; private init; }
 
     /// <summary>
-    /// Gets the failure of the read, for the notices about a file that could not be read; <see langword="null"/> otherwise.
-    /// </summary>
-    public Exception? Error { get; }
-
-    /// <summary>
     /// Gets what the session start found, for <see cref="RepoOwnerNoticeKind.SessionStarted"/>; <see langword="null"/> otherwise.
     /// </summary>
     public RepoSessionStart? SessionStart { get; }
@@ -134,14 +118,14 @@ internal readonly struct RepoOwnerNotice
     /// <summary>
     /// Gets why the housekeeping is overdue, for <see cref="RepoOwnerNoticeKind.HousekeepingOverdue"/>; <see langword="null"/> otherwise.
     /// </summary>
-    public RepoHousekeepingOverdue? Overdue { get; private init; }
+    public RepoHousekeepingOverdueInfo? Overdue { get; private init; }
 
     /// <summary>
     /// Gets the damage in a group, for <see cref="RepoOwnerNoticeKind.DamagedGroup"/>; <see langword="null"/> otherwise.
     /// </summary>
     public RepoGroupDamage? GroupDamage { get; private init; }
 
-    internal static RepoOwnerNotice ForSessionStart(RepoSessionStart sessionStart) => new(RepoOwnerNoticeKind.SessionStarted, null, sessionStart);
+    internal static RepoOwnerNotice ForSessionStart(RepoSessionStart sessionStart) => new(RepoOwnerNoticeKind.SessionStarted, sessionStart);
 
     internal static RepoOwnerNotice ForDamagedJournalFile(JournalFileName journalFile)
     {
@@ -153,22 +137,12 @@ internal readonly struct RepoOwnerNotice
         return new(RepoOwnerNoticeKind.DamagedLostFile) { LostFile = lostFile };
     }
 
-    internal static RepoOwnerNotice ForUnreadableLostFile(JournalLostFileName lostFile, Exception error)
-    {
-        return new(RepoOwnerNoticeKind.UnreadableLostFile, error) { LostFile = lostFile };
-    }
-
     internal static RepoOwnerNotice ForDamagedWaitingFile(JournalWaitingFileName waitingFile)
     {
         return new(RepoOwnerNoticeKind.DamagedWaitingFile) { WaitingFile = waitingFile };
     }
 
-    internal static RepoOwnerNotice ForUnreadableWaitingFile(JournalWaitingFileName waitingFile, Exception error)
-    {
-        return new(RepoOwnerNoticeKind.UnreadableWaitingFile, error) { WaitingFile = waitingFile };
-    }
-
-    internal static RepoOwnerNotice ForHousekeepingOverdue(RepoHousekeepingOverdue overdue)
+    internal static RepoOwnerNotice ForHousekeepingOverdue(RepoHousekeepingOverdueInfo overdue)
     {
         return new(RepoOwnerNoticeKind.HousekeepingOverdue) { Overdue = overdue };
     }
@@ -179,6 +153,58 @@ internal readonly struct RepoOwnerNotice
     }
 
     internal static RepoOwnerNotice ForDamagedGroup(RepoGroupDamage damage) => new(RepoOwnerNoticeKind.DamagedGroup) { GroupDamage = damage };
+
+    /// <summary>
+    /// Returns what <see cref="RepoEvents.CorruptionDetected"/> is told of a notice of damage: for a file of the journal, the kind
+    /// <see cref="RepoCorruptionKind.DamagedJournalFile"/> with the path of the file relative to the base directory and no file ID, and a message
+    /// that says what was done about the file; for damage in a group, what <see cref="RepoGroupDamage.ToCorruptionInfo"/> makes of it.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The notice is not about damage: it is <see cref="RepoOwnerNoticeKind.SessionStarted"/> or
+    /// <see cref="RepoOwnerNoticeKind.HousekeepingOverdue"/>.</exception>
+    public RepoCorruptionInfo ToCorruptionInfo()
+    {
+        string path;
+        string message;
+
+        switch (Kind)
+        {
+            case RepoOwnerNoticeKind.DamagedJournalFile:
+                path = JournalDirectory.GetRelativePath(JournalFile);
+                message =
+                    $"The journal file '{path}' holds damage. The transactions that its readable lines leave unfinished, but for those whose rollback " +
+                    "had begun, are treated as lost, and their files are indeterminate until they are resolved.";
+                break;
+
+            case RepoOwnerNoticeKind.DamagedLostFile:
+                path = JournalDirectory.GetRelativePath(LostFile);
+                message =
+                    $"The lost file '{path}' holds damage. It is kept, and none of its lines is acted on as it stands: its transaction stays lost, and " +
+                    "the files that its well-formed lines name are indeterminate until they are resolved.";
+                break;
+
+            case RepoOwnerNoticeKind.DamagedWaitingFile:
+                path = JournalDirectory.GetRelativePath(WaitingFile);
+                message =
+                    $"The waiting file '{path}' holds damage. None of its deletions was carried out as it stands: its well-formed lines were kept as a " +
+                    "lost file, so the files they name are indeterminate until they are resolved.";
+                break;
+
+            case RepoOwnerNoticeKind.DamagedCleanupJournal:
+                path = $"{CleanupDirectoryFormat.DirectoryName}/{CleanupEntry}";
+                message =
+                    $"The committed cleanup journal '{path}' that the upgrade from format version 2 found holds damage. Its well-formed lines were " +
+                    "kept as a lost file, so the files they name are indeterminate until they are resolved, and the journal is removed.";
+                break;
+
+            case RepoOwnerNoticeKind.DamagedGroup:
+                return GroupDamage!.Value.ToCorruptionInfo();
+
+            default:
+                throw new InvalidOperationException($"A notice of kind {Kind} is not about damage.");
+        }
+
+        return new RepoCorruptionInfo(RepoCorruptionKind.DamagedJournalFile, path, message);
+    }
 }
 
 /// <summary>
@@ -290,36 +316,8 @@ internal sealed class RepoSessionStart
     /// <see cref="HousekeepingSchedule.OverdueAge"/>; <see langword="null"/> otherwise. A repository that records no time is not overdue by
     /// this: a lost time costs one early run and nothing else, and a new repository has none.
     /// </summary>
-    public RepoHousekeepingOverdue? HousekeepingOverdue { get; }
+    public RepoHousekeepingOverdueInfo? HousekeepingOverdue { get; }
 }
-
-/// <summary>
-/// Why the housekeeping of a repository is overdue (see <see cref="RepoHousekeepingOverdue"/>).
-/// </summary>
-internal enum RepoHousekeepingOverdueReason
-{
-    /// <summary>
-    /// A session start found that the last completed run is older than <see cref="HousekeepingSchedule.OverdueAge"/>.
-    /// </summary>
-    LastRunTooOld,
-
-    /// <summary>
-    /// Under <see cref="HousekeepingSchedule.Manual"/>, the lines that no run has consumed have passed
-    /// <see cref="HousekeepingSchedule.OverdueJournalLength"/>. Under a schedule that makes runs, a run is made instead.
-    /// </summary>
-    JournalTooLong,
-}
-
-/// <summary>
-/// What the event that reports overdue housekeeping is told (see <see cref="RepoEvents.HousekeepingOverdue"/>).
-/// </summary>
-/// <param name="Reason">Why the housekeeping is overdue.</param>
-/// <param name="LastCompletedRun">The time of the last completed run that the repository records, for
-/// <see cref="RepoHousekeepingOverdueReason.LastRunTooOld"/>; <see langword="null"/> otherwise.</param>
-/// <param name="UnconsumedJournalLength">The length of the lines that no run has consumed, in bytes, for
-/// <see cref="RepoHousekeepingOverdueReason.JournalTooLong"/>; <see langword="null"/> otherwise.</param>
-internal readonly record struct RepoHousekeepingOverdue(
-    RepoHousekeepingOverdueReason Reason, DateTimeOffset? LastCompletedRun, long? UnconsumedJournalLength);
 
 /// <summary>
 /// Why a housekeeping run is due, as far as the owner and the operations over it know. The schedule is told of each as it is noted (see

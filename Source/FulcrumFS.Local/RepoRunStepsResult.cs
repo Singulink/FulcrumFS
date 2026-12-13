@@ -121,11 +121,11 @@ internal sealed class RepoRunStepsResult
     public bool HasBackupPolicy { get; internal set; }
 
     /// <summary>
-    /// Gets or sets why the second step resolved no lost file, if it resolved none: <see cref="RepoResolutionSkipReason.NoResolver"/> for an
-    /// instance without a resolver, and <see cref="RepoResolutionSkipReason.None"/> if it resolved one, or every lost file that was due waited for
-    /// a later run or was left, and also for a run with a resolver that stopped before the step.
+    /// Gets or sets why the second step resolved no lost file, if it resolved none, or <see cref="ResolutionSkipReason.None"/> if it resolved
+    /// one. It means nothing for a run that did not enter its steps (see <see cref="HasEntered"/>), which leaves it at
+    /// <see cref="ResolutionSkipReason.None"/>: the result of the run gives <see cref="ResolutionSkipReason.NotReached"/> for such a run.
     /// </summary>
-    public RepoResolutionSkipReason ResolutionSkipped { get; internal set; }
+    public ResolutionSkipReason ResolutionSkipped { get; internal set; }
 
     /// <summary>
     /// Gets or sets the number of lost files that the second step found old enough to be resolved, those of transactions for which a late commit is
@@ -479,6 +479,30 @@ internal sealed class RepoRunStepsResult
     /// not read to their end. They are left for the next run.
     /// </summary>
     public int UnreadableWaitingFiles { get; internal set; }
+
+    /// <summary>
+    /// Gets the path of the first lost file or waiting file that the run had to read and could not, relative to the base directory of the repository
+    /// and with <c>/</c> as the separator, or <see langword="null"/> if there was none. An unreadable file is not reported as damage, so this and
+    /// <see cref="FirstUnreadableFileError"/> are the only places that say which file it is and why.
+    /// </summary>
+    public string? FirstUnreadableFile { get; private set; }
+
+    /// <summary>
+    /// Gets the failure that kept <see cref="FirstUnreadableFile"/> from being read, or <see langword="null"/> if there was none.
+    /// </summary>
+    public Exception? FirstUnreadableFileError { get; private set; }
+
+    /// <summary>
+    /// Notes a lost file or a waiting file that the run had to read and could not, and why. The first of a run is kept.
+    /// </summary>
+    internal void NoteUnreadable(string path, Exception error)
+    {
+        if (FirstUnreadableFile is null)
+        {
+            FirstUnreadableFile = path;
+            FirstUnreadableFileError = error;
+        }
+    }
 
     /// <summary>
     /// Gets or sets the number of waiting files that were due and hold damage. No line of them was acted on as it stands: their well-formed

@@ -124,7 +124,7 @@ public sealed class RepoStressTests
         private readonly ConcurrentDictionary<RepoTransaction, Unit> _unitsByTransaction = new();
 
         // What the operations of the two instances raised as queued: an operation takes the reports of damage off the queue as it raises them.
-        private readonly ConcurrentQueue<RepoOwnerNotice> _raised = new();
+        private readonly ConcurrentQueue<RepoCorruptionInfo> _raised = new();
 
         private RepoOwner _first = null!;
         private RepoOwner _second = null!;
@@ -234,7 +234,11 @@ public sealed class RepoStressTests
 
             Log($"last run: {Describe(last)}");
             last.Outcome.ShouldBe(RepoRunStepsOutcome.Completed, last.Error?.ToString());
-            notices.AddRange(RepoOwnerTestHarness.DrainNotices(next));
+            foreach (var notice in RepoOwnerTestHarness.DrainNotices(next))
+            {
+                if (notice.Kind is not (RepoOwnerNoticeKind.SessionStarted or RepoOwnerNoticeKind.HousekeepingOverdue))
+                    notices.Add(notice.ToCorruptionInfo());
+            }
 
             Verify(next, notices, last);
 
@@ -986,7 +990,7 @@ public sealed class RepoStressTests
 
         // What must hold at the end
 
-        private void Verify(RepoOwner next, List<RepoOwnerNotice> notices, RepoRunStepsResult last)
+        private void Verify(RepoOwner next, List<RepoCorruptionInfo> notices, RepoRunStepsResult last)
         {
             var problems = new List<string>();
             var units = new Dictionary<JournalTransactionId, Unit>();
@@ -1004,10 +1008,7 @@ public sealed class RepoStressTests
                 problems.Add($"The journal holds damage: {string.Join(", ", reading.DamagedFiles)}.");
 
             foreach (var notice in notices)
-            {
-                if (notice.Kind is RepoOwnerNoticeKind.DamagedJournalFile or RepoOwnerNoticeKind.DamagedLostFile or RepoOwnerNoticeKind.DamagedWaitingFile)
-                    problems.Add($"Damage was reported: {notice.Kind} {notice.JournalFile}{notice.LostFile}{notice.WaitingFile}.");
-            }
+                problems.Add($"Damage was reported: {notice.Kind} {notice.JournalFilePath}{notice.FileId}: {notice.Message}");
 
             if (last.DamagedLostFiles + last.DamagedWaitingFiles > 0)
                 problems.Add($"The last run found damage: {Describe(last)}.");

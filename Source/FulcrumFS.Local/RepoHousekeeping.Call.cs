@@ -18,7 +18,7 @@ internal sealed partial class RepoHousekeeping
 
     // What the instance keeps between results: the last one, the count of runs in a row that did not complete, and how many failures of the
     // classifier the results have counted so far. Written by the run that has the turn only, of which there is one at a time.
-    private volatile RepoRunResult? _lastRun;
+    private volatile FileRepoRunResult? _lastRun;
     private int _consecutiveFailures;
     private int _classifierFailuresCounted;
     private readonly List<JournalWaitingDay> _resultDays = [];
@@ -32,11 +32,11 @@ internal sealed partial class RepoHousekeeping
     /// It is set before the run raises its events (see <see cref="RepoEvents.RaiseRunCompleted"/>), so a handler of the event that reports a run
     /// finds it there. A run that is called once that run has passed its turn on can have set a newer one by the time the handler reads it.</para>
     /// <para>
-    /// Its <see cref="RepoRunResult.EventHandlerExceptions"/> is filled a moment after it is set here, once the handlers of what the run raised as
+    /// Its <see cref="FileRepoRunResult.EventHandlerExceptions"/> is filled a moment after it is set here, once the handlers of what the run raised as
     /// queued have returned, and does not change after that: a reader that looks at the last run while those handlers run finds the list empty.
     /// The callers of the run and the handler of its report always get it filled.</para>
     /// </remarks>
-    public RepoRunResult? LastRun => _lastRun;
+    public FileRepoRunResult? LastRun => _lastRun;
 
     /// <summary>
     /// Makes a called housekeeping run with the cut-off that the removal rule gives, as the public housekeeping call without a cut-off does (the
@@ -47,7 +47,7 @@ internal sealed partial class RepoHousekeeping
     /// <remarks>
     /// See <see cref="RunAsync(RepoRunCutOff?, CancellationToken)"/>, which this is with no cut-off given.
     /// </remarks>
-    public Task<RepoRunResult> RunAsync(CancellationToken cancellationToken = default) => RunAsync(null, cancellationToken);
+    public Task<FileRepoRunResult> RunAsync(CancellationToken cancellationToken = default) => RunAsync(null, cancellationToken);
 
     /// <summary>
     /// Makes a called housekeeping run, as the public housekeeping call does (the plan's 7.8).
@@ -71,11 +71,11 @@ internal sealed partial class RepoHousekeeping
     /// <para>
     /// <b>Cancellation.</b> A caller's token ends that caller's wait, and the caller gets the cancellation. A run whose callers have all left
     /// before its turn came is dropped: it never started and has no result. One whose callers have all left after its turn came is cancelled,
-    /// and ends as <see cref="RepoRunOutcome.Canceled"/> where its steps observe it. A caller who joined is never cancelled by another's token.
+    /// and ends as <see cref="FileRepoRunOutcome.Canceled"/> where its steps observe it. A caller who joined is never cancelled by another's token.
     /// </para>
     /// <para>
-    /// <b>A repository that cannot be reached is an outcome,</b> <see cref="RepoRunOutcome.Unavailable"/>, and so is every other way a run
-    /// ends. A run that is inside its steps when the instance is disposed ends as <see cref="RepoRunOutcome.Disposed"/>, and its callers get
+    /// <b>A repository that cannot be reached is an outcome,</b> <see cref="FileRepoRunOutcome.Unavailable"/>, and so is every other way a run
+    /// ends. A run that is inside its steps when the instance is disposed ends as <see cref="FileRepoRunOutcome.Disposed"/>, and its callers get
     /// that result.</para>
     /// <para>
     /// <b>The removal rule gives the cut-off</b> (the plan's 7.4): a call without one, and a scheduled run, go by the rule of the instance. A call
@@ -91,7 +91,7 @@ internal sealed partial class RepoHousekeeping
     /// <exception cref="ObjectDisposedException">The instance has been disposed, also when it was disposed while the call waited for its run's
     /// turn or while the run made sure of the lock.</exception>
     /// <exception cref="OperationCanceledException">The caller's token was cancelled.</exception>
-    public async Task<RepoRunResult> RunAsync(RepoRunCutOff? cutOff, CancellationToken cancellationToken = default)
+    public async Task<FileRepoRunResult> RunAsync(RepoRunCutOff? cutOff, CancellationToken cancellationToken = default)
     {
         ThrowIfCutOffIsRefused(cutOff);
 
@@ -126,7 +126,7 @@ internal sealed partial class RepoHousekeeping
 
             if (call is null)
             {
-                call = new RunCall(cutOff, RepoRunTrigger.Called);
+                call = new RunCall(cutOff, FileRepoRunTrigger.Called);
 
                 if (_turn is null)
                 {
@@ -162,15 +162,15 @@ internal sealed partial class RepoHousekeeping
     /// <see langword="null"/> for a run that the scheduler did not start.</param>
     /// <returns>The result of the run, or <see langword="null"/> if a run had the turn or the instance was disposed before the run entered its
     /// steps: no run started then, and nothing is kept or reported. A run that did not start because the instance does not hold the lock has a
-    /// result, <see cref="RepoRunOutcome.NotOwner"/>.</returns>
+    /// result, <see cref="FileRepoRunOutcome.NotOwner"/>.</returns>
     /// <remarks>
-    /// A scheduled run never takes the lock and never starts a session: at its start, where it ends as <see cref="RepoRunOutcome.NotOwner"/>, and
-    /// when one of its own ownership checks fails, where it ends as <see cref="RepoRunOutcome.OwnershipLost"/>. It is cancelled only by a dispose
+    /// A scheduled run never takes the lock and never starts a session: at its start, where it ends as <see cref="FileRepoRunOutcome.NotOwner"/>, and
+    /// when one of its own ownership checks fails, where it ends as <see cref="FileRepoRunOutcome.OwnershipLost"/>. It is cancelled only by a dispose
     /// and by the end of its session. Calls that come while it has the turn wait for it.
     /// </remarks>
-    public async Task<RepoRunResult?> TryRunScheduledAsync(RepoHousekeepingScheduler.Place? place = null)
+    public async Task<FileRepoRunResult?> TryRunScheduledAsync(RepoHousekeepingScheduler.Place? place = null)
     {
-        var call = new RunCall(null, RepoRunTrigger.Scheduled) { Place = place };
+        var call = new RunCall(null, FileRepoRunTrigger.Scheduled) { Place = place };
 
         lock (_turnSync)
         {
@@ -188,7 +188,7 @@ internal sealed partial class RepoHousekeeping
 
     // The turn of a run: the run before it has passed the turn on. Makes the run, records its result and passes the turn on, and only then raises
     // the events and hands the result to the callers, so that neither a handler nor a caller's continuation runs while the turn is held.
-    private async Task<RepoRunResult?> TakeTurnAsync(RunCall call)
+    private async Task<FileRepoRunResult?> TakeTurnAsync(RunCall call)
     {
         bool isDropped;
 
@@ -209,7 +209,7 @@ internal sealed partial class RepoHousekeeping
             return null;
         }
 
-        RepoRunResult? result = null;
+        FileRepoRunResult? result = null;
         Exception? error = null;
 
         try
@@ -245,7 +245,7 @@ internal sealed partial class RepoHousekeeping
         {
             OnTurnEndedWithoutRun();
 
-            if (call.Trigger is RepoRunTrigger.Scheduled)
+            if (call.Trigger is FileRepoRunTrigger.Scheduled)
             {
                 // Nobody waits for the completion of a scheduled run, so what was thrown comes out of the call that made it.
                 if (error is not null)
@@ -277,11 +277,11 @@ internal sealed partial class RepoHousekeeping
     // Makes the run that has the turn: for a called run, makes sure of the lock first, and then the steps. It never throws: what a run comes to
     // is its outcome. It returns null for a run that finds the instance disposed before it entered its steps: such a run never started, and has
     // no result.
-    private async ValueTask<RepoRunResult?> MakeRunAsync(RunCall call)
+    private async ValueTask<FileRepoRunResult?> MakeRunAsync(RunCall call)
     {
-        var result = new RepoRunResult(call.Trigger, _time.GetUtcNow());
+        var result = new FileRepoRunResult(call.Trigger, _time.GetUtcNow());
         var token = call.CancellationToken;
-        bool isCalled = call.Trigger is RepoRunTrigger.Called;
+        bool isCalled = call.Trigger is FileRepoRunTrigger.Called;
         long? stepsBegan = null;
 
         try
@@ -298,7 +298,7 @@ internal sealed partial class RepoHousekeeping
 
                     if (!taken.IsHeld)
                     {
-                        result.Outcome = RepoRunOutcome.Unavailable;
+                        result.Outcome = FileRepoRunOutcome.Unavailable;
                         result.Failure = taken.Status is RepoLockStatus.Failed && taken.Error is { } failure
                             ? failure
                             : new TimeoutException(AccessTimeoutMessage, taken.Error);
@@ -331,15 +331,15 @@ internal sealed partial class RepoHousekeeping
                 result.Failure = steps.Error;
                 result.Outcome = steps.Outcome switch
                 {
-                    RepoRunStepsOutcome.Completed => RepoRunOutcome.Completed,
-                    RepoRunStepsOutcome.BackupNotConfigured => RepoRunOutcome.BackupNotConfigured,
+                    RepoRunStepsOutcome.Completed => FileRepoRunOutcome.Completed,
+                    RepoRunStepsOutcome.BackupNotConfigured => FileRepoRunOutcome.BackupNotConfigured,
 
                     // A called run has made sure of the lock, so the session ended between that and its entry.
-                    RepoRunStepsOutcome.NotOwner => isCalled ? RepoRunOutcome.OwnershipLost : RepoRunOutcome.NotOwner,
-                    RepoRunStepsOutcome.Disposed => RepoRunOutcome.Disposed,
-                    RepoRunStepsOutcome.OwnershipLost => RepoRunOutcome.OwnershipLost,
-                    RepoRunStepsOutcome.Canceled => RepoRunOutcome.Canceled,
-                    _ => RepoRunOutcome.Failed,
+                    RepoRunStepsOutcome.NotOwner => isCalled ? FileRepoRunOutcome.OwnershipLost : FileRepoRunOutcome.NotOwner,
+                    RepoRunStepsOutcome.Disposed => FileRepoRunOutcome.Disposed,
+                    RepoRunStepsOutcome.OwnershipLost => FileRepoRunOutcome.OwnershipLost,
+                    RepoRunStepsOutcome.Canceled => FileRepoRunOutcome.Canceled,
+                    _ => FileRepoRunOutcome.Failed,
                 };
 
                 return result;
@@ -348,14 +348,14 @@ internal sealed partial class RepoHousekeeping
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             // Every caller left while the run made sure of the lock, or waited for a run that it did not take turns with.
-            result.Outcome = RepoRunOutcome.Canceled;
+            result.Outcome = FileRepoRunOutcome.Canceled;
             return result;
         }
         catch (Exception ex)
         {
             // What the steps do not expect comes out of them without their result: the run stopped where the exception came from, and what it
             // had done up to there is not counted. How long it was inside them is known.
-            result.Outcome = RepoRunOutcome.Failed;
+            result.Outcome = FileRepoRunOutcome.Failed;
             result.Failure = ex;
 
             if (stepsBegan is { } began)
@@ -367,7 +367,7 @@ internal sealed partial class RepoHousekeeping
 
     // Fills in what the instance knows rather than the run, and keeps the result as the last run. Made while the run has the turn, so results
     // are recorded in the order of their runs.
-    private void Record(RepoRunResult result)
+    private void Record(FileRepoRunResult result)
     {
         result.RepositoryId = _owner.RepositoryId;
 
@@ -376,8 +376,8 @@ internal sealed partial class RepoHousekeeping
 
         result.ConsecutiveFailures = result.Outcome switch
         {
-            RepoRunOutcome.Completed or RepoRunOutcome.NotSealed or RepoRunOutcome.BackupNotConfigured => _consecutiveFailures = 0,
-            RepoRunOutcome.NotOwner or RepoRunOutcome.Disposed => _consecutiveFailures,
+            FileRepoRunOutcome.Completed or FileRepoRunOutcome.NotSealed or FileRepoRunOutcome.BackupNotConfigured => _consecutiveFailures = 0,
+            FileRepoRunOutcome.NotOwner or FileRepoRunOutcome.Disposed => _consecutiveFailures,
             _ => ++_consecutiveFailures,
         };
 
@@ -385,9 +385,11 @@ internal sealed partial class RepoHousekeeping
         result.OldestStuckRuns = _stuckSince.Count > 0 ? _deletionRuns - _oldestStuckSince + 1 : 0;
 
         result.LateCommitsFailed = _journal.TakeLateCommitsFailed();
+
+        // A run that did not enter its steps has a steps result all the same, which says nothing about the resolution.
         result.ResolutionSkipped = _resolver is null
-            ? RepoResolutionSkipReason.NoResolver
-            : result.Steps?.ResolutionSkipped ?? RepoResolutionSkipReason.NotReached;
+            ? ResolutionSkipReason.NoResolver
+            : result.Steps is { HasEntered: true } entered ? entered.ResolutionSkipped : ResolutionSkipReason.NotReached;
 
         // The run's own count, or the last count of the instance if the run made none: that of a session start or of the run before it. A
         // session start that came after the run's steps does not replace what the run counted.
@@ -420,7 +422,7 @@ internal sealed partial class RepoHousekeeping
 
         result.UnconsumedJournalLength = _journal.Session is null ? null : work.UnconsumedLength;
         result.DeletionDaysWaiting = _resultDays.Count;
-        result.OldestDeletionDayWaiting = _resultDays.Count > 0 ? _resultDays[0].Date : null;
+        result.OldestDeletionDayWaiting = _resultDays.Count > 0 ? DateOnly.FromDateTime(_resultDays[0].Date) : null;
 
         // Each run works out when the next is due, and says so (the plan's 7.7).
         ScheduleNext(result, work, _resultDays);
@@ -472,20 +474,20 @@ internal sealed partial class RepoHousekeeping
     }
 
     // One run, with the callers that wait for it. The counts and flags are read and changed under the lock of the turns.
-    private sealed class RunCall(RepoRunCutOff? cutOff, RepoRunTrigger trigger)
+    private sealed class RunCall(RepoRunCutOff? cutOff, FileRepoRunTrigger trigger)
     {
         // A scheduled run has no callers and nothing that cancels it but a dispose and the end of its session, which its entry sees to.
-        private readonly CancellationTokenSource? _cancellation = trigger is RepoRunTrigger.Called ? new() : null;
+        private readonly CancellationTokenSource? _cancellation = trigger is FileRepoRunTrigger.Called ? new() : null;
 
         // The cut-off that the callers gave, or null if the removal rule gives the run its cut-off.
         public RepoRunCutOff? CutOff { get; } = cutOff;
 
-        public RepoRunTrigger Trigger { get; } = trigger;
+        public FileRepoRunTrigger Trigger { get; } = trigger;
 
         // The place that the scheduler gave a scheduled run, or null.
         public RepoHousekeepingScheduler.Place? Place { get; init; }
 
-        public TaskCompletionSource<RepoRunResult> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<FileRepoRunResult> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public CancellationToken CancellationToken => _cancellation?.Token ?? default;
 

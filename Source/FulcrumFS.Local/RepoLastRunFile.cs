@@ -11,7 +11,7 @@ namespace FulcrumFS;
 /// <remarks>
 /// <para>
 /// The owner writes it at the end of every run that made its steps in the repository, with or without a policy: the outcomes
-/// <see cref="RepoRunOutcome.Completed"/>, <see cref="RepoRunOutcome.NotSealed"/> and <see cref="RepoRunOutcome.BackupNotConfigured"/>. A session
+/// <see cref="FileRepoRunOutcome.Completed"/>, <see cref="FileRepoRunOutcome.NotSealed"/> and <see cref="FileRepoRunOutcome.BackupNotConfigured"/>. A session
 /// start reads it. The time keeps a process that opens and closes a repository again and again from making a run at each open; it decides nothing
 /// but when a run is due and whether the housekeeping is reported as overdue.</para>
 /// <para>

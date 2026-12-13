@@ -32,7 +32,7 @@ public sealed class RepoHousekeepingResolutionTests
         var steps = h.RecordSteps();
         var result = await h.RunToCompletionAsync(h.Due);
 
-        (h.Run.HasResolver, result.ResolutionSkipped, result.LostFilesDue, result.LostFilesMapped).ShouldBe((false, RepoResolutionSkipReason.NoResolver, 0, 0));
+        (h.Run.HasResolver, result.ResolutionSkipped, result.LostFilesDue, result.LostFilesMapped).ShouldBe((false, ResolutionSkipReason.NoResolver, 0, 0));
         steps.ShouldNotContain(RepoHousekeepingStep.LostListed);
         steps.ShouldNotContain(RepoHousekeepingStep.LostFileMapping);
         h.LostFiles().Count.ShouldBe(1);
@@ -58,13 +58,13 @@ public sealed class RepoHousekeepingResolutionTests
 
         var inside = await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        (inside.ResolutionSkipped, inside.LostFilesDue, resolver.SizeAsked, resolver.Calls.Count).ShouldBe((RepoResolutionSkipReason.NothingDue, 0, 0, 0));
+        (inside.ResolutionSkipped, inside.LostFilesDue, resolver.SizeAsked, resolver.Calls.Count).ShouldBe((ResolutionSkipReason.NothingDue, 0, 0, 0));
 
         // Just outside it.
         h.Time.Advance(Second);
         var outside = await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        (outside.ResolutionSkipped, outside.LostFilesDue, outside.LostFilesResolved, outside.FilesResolvedKept).ShouldBe((RepoResolutionSkipReason.None, 1, 1, 1));
+        (outside.ResolutionSkipped, outside.LostFilesDue, outside.LostFilesResolved, outside.FilesResolvedKept).ShouldBe((ResolutionSkipReason.None, 1, 1, 1));
         resolver.Asked.ShouldBe([tx.File]);
         h.LostFiles().ShouldBeEmpty();
 
@@ -85,7 +85,7 @@ public sealed class RepoHousekeepingResolutionTests
 
         var inside = await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        (inside.ResolutionSkipped, inside.LostFilesDue, inside.LostFilesMapped, resolver.Calls.Count).ShouldBe((RepoResolutionSkipReason.NothingDue, 0, 0, 0));
+        (inside.ResolutionSkipped, inside.LostFilesDue, inside.LostFilesMapped, resolver.Calls.Count).ShouldBe((ResolutionSkipReason.NothingDue, 0, 0, 0));
 
         h.Time.Advance(Second);
         var outside = await h.RunToCompletionAsync(RepoRunCutOff.None);
@@ -238,7 +238,7 @@ public sealed class RepoHousekeepingResolutionTests
         int calls = resolver.Calls.Count;
         var third = await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        (third.ResolverFailure, third.ResolutionSkipped, resolver.Calls.Count).ShouldBe((failure, RepoResolutionSkipReason.ResolverFailed, calls + 1));
+        (third.ResolverFailure, third.ResolutionSkipped, resolver.Calls.Count).ShouldBe((failure, ResolutionSkipReason.ResolverFailed, calls + 1));
 
         resolver.Answer = _ => Keep;
         var answered = await h.RunToCompletionAsync(RepoRunCutOff.None);
@@ -330,7 +330,7 @@ public sealed class RepoHousekeepingResolutionTests
         var held = await h.RunToCompletionAsync(RepoRunCutOff.None);
 
         (held.ResolutionSkipped, held.LostFilesDue, held.DamagedLostFiles, held.LostFilesResolved, resolver.Calls.Count)
-            .ShouldBe((RepoResolutionSkipReason.LostFileUnreadable, 1, 1, 0, 0));
+            .ShouldBe((ResolutionSkipReason.LostFileUnreadable, 1, 1, 0, 0));
 
         // Once it is old enough no database commit of its transaction can land, and both are resolved, the damaged one by its well-formed lines.
         h.Time.Advance(wait + Second);
@@ -357,7 +357,7 @@ public sealed class RepoHousekeepingResolutionTests
         var waiting = await h.RunToCompletionAsync(RepoRunCutOff.None);
 
         (waiting.LostFilesDue, waiting.LostFilesWaiting, waiting.LostFilesResolved, waiting.OldestBlockingTransactionAge).ShouldBe((1, 1, 0, Minute));
-        (waiting.ResolutionSkipped, resolver.SizeAsked, resolver.Calls.Count).ShouldBe((RepoResolutionSkipReason.Waiting, 0, 0));
+        (waiting.ResolutionSkipped, resolver.SizeAsked, resolver.Calls.Count).ShouldBe((ResolutionSkipReason.Waiting, 0, 0));
         h.WaitingFiles().ShouldBeEmpty();
 
         // Once the transaction has committed, nothing can come to reference the file any more than it does.
@@ -413,7 +413,7 @@ public sealed class RepoHousekeepingResolutionTests
 
         var result = await h.RunToCompletionAsync(h.Due);
 
-        (result.LostFilesDue, result.ResolutionSkipped, resolver.Calls.Count).ShouldBe((0, RepoResolutionSkipReason.NothingDue, 0));
+        (result.LostFilesDue, result.ResolutionSkipped, resolver.Calls.Count).ShouldBe((0, ResolutionSkipReason.NothingDue, 0));
         (result.LostFilesReadAsCommitted, result.LostFilesDeleted).ShouldBe((1, 1));
         (h.WhereIs(tx.File), h.LostFiles().Count, h.WaitingFiles().Count).ShouldBe(("files", 0, 0));
     }
@@ -585,7 +585,8 @@ public sealed class RepoHousekeepingResolutionTests
         else
             result.ResolverFailure.ShouldBeOfType<InvalidOperationException>().Message.ShouldContain(failure is "unspecified" ? "unspecified" : "no answer");
 
-        (result.ResolutionSkipped, result.LostFilesResolved, result.FilesResolvedDeleted, resolver.Calls.Count).ShouldBe((RepoResolutionSkipReason.ResolverFailed, 0, 0, 3));
+        (result.ResolutionSkipped, result.LostFilesResolved, result.FilesResolvedDeleted, resolver.Calls.Count)
+            .ShouldBe((ResolutionSkipReason.ResolverFailed, 0, 0, 3));
         h.LostFiles().ShouldBe([name]);
         h.WaitingFiles().ShouldBeEmpty();
         h.JournalFiles().ShouldNotContain(f => f.EndsWith(".tmp", StringComparison.Ordinal));
@@ -612,7 +613,7 @@ public sealed class RepoHousekeepingResolutionTests
         if (size is not null)
             error.Message.ShouldContain($"accepts {size} files at a time");
 
-        (result.ResolutionSkipped, resolver.SizeAsked, resolver.Calls.Count).ShouldBe((RepoResolutionSkipReason.ResolverFailed, 1, 0));
+        (result.ResolutionSkipped, resolver.SizeAsked, resolver.Calls.Count).ShouldBe((ResolutionSkipReason.ResolverFailed, 1, 0));
         h.LostFiles().ShouldBe([name]);
     }
 
@@ -631,7 +632,7 @@ public sealed class RepoHousekeepingResolutionTests
         var result = await h.RunToCompletionAsync(RepoRunCutOff.None);
 
         // Something was resolved, so the step is not said to have been skipped; the failure is reported all the same.
-        (result.LostFilesResolved, result.ResolutionSkipped, resolver.Calls.Count).ShouldBe((1, RepoResolutionSkipReason.None, 2));
+        (result.LostFilesResolved, result.ResolutionSkipped, resolver.Calls.Count).ShouldBe((1, ResolutionSkipReason.None, 2));
         result.ResolverFailure.ShouldBeOfType<IOException>();
 
         // The lost file that was asked about second is left as it was.
@@ -682,10 +683,11 @@ public sealed class RepoHousekeepingResolutionTests
             var result = await h.RunToCompletionAsync(RepoRunCutOff.None);
 
             (result.ResolutionSkipped, result.UnreadableLostFiles, result.LostFilesResolved, resolver.Calls.Count)
-                .ShouldBe((RepoResolutionSkipReason.LostFileUnreadable, 1, 0, 0));
+                .ShouldBe((ResolutionSkipReason.LostFileUnreadable, 1, 0, 0));
         }
 
-        RepoOwnerTestHarness.DrainNotices(h.Owner);
+        // A lost file that cannot be read is not damage: nothing is reported.
+        h.Owner.NoticeCount.ShouldBe(0);
         h.LostFiles().ShouldBe(new[] { readable, held }.Order(StringComparer.Ordinal));
 
         (await h.RunToCompletionAsync(RepoRunCutOff.None)).LostFilesResolved.ShouldBe(2);
@@ -755,7 +757,7 @@ public sealed class RepoHousekeepingResolutionTests
         var result = await h.RunToCompletionAsync(RepoRunCutOff.None);
 
         result.ResolverFailure.ShouldBeOfType<InvalidOperationException>();
-        (result.ResolutionSkipped, result.LostFilesResolved, result.FilesResolvedDeleted).ShouldBe((RepoResolutionSkipReason.ResolverFailed, 0, 0));
+        (result.ResolutionSkipped, result.LostFilesResolved, result.FilesResolvedDeleted).ShouldBe((ResolutionSkipReason.ResolverFailed, 0, 0));
         asked.ShouldBe([files[0], files[1]]);
         h.LostFiles().ShouldBe([name]);
 
@@ -1041,7 +1043,7 @@ public sealed class RepoHousekeepingResolutionTests
 
         var result = await h.RunAsync(RepoRunCutOff.None, cancellation.Token);
 
-        (result.Outcome, result.ResolutionSkipped, resolver.Calls.Count).ShouldBe((RepoRunStepsOutcome.Canceled, RepoResolutionSkipReason.NotReached, 0));
+        (result.Outcome, result.ResolutionSkipped, resolver.Calls.Count).ShouldBe((RepoRunStepsOutcome.Canceled, ResolutionSkipReason.NotReached, 0));
     }
 
     [TestMethod]
@@ -1059,7 +1061,7 @@ public sealed class RepoHousekeepingResolutionTests
         result.HasCut.ShouldBeTrue();
         steps.ShouldContain(RepoHousekeepingStep.LostListed);
         steps.ShouldNotContain(RepoHousekeepingStep.LostFileMapping);
-        (result.ResolutionSkipped, result.LostFilesMapped, resolver.SizeAsked).ShouldBe((RepoResolutionSkipReason.NothingDue, 0, 0));
+        (result.ResolutionSkipped, result.LostFilesMapped, resolver.SizeAsked).ShouldBe((ResolutionSkipReason.NothingDue, 0, 0));
     }
 
     // Calls and a dispose from inside the resolver
@@ -1085,7 +1087,7 @@ public sealed class RepoHousekeepingResolutionTests
 
         errors.Count.ShouldBe(2);
         errors.ShouldAllBe(error => error.Message.Contains("wait for itself"));
-        (result.Outcome, result.ResolverFailure, result.Steps!.LostFilesResolved).ShouldBe((RepoRunOutcome.Completed, null, 1));
+        (result.Outcome, result.ResolverFailure, result.Steps!.LostFilesResolved).ShouldBe((FileRepoRunOutcome.Completed, null, 1));
         h.Owner.IsInsideRunCallback.ShouldBeFalse();
     }
 
@@ -1112,7 +1114,7 @@ public sealed class RepoHousekeepingResolutionTests
 
         var result = await h.Run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 
-        (completedAtOnce, heldAfterDispose, result.Outcome, result.ResolverFailure).ShouldBe((true, true, RepoRunOutcome.Disposed, null));
+        (completedAtOnce, heldAfterDispose, result.Outcome, result.ResolverFailure).ShouldBe((true, true, FileRepoRunOutcome.Disposed, null));
         h.LostFiles().ShouldBe([name]);
         h.WaitingFiles().ShouldBeEmpty();
         await RepoOwnerTestHarness.WaitUntilAsync(() => !h.Owner.IsLockHeld);
@@ -1137,7 +1139,7 @@ public sealed class RepoHousekeepingResolutionTests
         var result = await h.Run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 
         (result.Outcome, result.ResolutionSkipped, result.FilesResolvedKept, result.FilesResolvedDeleted, result.ResolverFailure)
-            .ShouldBe((RepoRunOutcome.Completed, RepoResolutionSkipReason.None, 1, 1, null));
+            .ShouldBe((FileRepoRunOutcome.Completed, ResolutionSkipReason.None, 1, 1, null));
 
         // Counted again at the end, since the run deleted a lost file: the one that waits on the open transaction is left.
         (result.LostFileCount, result.OldestLostFileAge, result.OldestBlockingTransactionAge).ShouldBe((1, 2 * Day, Minute));
@@ -1149,7 +1151,7 @@ public sealed class RepoHousekeepingResolutionTests
 
         var failed = await h.Run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 
-        (failed.ResolutionSkipped, failed.ResolverFailure).ShouldBe((RepoResolutionSkipReason.ResolverFailed, resolver.SizeFailure));
+        (failed.ResolutionSkipped, failed.ResolverFailure).ShouldBe((ResolutionSkipReason.ResolverFailed, resolver.SizeFailure));
     }
 
     [TestMethod]
@@ -1164,7 +1166,7 @@ public sealed class RepoHousekeepingResolutionTests
         var result = await next.Run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 
         // The run counted nothing: the count is the session start's, with the age of the oldest as it is now.
-        (result.ResolutionSkipped, result.Steps!.HasCountedLostFiles).ShouldBe((RepoResolutionSkipReason.NoResolver, false));
+        (result.ResolutionSkipped, result.Steps!.HasCountedLostFiles).ShouldBe((ResolutionSkipReason.NoResolver, false));
         (result.LostFileCount, result.OldestLostFileAge).ShouldBe((1, Day + Hour));
     }
 

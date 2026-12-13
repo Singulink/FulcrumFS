@@ -174,7 +174,7 @@ internal sealed partial class RepoHousekeeping
 
         if (due is 0)
         {
-            result.ResolutionSkipped = RepoResolutionSkipReason.NothingDue;
+            result.ResolutionSkipped = ResolutionSkipReason.NothingDue;
             return true;
         }
 
@@ -186,7 +186,7 @@ internal sealed partial class RepoHousekeeping
 
         if (!MapLostFiles(now))
         {
-            result.ResolutionSkipped = RepoResolutionSkipReason.LostFileUnreadable;
+            result.ResolutionSkipped = ResolutionSkipReason.LostFileUnreadable;
             return true;
         }
 
@@ -266,7 +266,7 @@ internal sealed partial class RepoHousekeeping
             result.OldestBlockingTransactionAge = _time.GetElapsedTime(_oldestBlockingBegan);
 
         // Why nothing was resolved, if nothing was. A run that resolved something says none (see RunStepsAsync).
-        result.ResolutionSkipped = result.ResolverFailure is not null ? RepoResolutionSkipReason.ResolverFailed : RepoResolutionSkipReason.Waiting;
+        result.ResolutionSkipped = result.ResolverFailure is not null ? ResolutionSkipReason.ResolverFailed : ResolutionSkipReason.Waiting;
 
         // What the warning about indeterminate files says of the resolver is what the last run that asked it found.
         if (_hasAskedResolver)
@@ -401,7 +401,7 @@ internal sealed partial class RepoHousekeeping
             if (IsGone(ex, file))
                 return FileReading.Gone;
 
-            ReportUnreadableLostFile(name, ex, isOwn);
+            CountUnreadableLostFile(name, ex);
             return FileReading.Left;
         }
 
@@ -444,7 +444,7 @@ internal sealed partial class RepoHousekeeping
         }
         catch (Exception ex) when (IsFileSystemFailure(ex))
         {
-            ReportUnreadableLostFile(name, ex, isOwn);
+            CountUnreadableLostFile(name, ex);
             return FileReading.Left;
         }
         finally
@@ -455,19 +455,14 @@ internal sealed partial class RepoHousekeeping
         return FileReading.Read;
     }
 
-    // A lost file that the run had to read and could not. One that the run wrote itself and has not put in place is its own temporary file, which
-    // is not reported.
-    private void ReportUnreadableLostFile(JournalLostFileName name, Exception ex, bool isOwn)
+    // Counts a lost file that the run had to read and could not, once however many of its steps read it, its own temporary file included. It is not
+    // damage: the result counts it, and names the first with its failure, and nothing is reported. A caller that has no failure counts a file whose
+    // failure the step that read it has noted.
+    private void CountUnreadableLostFile(JournalLostFileName name, Exception? error = null)
     {
-        if (!isOwn)
-            _owner.ReportUnreadableLostFile(name, ex);
+        if (error is not null)
+            _result.NoteUnreadable(JournalDirectory.GetRelativePath(name), error);
 
-        CountUnreadableLostFile(name);
-    }
-
-    // Counts a lost file that the run could not read, once however many of its steps read it.
-    private void CountUnreadableLostFile(JournalLostFileName name)
-    {
         if (_lostCountedAsUnreadable.Add(name))
             _result.UnreadableLostFiles++;
     }
@@ -599,7 +594,7 @@ internal sealed partial class RepoHousekeeping
             if (IsGone(ex, file))
                 return Resolution.Gone;
 
-            ReportUnreadableLostFile(name, ex, isOwn: false);
+            CountUnreadableLostFile(name, ex);
             result.LostFilesNotResolved++;
 
             return Resolution.Left;
@@ -618,7 +613,7 @@ internal sealed partial class RepoHousekeeping
                 }
                 catch (Exception ex) when (IsFileSystemFailure(ex))
                 {
-                    ReportUnreadableLostFile(name, ex, isOwn: false);
+                    CountUnreadableLostFile(name, ex);
                     result.LostFilesNotResolved++;
 
                     return Resolution.Left;

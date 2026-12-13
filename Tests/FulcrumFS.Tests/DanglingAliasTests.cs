@@ -80,6 +80,7 @@ public sealed class DanglingAliasTests
         captured[0].Kind.ShouldBe(RepoCorruptionKind.DanglingAlias);
         captured[0].FileId.ShouldBe(fileId);
         captured[0].VariantId.ShouldBe("b");
+        captured[0].JournalFilePath.ShouldBeNull();
         captured[0].Message.ShouldNotBeNullOrWhiteSpace();
     }
 

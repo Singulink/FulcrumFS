@@ -11,13 +11,13 @@ namespace FulcrumFS;
 /// turn, and not inside a take of the repository lock or a session start.</para>
 /// <para>
 /// <b>What the owner has queued</b> (see <see cref="RepoOwnerNotice"/>) is raised by the next operation that finishes its own work, through
-/// <see cref="RaiseQueued"/>: what a session start found, the reports of a file of the journal that holds damage or cannot be read, and the
-/// housekeeping that is overdue under the manual schedule. The engine
+/// <see cref="RaiseQueued"/>: what a session start found, the reports of a file of the journal that holds damage, and the housekeeping that is
+/// overdue under the manual schedule. The engine
 /// tells its host of a file in the middle of its work and a session start finishes inside the take, and the host only queues; a session start goes
 /// on without the operation that caused it. The operations that raise what is queued are every call on a transaction and on its stage but
 /// <see cref="RepoTransactionStage.ReportFailure"/>, which is a failure hook that returns at once; a housekeeping run; and the dispose of the
 /// owner. Such an event is not the operation's own: <b>an exception from its handler does not fail the operation.</b> It is caught and listed in
-/// the next run's result (see <see cref="RepoRunResult.EventHandlerExceptions"/>).</para>
+/// the next run's result (see <see cref="FileRepoRunResult.EventHandlerExceptions"/>).</para>
 /// <para>
 /// <b>An event that is the call's own</b> is raised at the end of that call, after what is queued, and an exception from its handler comes out of
 /// the call and undoes nothing: the completion of a commit whose late commit failed (<see cref="RaiseTransactionCompletionFailed"/>), raised once,
@@ -38,6 +38,13 @@ namespace FulcrumFS;
 /// each is listed once; where they come out of a call, they do once every subscriber has been called, one as itself and several as an
 /// <see cref="AggregateException"/>.</para>
 /// <para>
+/// <b>What the handlers are told</b> is the public info of each event, made here from what the owner found, so that the public repository has only
+/// to hand it on (see the seam below): <see cref="RepoCorruptionInfo"/>, <see cref="RepoTransactionCompletionFailureInfo"/>,
+/// <see cref="RepoSessionRestartInfo"/>, <see cref="RepoUnresolvedFilesInfo"/>, <see cref="RepoHousekeepingOverdueInfo"/> and
+/// <see cref="FileRepoRunResult"/>. Info is made only for a handler that is set, but for the warning about indeterminate files, which a count makes
+/// when it is made (see <see cref="NoteLostFiles"/>), the info of an overdue housekeeping, which the session start or the schedule that finds it
+/// makes, and the result of a run, which the run makes in any case.</para>
+/// <para>
 /// <b>What an operation pays.</b> An operation that finds nothing queued and no damage makes one volatile read and allocates nothing. Nothing is
 /// raised without a handler, but what is queued is taken all the same, and the warning about indeterminate files counts all the same.</para>
 /// <para>
@@ -46,12 +53,12 @@ namespace FulcrumFS;
 /// internal rollback finds none, see <see cref="RepoTransaction"/>); and an event of other background work, such as an apply (phase 3), whose
 /// handler's exception is listed in the next run's result as one of a dispose is.</para>
 /// <para>
-/// <b>The change-over of the public types</b> sets each handler property once, to a delegate that raises the public event with the repository as
-/// its sender, and calls <see cref="RaiseQueued"/> at the end of each operation of the public repository that is not built here: the open, a
-/// fetch and a policy call. A variant operation calls it itself (see <see cref="RepoVariants"/>). SEAM (the change-over of the public types): the
-/// public event is a delegate that may combine several subscribers of its own, and each of them is to be called on its own as well, with what each
-/// throws caught or thrown here as one exception each, not as one for the delegate set here: so the public delegate is to be called through the
-/// overload of <see cref="RepoEventInvoker"/> that takes a delegate of any type.</para>
+/// <b>The version 3 public repository</b> turns each handler property into its public event, a <see cref="RepoEventHandler{TRepository, TInfo}"/>
+/// with the repository as its sender and the info above, and calls <see cref="RaiseQueued"/> at the end of each operation of the public
+/// repository that is not built here: the open, a fetch and a policy call. A variant operation calls it itself (see <see cref="RepoVariants"/>).
+/// SEAM (the version 3 FileRepo class): the public event is a delegate that may combine several subscribers of its own, and each of them is to be
+/// called on its own as well, with what each throws caught or thrown here as one exception each: so the public delegate is to be called through
+/// the overload of <see cref="RepoEventInvoker"/> that takes a delegate of any type.</para>
 /// </remarks>
 internal sealed class RepoEvents
 {
@@ -80,7 +87,7 @@ internal sealed class RepoEvents
     // Whether the last count of the lost files was at or over the threshold, or null while the instance has not counted them; and the warning that
     // a count has made due and that no operation has raised yet.
     private bool? _isOverThreshold;
-    private RepoIndeterminateFilesWarning? _dueWarning;
+    private RepoUnresolvedFilesInfo? _dueWarning;
 
     // The last count of the lost files, the age of the oldest as it was then, and the monotonic time at which it was made.
     private int _lostFiles;
@@ -98,38 +105,41 @@ internal sealed class RepoEvents
 
     /// <summary>
     /// Gets or sets the handler of the completion of a commit that failed: its late commit, which is tried once, failed at the take of the lock, at
-    /// the append of its line or at its confirmation (the plan's 15.1 rule 7). It is told the ID of the transaction and the failure. The commit
-    /// stands: the database holds it, and the transaction stays lost until it is resolved.
+    /// the append of its line or at its confirmation (the plan's 15.1 rule 7). It is told the ID of the transaction and the failure (see
+    /// <see cref="RepoTransactionCompletionFailureInfo"/>). The commit stands: the database holds it, and the transaction stays lost until it is
+    /// resolved.
     /// </summary>
     /// <remarks>
     /// It is the call's own event: raised by the commit's own call once it has released the transaction's lock, and an exception from it comes out
     /// of that call. It is not raised for a commit whose line could not be written in its own session and whose late commit then succeeded. No run
     /// raises it, since nothing tries a commit again.
     /// </remarks>
-    public Action<JournalTransactionId, Exception>? TransactionCompletionFailed { get; set; }
+    public Action<RepoTransactionCompletionFailureInfo>? TransactionCompletionFailed { get; set; }
 
     /// <summary>
-    /// Gets or sets the handler of damage: a report of a file of the journal that holds damage or cannot be read, a segment or a carry, a lost file or
-    /// a waiting file, or a committed journal of format version 2 that an upgrade found damaged; and damage in a group that a call found itself (see
-    /// <see cref="RepoOwnerNotice.Kind"/>, which is never <see cref="RepoOwnerNoticeKind.SessionStarted"/> or
-    /// <see cref="RepoOwnerNoticeKind.HousekeepingOverdue"/> here).
+    /// Gets or sets the handler of damage: a report of a file of the journal that holds damage, a segment or a carry, a lost file or a waiting file,
+    /// or a committed journal of format version 2 that an upgrade found damaged, each as <see cref="RepoCorruptionKind.DamagedJournalFile"/> with the
+    /// file's path and no file ID (see <see cref="RepoOwnerNotice.ToCorruptionInfo"/>); and damage in a group that a call found itself, as its own
+    /// kind with the file ID (see <see cref="RepoGroupDamage.ToCorruptionInfo"/>).
     /// </summary>
     /// <remarks>
     /// <para>
-    /// A report of a file of the journal is queued, and an exception from the handler is listed in the next run's result.</para>
+    /// A report of a file of the journal is queued, and an exception from the handler is listed in the next run's result. A file of the journal that
+    /// cannot be read for an input or output error is not damage and is not reported here: the run that met it counts it in its result.</para>
     /// <para>
     /// Damage in a group (<see cref="RepoOwnerNoticeKind.DamagedGroup"/>) is the own event of the call that found it, raised at its end with what the
     /// handler throws coming out of the call, unless the call failed (see <see cref="RaiseOwnCorruption"/>). The internal add of a transaction and its
     /// rollback find none. Damage that removal at commit meets is not the commit's own: it is queued, and the commit raises it as a queued event before
     /// its own.</para>
     /// </remarks>
-    public Action<RepoOwnerNotice>? CorruptionDetected { get; set; }
+    public Action<RepoCorruptionInfo>? CorruptionDetected { get; set; }
 
     /// <summary>
-    /// Gets or sets the handler of a session start of the instance that was not its first (the plan's 15.1 rule 8). It is told what the start found:
-    /// how many of the instance's transactions ended with the session before, abandoned or lost, and what the start made of the journal.
+    /// Gets or sets the handler of a session start of the instance that was not its first (the plan's 15.1 rule 8). It is told how many of the
+    /// instance's transactions ended with the session before, abandoned or lost (see <see cref="RepoSessionRestartInfo"/>). What else the start
+    /// found is the owner's own.
     /// </summary>
-    public Action<RepoSessionStart>? SessionRestarted { get; set; }
+    public Action<RepoSessionRestartInfo>? SessionRestarted { get; set; }
 
     /// <summary>
     /// Gets or sets the handler of the report of an upgrade of a repository of format version 1 or 2 (the plan's section 12), which the take that made
@@ -157,7 +167,7 @@ internal sealed class RepoEvents
     /// It is raised whatever the resolver, since a resolver that fails or always waits is the commoner problem: the warning says whether one is set
     /// and how the last run that asked it found it.</para>
     /// </remarks>
-    public Action<RepoIndeterminateFilesWarning>? IndeterminateFilesUnresolved { get; set; }
+    public Action<RepoUnresolvedFilesInfo>? IndeterminateFilesUnresolved { get; set; }
 
     /// <summary>
     /// Gets or sets the handler of the event that reports a housekeeping run (the plan's 7.8). It is told the result of every run that has one, once the
@@ -173,9 +183,9 @@ internal sealed class RepoEvents
     /// ordinary one: it waits for a run of its own, which does not wait for the handler. <see cref="RepoHousekeeping.LastRun"/> is always set in
     /// the order of the runs.</para>
     /// <para>
-    /// An exception from the handler is listed in the next run's result (see <see cref="RepoRunResult.EventHandlerExceptions"/>).</para>
+    /// An exception from the handler is listed in the next run's result (see <see cref="FileRepoRunResult.EventHandlerExceptions"/>).</para>
     /// </remarks>
-    public Action<RepoRunResult>? HousekeepingRunCompleted { get; set; }
+    public Action<FileRepoRunResult>? HousekeepingRunCompleted { get; set; }
 
     /// <summary>
     /// Gets or sets the handler of the event that reports overdue housekeeping (the plan's 7.7 and section 15): after a session start that found
@@ -188,7 +198,7 @@ internal sealed class RepoEvents
     /// second is queued by what watches the lines and raised as what is queued is. An exception from the handler is listed in the next run's
     /// result.
     /// </remarks>
-    public Action<RepoHousekeepingOverdue>? HousekeepingOverdue { get; set; }
+    public Action<RepoHousekeepingOverdueInfo>? HousekeepingOverdue { get; set; }
 
     /// <summary>
     /// Gets the number of exceptions of handlers that wait for the next run's result.
@@ -296,8 +306,11 @@ internal sealed class RepoEvents
     /// </summary>
     public void RaiseTransactionCompletionFailed(JournalTransactionId transactionId, Exception error)
     {
+        if (TransactionCompletionFailed is not { } handler)
+            return;
+
         List<Exception>? thrown = null;
-        RepoEventInvoker.InvokeEach(TransactionCompletionFailed, transactionId, error, ref thrown);
+        RepoEventInvoker.InvokeEach(handler, new RepoTransactionCompletionFailureInfo(transactionId.ToString(), error), ref thrown);
         RepoEventInvoker.ThrowIfAny(thrown);
     }
 
@@ -334,10 +347,13 @@ internal sealed class RepoEvents
             return;
         }
 
+        if (CorruptionDetected is not { } handler)
+            return;
+
         List<Exception>? thrown = null;
 
         for (int i = 0; i < damage.Count; i++)
-            RepoEventInvoker.InvokeEach(CorruptionDetected, RepoOwnerNotice.ForDamagedGroup(damage[i]), ref thrown);
+            RepoEventInvoker.InvokeEach(handler, damage[i].ToCorruptionInfo(), ref thrown);
 
         if (isCallFailing)
         {
@@ -354,7 +370,7 @@ internal sealed class RepoEvents
     /// Raises what a run raises once it has given up its exclusion and passed its turn on (the plan's 15.1 rule 6): what is queued, whose handlers'
     /// exceptions are caught into the run's result, and then the event that reports the run with that result. It never throws.
     /// </summary>
-    /// <param name="result">The result of the run, kept as the last run already. Its <see cref="RepoRunResult.EventHandlerExceptions"/> is filled
+    /// <param name="result">The result of the run, kept as the last run already. Its <see cref="FileRepoRunResult.EventHandlerExceptions"/> is filled
     /// here, before the event that reports the run is raised.</param>
     /// <remarks>
     /// <b>Which result lists an exception that waits.</b> An exception from a handler that runs outside a run's own raising (an event raised as
@@ -364,7 +380,7 @@ internal sealed class RepoEvents
     /// handler of the event that reports this run therefore never comes in this result, and comes in the result of a run that was over before
     /// that handler threw only if that run had not yet filled its list.
     /// </remarks>
-    internal void RaiseRunCompleted(RepoRunResult result)
+    internal void RaiseRunCompleted(FileRepoRunResult result)
     {
         List<Exception>? thrown = null;
 
@@ -405,8 +421,8 @@ internal sealed class RepoEvents
                 RaiseSessionStart(sessionStart, ref thrown);
             else if (notice.Overdue is { } overdue)
                 RepoEventInvoker.InvokeEach(HousekeepingOverdue, overdue, ref thrown);
-            else
-                RepoEventInvoker.InvokeEach(CorruptionDetected, notice, ref thrown);
+            else if (CorruptionDetected is { } handler)
+                RepoEventInvoker.InvokeEach(handler, notice.ToCorruptionInfo(), ref thrown);
         }
     }
 
@@ -416,8 +432,8 @@ internal sealed class RepoEvents
         if (sessionStart.Upgrade is { } upgrade)
             RepoEventInvoker.InvokeEach(RepositoryUpgraded, upgrade, ref thrown);
 
-        if (!sessionStart.IsFirstSession)
-            RepoEventInvoker.InvokeEach(SessionRestarted, sessionStart, ref thrown);
+        if (!sessionStart.IsFirstSession && SessionRestarted is { } handler)
+            RepoEventInvoker.InvokeEach(handler, RepoSessionRestartInfo.FromSessionStart(sessionStart), ref thrown);
 
         RaiseDueWarning(ref thrown);
 
@@ -429,7 +445,7 @@ internal sealed class RepoEvents
     // called, so it is raised once, whichever operation gets here first, and whether or not a handler is set.
     private void RaiseDueWarning(ref List<Exception>? thrown)
     {
-        RepoIndeterminateFilesWarning? due;
+        RepoUnresolvedFilesInfo? due;
 
         lock (_sync)
         {
@@ -469,17 +485,3 @@ internal sealed class RepoEvents
             AddWaiting(exception);
     }
 }
-
-/// <summary>
-/// The warning that indeterminate files are unresolved (see <see cref="RepoEvents.IndeterminateFilesUnresolved"/>).
-/// </summary>
-/// <param name="LostFileCount">The number of lost files: a count of the names in their directory, under either extension, and not of files that
-/// are unresolved. A transaction that has no lost file yet is not counted.</param>
-/// <param name="OldestLostFileAge">How long the oldest lost file has been lost, by the system clock and the time in its name; zero if that time is
-/// ahead of the clock. The age is for the warning only.</param>
-/// <param name="HasResolver">Whether the instance has a resolver of indeterminate files. With none, the files that those lost files list are never
-/// cleaned up.</param>
-/// <param name="LastResolverFailure">The failure of the resolver in the last run that asked it, when the count was made: what it threw, or the
-/// failure that an unspecified answer or a block size below one is. <see langword="null"/> if that run found it answering, or if no run has asked
-/// it.</param>
-internal readonly record struct RepoIndeterminateFilesWarning(int LostFileCount, TimeSpan OldestLostFileAge, bool HasResolver, Exception? LastResolverFailure);

@@ -20,7 +20,7 @@ public sealed class RepoVariantCorruptionEventTests
     {
         await using var h = await RepoVariantsTestHarness.CreateAsync();
         var file = h.CreateFile();
-        var raised = new List<RepoOwnerNotice>();
+        var raised = new List<RepoCorruptionInfo>();
 
         h.WriteEntry(file, "thumb.gone.txt.alias");
         h.WriteEntry(file, "small.x.alias");
@@ -30,11 +30,11 @@ public sealed class RepoVariantCorruptionEventTests
 
         (await AddInFormAsync(h, form, file, "thumb", DataWith("thumb", ("small", Alias())))).ShouldNotBeNull().Count.ShouldBe(2);
 
-        raised.Select(n => n.Kind).ShouldBe([RepoOwnerNoticeKind.DamagedLostFile, RepoOwnerNoticeKind.DamagedGroup, RepoOwnerNoticeKind.DamagedGroup]);
-        raised.Skip(1).Select(n => n.GroupDamage).ShouldBe([
-            new RepoGroupDamage(
-                RepoGroupDamageKind.DanglingAlias, file, "thumb", "thumb.gone.txt.alias", SourceVariantId: "gone", SourceExtension: ".txt"),
-            new RepoGroupDamage(RepoGroupDamageKind.MalformedAlias, file, "small", "small.x.alias"),
+        raised.Select(n => n.Kind).ShouldBe([RepoCorruptionKind.DamagedJournalFile, RepoCorruptionKind.DanglingAlias, RepoCorruptionKind.MalformedAlias]);
+        raised.Skip(1).Select(Describe).ShouldBe([
+            Describe(new RepoGroupDamage(
+                RepoGroupDamageKind.DanglingAlias, file, "thumb", "thumb.gone.txt.alias", SourceVariantId: "gone", SourceExtension: ".txt")),
+            Describe(new RepoGroupDamage(RepoGroupDamageKind.MalformedAlias, file, "small", "small.x.alias")),
         ]);
 
         // The broken aliases were replaced.
@@ -47,14 +47,14 @@ public sealed class RepoVariantCorruptionEventTests
     {
         await using var h = await RepoVariantsTestHarness.CreateAsync();
         var file = h.CreateFile();
-        var raised = new List<RepoGroupDamage?>();
+        var raised = new List<RepoCorruptionInfo>();
 
         h.WriteEntry(file, "dangling.gone.txt.alias");
         h.WriteEntry(file, "broken.x.alias");
         h.WriteEntry(file, "twice.txt");
         h.WriteEntry(file, "twice.$main.txt.alias");
 
-        h.Owner.Events.CorruptionDetected = notice => raised.Add(notice.GroupDamage);
+        h.Owner.Events.CorruptionDetected = raised.Add;
 
         (await Should.ThrowAsync<RepoFileNotFoundException>(() => h.AddAsync(file, "thumb", source: "dangling")))
             .Message.ShouldContain("alias points to missing data file");
@@ -67,11 +67,11 @@ public sealed class RepoVariantCorruptionEventTests
         (await Should.ThrowAsync<RepoCorruptedException>(() => h.AddAsync(file, "thumb")))
             .Message.ShouldStartWith($"Multiple data files found for '$main' in file group of file ID '{file}'");
 
-        raised.Select(d => (d!.Value.Kind, d.Value.VariantId)).ShouldBe([
-            (RepoGroupDamageKind.DanglingAlias, "dangling"),
-            (RepoGroupDamageKind.MalformedAlias, "broken"),
-            (RepoGroupDamageKind.DuplicateEntry, "twice"),
-            (RepoGroupDamageKind.DuplicateEntry, null),
+        raised.Select(d => (d.Kind, d.FileId, d.VariantId)).ShouldBe([
+            (RepoCorruptionKind.DanglingAlias, file, "dangling"),
+            (RepoCorruptionKind.MalformedAlias, file, "broken"),
+            (RepoCorruptionKind.DuplicateVariantEntry, file, "twice"),
+            (RepoCorruptionKind.DuplicateVariantEntry, file, null),
         ]);
 
         h.Touches().ShouldBeEmpty();
@@ -86,16 +86,18 @@ public sealed class RepoVariantCorruptionEventTests
     {
         await using var h = await RepoVariantsTestHarness.CreateAsync();
         var file = h.CreateFile();
-        var raised = new List<RepoGroupDamage?>();
+        var raised = new List<RepoCorruptionInfo>();
 
         h.WriteEntry(file, "thumb.txt");
         h.WriteEntry(file, "thumb.$main.txt.alias");
 
-        h.Owner.Events.CorruptionDetected = notice => raised.Add(notice.GroupDamage);
+        h.Owner.Events.CorruptionDetected = raised.Add;
 
         await Should.ThrowAsync<RepoCorruptedException>(() => AddInFormAsync(h, form, file, "thumb", Data()));
 
-        raised.ShouldBe([new RepoGroupDamage(RepoGroupDamageKind.DuplicateEntry, file, "thumb", "thumb.$main.txt.alias", "thumb.txt")]);
+        raised.Select(Describe).ShouldBe([
+            Describe(new RepoGroupDamage(RepoGroupDamageKind.DuplicateEntry, file, "thumb", "thumb.$main.txt.alias", "thumb.txt")),
+        ]);
         h.Touches().ShouldBeEmpty();
         h.Entries(file).ShouldBe(["$main.txt", "thumb.$main.txt.alias", "thumb.txt"]);
     }
@@ -105,20 +107,22 @@ public sealed class RepoVariantCorruptionEventTests
     {
         await using var h = await RepoVariantsTestHarness.CreateAsync();
         var file = h.CreateFile();
-        var raised = new List<RepoGroupDamage?>();
+        var raised = new List<RepoCorruptionInfo>();
 
         h.WriteEntry(file, "thumb.gone.txt.alias");
 
         // What another instance can have done while this one did not own the repository: the slot is retired with the broken alias still in it.
         h.At(RepoVariantStep.AddPipelinesCompleted, () => h.WriteEntry(file, "thumb.del"));
 
-        h.Owner.Events.CorruptionDetected = notice => raised.Add(notice.GroupDamage);
+        h.Owner.Events.CorruptionDetected = raised.Add;
 
         await Should.ThrowAsync<RepoVariantPendingCleanupException>(() => h.AddAsync(file, "thumb", Data()));
 
         // The slot was read twice with the alias in it, and once more retired, after the add had started again.
-        raised.ShouldBe(
-            [new RepoGroupDamage(RepoGroupDamageKind.DanglingAlias, file, "thumb", "thumb.gone.txt.alias", SourceVariantId: "gone", SourceExtension: ".txt")]);
+        raised.Select(Describe).ShouldBe([
+            Describe(new RepoGroupDamage(
+                RepoGroupDamageKind.DanglingAlias, file, "thumb", "thumb.gone.txt.alias", SourceVariantId: "gone", SourceExtension: ".txt")),
+        ]);
 
         h.Touches().ShouldBeEmpty();
         h.Entries(file).ShouldBe(["$main.txt", "thumb.del", "thumb.gone.txt.alias"]);
@@ -129,7 +133,7 @@ public sealed class RepoVariantCorruptionEventTests
     {
         await using var h = await RepoVariantsTestHarness.CreateAsync();
         var file = h.CreateFile();
-        var raised = new List<RepoGroupDamage?>();
+        var raised = new List<RepoCorruptionInfo>();
 
         h.WriteEntry(file, "dangling.gone.txt.alias");
         h.WriteEntry(file, "malformed.x.alias");
@@ -139,15 +143,15 @@ public sealed class RepoVariantCorruptionEventTests
         h.WriteEntry(file, "retired.$main.txt.alias");
         h.WriteEntry(file, "retired.del");
 
-        h.Owner.Events.CorruptionDetected = notice => raised.Add(notice.GroupDamage);
+        h.Owner.Events.CorruptionDetected = raised.Add;
 
         (await h.RetireAsync(file, "dangling", "malformed", "twice", "retired")).ShouldBe(["dangling", "malformed", "twice"]);
 
         // What was retired already is a leftover, which is no damage.
-        raised.Select(d => (d!.Value.Kind, d.Value.VariantId)).ShouldBe([
-            (RepoGroupDamageKind.DanglingAlias, "dangling"),
-            (RepoGroupDamageKind.MalformedAlias, "malformed"),
-            (RepoGroupDamageKind.DuplicateEntry, "twice"),
+        raised.Select(d => (d.Kind, d.FileId, d.VariantId)).ShouldBe([
+            (RepoCorruptionKind.DanglingAlias, file, "dangling"),
+            (RepoCorruptionKind.MalformedAlias, file, "malformed"),
+            (RepoCorruptionKind.DuplicateVariantEntry, file, "twice"),
         ]);
 
         h.Entries(file).ShouldBe(["$main.txt"]);
@@ -196,7 +200,7 @@ public sealed class RepoVariantCorruptionEventTests
 
         h.Owner.Events.CorruptionDetected = notice =>
         {
-            var ex = new InvalidOperationException($"The handler failed for '{notice.GroupDamage!.Value.VariantId}'.");
+            var ex = new InvalidOperationException($"The handler failed for '{notice.VariantId}'.");
             thrown.Add(ex);
 
             throw ex;
@@ -255,6 +259,19 @@ public sealed class RepoVariantCorruptionEventTests
             TryAdd => await h.TryAddAsync(fileId, variantId, pipeline),
             _ => await h.GetOrAddAsync(fileId, variantId, pipeline),
         };
+    }
+
+    // What a handler is told of the damage.
+    private static (RepoCorruptionKind Kind, FileId? FileId, string? VariantId, string? JournalFilePath, string Message, Exception? Exception) Describe(
+        RepoCorruptionInfo info)
+    {
+        return (info.Kind, info.FileId, info.VariantId, info.JournalFilePath, info.Message, info.Exception);
+    }
+
+    private static (RepoCorruptionKind Kind, FileId? FileId, string? VariantId, string? JournalFilePath, string Message, Exception? Exception) Describe(
+        RepoGroupDamage damage)
+    {
+        return Describe(damage.ToCorruptionInfo());
     }
 
     private static Journal.JournalLostFileName NewLostName(RepoVariantsTestHarness h)

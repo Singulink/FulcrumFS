@@ -55,6 +55,30 @@ internal sealed class JournalDirectory
     public IAbsoluteDirectoryPath WaitingDirectory { get; }
 
     /// <summary>
+    /// Gets the path of a segment or a carry relative to the base directory of the repository, with <c>/</c> as the separator, such as
+    /// <c>journal/0000000042.log</c>: the form in which a file of the journal is named to the application.
+    /// </summary>
+    public static string GetRelativePath(JournalFileName name) => $"{DirectoryName}/{name}";
+
+    /// <summary>
+    /// Gets the path of a lost file relative to the base directory of the repository, with <c>/</c> as the separator, such as
+    /// <c>journal/lost/4f9c2a7d31b8e605.20261111T020004Z.lost</c>.
+    /// </summary>
+    public static string GetRelativePath(JournalLostFileName name) => $"{DirectoryName}/{LostDirectoryName}/{name}";
+
+    /// <summary>
+    /// Gets the path of a waiting file relative to the base directory of the repository, with <c>/</c> as the separator, in the day folder of the
+    /// time in its name, such as <c>journal/waiting/20261111/20261111T020004Z.0000000041.del</c>.
+    /// </summary>
+    public static string GetRelativePath(JournalWaitingFileName name)
+    {
+        Span<char> day = stackalloc char[JournalTime.DateLength];
+        JournalTime.Format(name.Time, day);
+
+        return $"{DirectoryName}/{WaitingDirectoryName}/{(ReadOnlySpan<char>)day}/{name}";
+    }
+
+    /// <summary>
     /// Creates the journal directory and the directories of the lost files and the waiting files if they do not exist, and flushes their creation
     /// to disk.
     /// </summary>

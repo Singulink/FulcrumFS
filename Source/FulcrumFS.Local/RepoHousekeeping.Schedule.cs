@@ -396,7 +396,7 @@ internal sealed partial class RepoHousekeeping
 
     // Works out when the next run is due by what this run found and how it ended, and says so in its result. Made while the run has the turn, once it
     // has given its place up; waitingDays are the day folders that the journal holds now.
-    private void ScheduleNext(RepoRunResult result, JournalRunWork work, List<JournalWaitingDay> waitingDays)
+    private void ScheduleNext(FileRepoRunResult result, JournalRunWork work, List<JournalWaitingDay> waitingDays)
     {
         if (result.UnconsumedJournalLength is { } length && length <= HousekeepingSchedule.OverdueJournalLength)
             Interlocked.Exchange(ref _isOverdueNoted, 0);
@@ -412,7 +412,7 @@ internal sealed partial class RepoHousekeeping
 
             switch (result.Outcome)
             {
-                case RepoRunOutcome.Disposed:
+                case FileRepoRunOutcome.Disposed:
                     // Nothing follows.
                     _dueAt = NotDue;
                     Interlocked.Exchange(ref _checkAt, NotDue);
@@ -420,7 +420,7 @@ internal sealed partial class RepoHousekeeping
 
                     return;
 
-                case RepoRunOutcome.NotOwner:
+                case FileRepoRunOutcome.NotOwner:
                     // Rule 3: the run did not start, and is not counted as a failure. It keeps its due time, and the next take makes it, unless a
                     // take has come since the run looked, whose session start has made it due already.
                     _isWaitingForTake = _sessionStarts == _sessionStartsAtScheduledRun;
@@ -428,15 +428,17 @@ internal sealed partial class RepoHousekeeping
 
                     return;
 
-                case RepoRunOutcome.Completed or RepoRunOutcome.NotSealed or RepoRunOutcome.BackupNotConfigured:
+                case FileRepoRunOutcome.Completed or FileRepoRunOutcome.NotSealed or FileRepoRunOutcome.BackupNotConfigured:
                     _backoffRuns = 0;
                     _backoffUntil = long.MinValue;
 
                     // A run that stopped at its seal can only be tried again.
-                    candidate = result.Outcome is RepoRunOutcome.NotSealed ? now + GetLength(Spread(Interval)) : GetDueFromFindings(result, work, waitingDays, now);
+                    candidate = result.Outcome is FileRepoRunOutcome.NotSealed
+                        ? now + GetLength(Spread(Interval))
+                        : GetDueFromFindings(result, work, waitingDays, now);
                     break;
 
-                case RepoRunOutcome.Canceled:
+                case FileRepoRunOutcome.Canceled:
                     // One interval later, with no doubling: nothing failed. A backoff that is in force stays.
                     candidate = Math.Max(now + GetLength(Spread(Interval)), _backoffUntil);
                     break;
@@ -463,7 +465,7 @@ internal sealed partial class RepoHousekeeping
     }
 
     // What a run that made its steps found, by the rows of the plan's table that phase 1 can have. Nothing of it is read from disk.
-    private long GetDueFromFindings(RepoRunResult result, JournalRunWork work, List<JournalWaitingDay> waitingDays, long now)
+    private long GetDueFromFindings(FileRepoRunResult result, JournalRunWork work, List<JournalWaitingDay> waitingDays, long now)
     {
         long oneInterval = now + GetLength(Spread(Interval));
         long due = NotDue;

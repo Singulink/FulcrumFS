@@ -1,5 +1,7 @@
 #pragma warning disable SA1649 // File name should match first type name
 
+using System.Diagnostics;
+
 namespace FulcrumFS;
 
 /// <summary>
@@ -42,9 +44,8 @@ internal enum RepoGroupDamageKind : byte
 /// <param name="SourceExtension">For a dangling alias, the extension of the data file it names, with its dot, or empty; <see langword="null"/>
 /// otherwise.</param>
 /// <remarks>
-/// SEAM (the change-over of the public types): the public <see cref="RepoCorruptionInfo"/> is made from this: the kind as each value of
-/// <see cref="RepoGroupDamageKind"/> says, the file ID, the variant ID and <see cref="Message"/>. A read-only instance, which has no owner and so no
-/// <see cref="RepoEvents"/>, makes it from what its reads return (see <see cref="RepoGroupReader"/>).
+/// The public <see cref="RepoCorruptionInfo"/> is made from this (see <see cref="ToCorruptionInfo"/>). A read-only instance, which has no owner and so
+/// no <see cref="RepoEvents"/>, makes it in the same way from what its reads return (see <see cref="RepoGroupReader"/>).
 /// </remarks>
 internal readonly record struct RepoGroupDamage(
     RepoGroupDamageKind Kind,
@@ -65,6 +66,23 @@ internal readonly record struct RepoGroupDamage(
         RepoGroupDamageKind.MalformedAlias => $"File ID '{FileId}' alias marker '{EntryName}' is malformed; treating as nonexistent.",
         _ => $"File ID '{FileId}' has multiple files mapping to {DescribeSlot(VariantId)}: '{EntryName}', '{OtherEntryName}'.",
     };
+
+    /// <summary>
+    /// Returns what <see cref="RepoEvents.CorruptionDetected"/> is told of the damage: the public kind that each value of <see cref="RepoGroupDamageKind"/>
+    /// names, the file ID, the variant ID, for a malformed alias too where its name gives one, and <see cref="Message"/>.
+    /// </summary>
+    public RepoCorruptionInfo ToCorruptionInfo()
+    {
+        var kind = Kind switch
+        {
+            RepoGroupDamageKind.DanglingAlias => RepoCorruptionKind.DanglingAlias,
+            RepoGroupDamageKind.MalformedAlias => RepoCorruptionKind.MalformedAlias,
+            RepoGroupDamageKind.DuplicateEntry => RepoCorruptionKind.DuplicateVariantEntry,
+            _ => throw new UnreachableException($"A kind of group damage that has no kind of corruption: {Kind}."),
+        };
+
+        return new RepoCorruptionInfo(kind, FileId, VariantId, Message);
+    }
 
     /// <summary>
     /// Returns the damage that a slot holds, or <see langword="null"/> if it holds none: a slot that is

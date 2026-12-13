@@ -24,7 +24,7 @@ public sealed class RepoEventsTests
         await using var h = await RepoTransactionTestHarness.CreateAsync();
         var run = new RepoHousekeeping(h.Owner, h.Repo.Time);
         var transaction = h.Begin();
-        var seen = new List<(int Session, bool IsTakeInProgress, RepoRunEntry Entry, bool RolledBack, RepoRunOutcome NestedRun)>();
+        var seen = new List<(int Session, bool IsTakeInProgress, RepoRunEntry Entry, bool RolledBack, FileRepoRunOutcome NestedRun)>();
 
         h.Owner.Events.SessionRestarted = start =>
         {
@@ -36,15 +36,43 @@ public sealed class RepoEventsTests
             bool rolledBack = transaction.RollbackAsync().AsTask().Wait(Timeout);
             var nested = run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout).GetAwaiter().GetResult();
 
-            seen.Add((start.Number, h.Owner.IsTakeInProgress, entry, rolledBack, nested.Outcome));
+            seen.Add((h.Owner.SessionCount, h.Owner.IsTakeInProgress, entry, rolledBack, nested.Outcome));
         };
 
         // The session start that the add's take makes raises nothing itself: the add raises it, at its end.
         h.EndSession();
         await RepoTransactionTestHarness.AddAsync(transaction);
 
-        seen.ShouldBe([(2, false, RepoRunEntry.Entered, true, RepoRunOutcome.Completed)]);
+        seen.ShouldBe([(2, false, RepoRunEntry.Entered, true, FileRepoRunOutcome.Completed)]);
         (transaction.EndReason, h.Owner.NoticeCount).ShouldBe((RepoTransactionEndReason.RolledBack, 0));
+    }
+
+    [TestMethod]
+    public async Task Queued_SessionStart_TellsHowManyTransactionsEndedWithTheSessionBefore_AbandonedAndLost()
+    {
+        await using var h = await RepoTransactionTestHarness.CreateAsync();
+        var restarts = new List<RepoSessionRestartInfo>();
+
+        // Two transactions that were not staged, and one that was.
+        await h.OpenTransactionAsync();
+        await h.OpenTransactionAsync();
+        await h.StagedTransactionAsync();
+
+        h.Owner.Events.SessionRestarted = restarts.Add;
+
+        h.EndSession();
+        await h.Owner.EnsureLockAsync();
+        await h.Begin().RollbackAsync();
+
+        var restart = restarts.ShouldHaveSingleItem();
+        (restart.TransactionsAbandoned, restart.TransactionsEndedAsLost).ShouldBe((2, 1));
+
+        // A session that had no transaction in memory.
+        h.EndSession();
+        await h.Owner.EnsureLockAsync();
+        await h.Begin().RollbackAsync();
+
+        (restarts.Count, restarts[1].TransactionsAbandoned, restarts[1].TransactionsEndedAsLost).ShouldBe((2, 0, 0));
     }
 
     [TestMethod]
@@ -53,7 +81,7 @@ public sealed class RepoEventsTests
         await using var h = await RepoTransactionTestHarness.CreateAsync(open: false);
         var raised = new List<string>();
 
-        h.Owner.Events.SessionRestarted = start => raised.Add($"restarted {start.Number}");
+        h.Owner.Events.SessionRestarted = _ => raised.Add($"restarted {h.Owner.SessionCount}");
         h.Owner.Events.IndeterminateFilesUnresolved = _ => raised.Add("warning");
 
         // The open and the take are calls of the owner: they queue what the session start found, and raise nothing.
@@ -80,9 +108,9 @@ public sealed class RepoEventsTests
     public async Task Queued_RaisedByEachCallOnATransactionAndItsStage_ButAReportOfAFailure()
     {
         await using var h = await RepoTransactionTestHarness.CreateAsync();
-        var raised = new List<JournalLostFileName>();
+        var raised = new List<string?>();
 
-        h.Owner.Events.CorruptionDetected = notice => raised.Add(notice.LostFile);
+        h.Owner.Events.CorruptionDetected = info => raised.Add(info.JournalFilePath);
 
         // Queues a report of damage, makes the call, and says whether the call raised the report.
         async Task<bool> RaisedByAsync(Func<Task> call)
@@ -92,7 +120,7 @@ public sealed class RepoEventsTests
 
             await call();
 
-            return raised.Contains(name);
+            return raised.Contains(JournalDirectory.GetRelativePath(name));
         }
 
         var transaction = h.Begin();
@@ -202,10 +230,11 @@ public sealed class RepoEventsTests
         IDisposable? away = null;
 
         h.Owner.Events.CorruptionDetected = _ => raised.Add("queued");
-        h.Owner.Events.TransactionCompletionFailed = (failed, failure) =>
+        h.Owner.Events.TransactionCompletionFailed = info =>
         {
-            raised.Add(failed == id ? "completion failed" : $"completion failed for {failed}");
-            error = failure;
+            raised.Add(info.TransactionId == id.ToString() ? "completion failed" : $"completion failed for {info.TransactionId}");
+            info.TransactionId.ShouldMatch("^[0-9a-f]{16}$");
+            error = info.Exception;
 
             // The transaction is free for its next batch, and a call on it does not wait for the commit that raised this.
             rolledBack = transaction.RollbackAsync().AsTask().Wait(Timeout);
@@ -238,7 +267,7 @@ public sealed class RepoEventsTests
         int calls = 0;
         IDisposable? away = null;
 
-        h.Owner.Events.TransactionCompletionFailed = (_, _) =>
+        h.Owner.Events.TransactionCompletionFailed = _ =>
         {
             calls++;
             throw thrown;
@@ -268,10 +297,10 @@ public sealed class RepoEventsTests
         var called = new List<string>();
         IDisposable? away = null;
 
-        h.Owner.Events.TransactionCompletionFailed = (_, _) => throw first;
-        h.Owner.Events.TransactionCompletionFailed += (_, _) => called.Add("between");
-        h.Owner.Events.TransactionCompletionFailed += (_, _) => throw second;
-        h.Owner.Events.TransactionCompletionFailed += (_, _) => called.Add("last");
+        h.Owner.Events.TransactionCompletionFailed = _ => throw first;
+        h.Owner.Events.TransactionCompletionFailed += _ => called.Add("between");
+        h.Owner.Events.TransactionCompletionFailed += _ => throw second;
+        h.Owner.Events.TransactionCompletionFailed += _ => called.Add("last");
 
         var caught = await Should.ThrowAsync<AggregateException>(async () => await CommitAsync(h, transaction, NoDatabaseCommit, () => away = GoAway(h)));
 
@@ -291,8 +320,8 @@ public sealed class RepoEventsTests
         var (transaction, _) = await h.OpenTransactionAsync();
         var raised = new List<string>();
 
-        h.Owner.Events.SessionRestarted = start => raised.Add($"restarted {start.Number}");
-        h.Owner.Events.TransactionCompletionFailed = (_, _) => raised.Add("completion failed");
+        h.Owner.Events.SessionRestarted = _ => raised.Add($"restarted {h.Owner.SessionCount}");
+        h.Owner.Events.TransactionCompletionFailed = _ => raised.Add("completion failed");
 
         var result = await transaction.CommitAsync(_ =>
         {
@@ -355,7 +384,7 @@ public sealed class RepoEventsTests
         await using var h = await RepoHousekeepingTestHarness.CreateAsync();
         var before = NewLostName(h.Time);
         var during = NewLostName(h.Time);
-        var raised = new List<(JournalLostFileName File, RepoRunEntry Entry)>();
+        var raised = new List<(string? File, RepoRunEntry Entry)>();
         var thrown = new List<Exception>();
         int raisedWhileRunning = -1;
         (IReadOnlyList<Exception> Listed, int Raised)? report = null;
@@ -366,9 +395,9 @@ public sealed class RepoEventsTests
             var entry = h.Owner.TryEnterRun(out var entered);
             entered?.Dispose();
 
-            raised.Add((notice.LostFile, entry));
+            raised.Add((notice.JournalFilePath, entry));
 
-            var ex = new InvalidOperationException($"The handler failed for {notice.LostFile}.");
+            var ex = new InvalidOperationException($"The handler failed for {notice.JournalFilePath}.");
             thrown.Add(ex);
             throw ex;
         };
@@ -386,8 +415,10 @@ public sealed class RepoEventsTests
 
         var result = await h.Run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 
-        (result.Outcome, raisedWhileRunning).ShouldBe((RepoRunOutcome.Completed, 0));
-        raised.ShouldBe([(before, RepoRunEntry.Entered), (during, RepoRunEntry.Entered)], ignoreOrder: true);
+        (result.Outcome, raisedWhileRunning).ShouldBe((FileRepoRunOutcome.Completed, 0));
+        raised.ShouldBe(
+            [(JournalDirectory.GetRelativePath(before), RepoRunEntry.Entered), (JournalDirectory.GetRelativePath(during), RepoRunEntry.Entered)],
+            ignoreOrder: true);
         result.EventHandlerExceptions.ShouldBe(thrown, ignoreOrder: true);
 
         // The report came after the handlers of what was queued, with the result's list filled.
@@ -482,15 +513,15 @@ public sealed class RepoEventsTests
         for (int i = 0; i < RepoEvents.IndeterminateFilesThreshold; i++)
             h.WriteLost(JournalTransactionId.Create(), h.UtcNow, isReported: false);
 
-        var warnings = new List<int>();
-        void Warned(RepoIndeterminateFilesWarning warning) => warnings.Add(warning.LostFileCount);
+        var warnings = new List<long>();
+        void Warned(RepoUnresolvedFilesInfo warning) => warnings.Add(warning.LostFileCount);
 
         // A new process: its first session start is the instance's first count.
         await using var next = await h.RestartAsync(owner => owner.Events.IndeterminateFilesUnresolved = Warned);
         var factory = new RepoTransactionFactory(next.Owner);
 
         // A session start of the same instance, raised by an operation after it; the warnings it raised.
-        async Task<List<int>> RestartedAsync()
+        async Task<List<long>> RestartedAsync()
         {
             await next.LoseAndRetakeLockAsync();
             await factory.Begin().DisposeAsync();
@@ -535,7 +566,7 @@ public sealed class RepoEventsTests
         for (int i = 0; i < RepoEvents.IndeterminateFilesThreshold - 1; i++)
             h.WriteLost(JournalTransactionId.Create(), h.UtcNow, isReported: false);
 
-        var warnings = new List<int>();
+        var warnings = new List<long>();
 
         await using var next = await h.RestartAsync(owner => owner.Events.IndeterminateFilesUnresolved = warning => warnings.Add(warning.LostFileCount));
         var factory = new RepoTransactionFactory(next.Owner);
@@ -576,7 +607,7 @@ public sealed class RepoEventsTests
         var resolver = new TestFileResolver { SizeFailure = failure };
         await using var h = await RepoHousekeepingTestHarness.CreateAsync(resolver: resolver);
         var raised = new List<string>();
-        var warnings = new List<RepoIndeterminateFilesWarning>();
+        var warnings = new List<RepoUnresolvedFilesInfo>();
 
         // The session start counted none. The lost files come afterwards, and are old enough, so a run with a resolver lists them.
         for (int i = 0; i < RepoEvents.IndeterminateFilesThreshold; i++)
@@ -597,7 +628,8 @@ public sealed class RepoEventsTests
         raised.ShouldBe(["warning", "queued", "run"]);
         (warnings[^1].LostFileCount, warnings[^1].OldestLostFileAge, warnings[^1].HasResolver, warnings[^1].LastResolverFailure)
             .ShouldBe((RepoEvents.IndeterminateFilesThreshold, TimeSpan.FromDays(1), true, failure));
-        (result.LostFileCount, result.ResolverFailure, result.ResolutionSkipped).ShouldBe((RepoEvents.IndeterminateFilesThreshold, failure, RepoResolutionSkipReason.ResolverFailed));
+        (result.LostFileCount, result.ResolverFailure, result.ResolutionSkipped)
+            .ShouldBe((RepoEvents.IndeterminateFilesThreshold, failure, ResolutionSkipReason.ResolverFailed));
 
         // A run that answers says so in the warning that a later count makes due: the last run that asked the resolver found no failure.
         resolver.SizeFailure = null;
@@ -622,7 +654,7 @@ public sealed class RepoEventsTests
         for (int i = 0; i < RepoEvents.IndeterminateFilesThreshold; i++)
             h.WriteLost(JournalTransactionId.Create(), h.UtcNow, isReported: false);
 
-        var warnings = new List<RepoIndeterminateFilesWarning>();
+        var warnings = new List<RepoUnresolvedFilesInfo>();
 
         // A new process: the count of its session start is raised by its first operation, and no run has been made by then.
         await using var next = await h.RestartAsync(owner => owner.Events.IndeterminateFilesUnresolved = warnings.Add);
@@ -638,7 +670,7 @@ public sealed class RepoEventsTests
         await using var h = await RepoHousekeepingTestHarness.CreateAsync();
         var deleted = h.CreateFile();
         var listed = h.CreateFile();
-        var warnings = new List<RepoIndeterminateFilesWarning>();
+        var warnings = new List<RepoUnresolvedFilesInfo>();
 
         // Each lists a file that is there: a lost file none of whose files is left is tidied away by the run that builds the map.
         for (int i = 0; i < RepoEvents.IndeterminateFilesThreshold; i++)
@@ -655,7 +687,8 @@ public sealed class RepoEventsTests
 
         var result = await h.Run.RunAsync(h.Due).WaitAsync(Timeout);
 
-        (result.ResolutionSkipped, result.LostFileCount, result.Steps!.LostFilesMapped).ShouldBe((RepoResolutionSkipReason.NoResolver, RepoEvents.IndeterminateFilesThreshold, RepoEvents.IndeterminateFilesThreshold));
+        (result.ResolutionSkipped, result.LostFileCount, result.Steps!.LostFilesMapped)
+            .ShouldBe((ResolutionSkipReason.NoResolver, RepoEvents.IndeterminateFilesThreshold, RepoEvents.IndeterminateFilesThreshold));
         var warning = warnings.ShouldHaveSingleItem();
         (warning.LostFileCount, warning.HasResolver, warning.LastResolverFailure).ShouldBe((RepoEvents.IndeterminateFilesThreshold, false, null));
     }

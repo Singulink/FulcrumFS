@@ -668,8 +668,9 @@ internal sealed partial class RepoHousekeeping
             if (IsGone(ex, file))
                 return FileReading.Gone;
 
-            // A file that has to be read and cannot be is left where it is, and is read by the run that can read it.
-            _owner.ReportUnreadableLostFile(name, ex);
+            // A file that has to be read and cannot be is left where it is, and is read by the run that can read it. It is not damage: the result
+            // counts it and names the first, and nothing is reported.
+            _result.NoteUnreadable(JournalDirectory.GetRelativePath(name), ex);
             return FileReading.Left;
         }
 
@@ -689,7 +690,7 @@ internal sealed partial class RepoHousekeeping
         {
             // The deletions that were read are those of a committed transaction, whatever becomes of the file: they stay filed. The run that
             // can read the file finds their groups gone.
-            _owner.ReportUnreadableLostFile(name, ex);
+            _result.NoteUnreadable(JournalDirectory.GetRelativePath(name), ex);
             return FileReading.Left;
         }
         finally

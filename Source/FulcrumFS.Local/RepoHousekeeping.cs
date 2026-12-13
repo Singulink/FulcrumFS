@@ -283,7 +283,7 @@ internal enum RepoHousekeepingStep
 /// <para>
 /// <b>The contract</b> of a run is built over the steps (the plan's 7.8): a called run (<see cref="RunAsync(RepoRunCutOff?, CancellationToken)"/>)
 /// and a scheduled one (<see cref="TryRunScheduledAsync"/>) take turns, a call joins a waiting call with the same cut-off, a run is cancelled only
-/// when no caller is left, every run that started has a result (<see cref="RepoRunResult"/>), which is kept as the last run
+/// when no caller is left, every run that started has a result (<see cref="FileRepoRunResult"/>), which is kept as the last run
 /// (<see cref="LastRun"/>) and handed to the event that reports it (<see cref="RepoEvents.HousekeepingRunCompleted"/>).
 /// <see cref="RunStepsAsync(RepoRunCutOff?, CancellationToken)"/> is the steps alone, without turns or a result of the run, for what tests the
 /// steps.</para>
@@ -300,9 +300,9 @@ internal enum RepoHousekeepingStep
 /// that cannot be written, and a segment that cannot be created end the run as <see cref="RepoRunStepsOutcome.Failed"/>, before its carry is
 /// in place: it has consumed nothing, and the next run does the same work again. Nothing is tried again inside a run. Damage in the input ends
 /// the session, and the next session start makes every unfinished transaction lost. What is tolerant is what has content: a group that cannot
-/// be moved, and a waiting file or a lost file that something holds, is left for the next run and counted. A lost file or a waiting file that
-/// holds damage or cannot be read is reported to the owner, which queues the report for an operation to raise (see
-/// <see cref="RepoOwnerNotice"/>).</para>
+/// be moved, and a waiting file or a lost file that something holds or that cannot be read, is left for the next run and counted. A lost file or a
+/// waiting file that holds damage is reported to the owner as well, which queues the report for an operation to raise (see
+/// <see cref="RepoOwnerNotice"/>): a file that cannot be read for an input or output error is not damage, and only the result counts it.</para>
 /// <para>
 /// <b>Under a backup policy</b> nothing of the journal is built. A run of this type makes the first step and stops there
 /// (<see cref="RepoRunStepsOutcome.BackupNotConfigured"/>): it makes no cut, so nothing is read and nothing piles up but the active segment.
@@ -511,7 +511,7 @@ internal sealed partial class RepoHousekeeping
         var result = new RepoRunStepsResult(RepoRunStepsOutcome.Completed)
         {
             HasEntered = true,
-            ResolutionSkipped = _resolver is null ? RepoResolutionSkipReason.NoResolver : RepoResolutionSkipReason.NotReached,
+            ResolutionSkipped = _resolver is null ? ResolutionSkipReason.NoResolver : ResolutionSkipReason.NotReached,
         };
 
         // The run observes its caller's token together with the one of its entry.
@@ -587,7 +587,7 @@ internal sealed partial class RepoHousekeeping
         {
             // A run that resolved something has no reason for resolving nothing, wherever it stopped.
             if (result.LostFilesResolved > 0)
-                result.ResolutionSkipped = RepoResolutionSkipReason.None;
+                result.ResolutionSkipped = ResolutionSkipReason.None;
 
             // Inside the steps, which a session start waits for, so that the counts of the lost files are noted in the order they were made.
             NoteLostFileCount();

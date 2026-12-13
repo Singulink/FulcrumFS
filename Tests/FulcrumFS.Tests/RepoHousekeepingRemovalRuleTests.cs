@@ -48,7 +48,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
         var outside = await CallAsync(h);
 
-        outside.RemovalCutoff.ShouldBe(RepoRunCutOff.At(h.UtcNow - Hour));
+        outside.CutOff.ShouldBe(RepoRunCutOff.At(h.UtcNow - Hour));
         (outside.Steps!.DeletionsFiled, outside.FilesRemoved, h.WhereIs(filed)).ShouldBe((1, 0, "files"));
 
         // Just inside: the waiting file it was filed in is due.
@@ -81,8 +81,8 @@ public sealed class RepoHousekeepingRemovalRuleTests
         var result = await CallAsync(h);
 
         (result.Outcome, result.RemovalCutoffFailure, result.FilesRemoved, result.Steps!.DeletionsFiled, h.WhereIs(deleted))
-            .ShouldBe((RepoRunOutcome.Completed, null, 0, 1, "files"));
-        result.RemovalCutoff.Instant.ShouldBe(DateTime.MinValue);
+            .ShouldBe((FileRepoRunOutcome.Completed, null, 0, 1, "files"));
+        result.CutOff.Instant.ShouldBe(DateTime.MinValue);
     }
 
     // At commit
@@ -102,9 +102,12 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
         var result = await CallAsync(h);
 
-        (result.RemovalCutoff, result.FilesRemoved, result.Steps!.DeletionsFiled, result.Steps.WaitingFilesWritten)
+        (result.CutOff, result.FilesRemoved, result.Steps!.DeletionsFiled, result.Steps.WaitingFilesWritten)
             .ShouldBe((RepoRunCutOff.Everything, 2, 0, 0));
         (h.WhereIs(waiting), h.WhereIs(committed)).ShouldBe(("gone", "gone"));
+
+        // "Everything" is shown as the start of the run, which is no bound: both deletions were recorded a day after it.
+        result.RemovalCutoff.ShouldBe(result.StartedAt);
         h.WaitingFiles().ShouldBeEmpty();
     }
 
@@ -122,18 +125,18 @@ public sealed class RepoHousekeepingRemovalRuleTests
         var without = await CallAsync(h);
         var none = await h.Run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 
-        (without.RemovalCutoff, without.FilesRemoved, without.Steps!.DeletionsFiled).ShouldBe((RepoRunCutOff.None, 0, 1));
-        (none.RemovalCutoff, none.FilesRemoved, h.WhereIs(deleted)).ShouldBe((RepoRunCutOff.None, 0, "files"));
+        (without.CutOff, without.FilesRemoved, without.Steps!.DeletionsFiled).ShouldBe((RepoRunCutOff.None, 0, 1));
+        (none.CutOff, none.FilesRemoved, h.WhereIs(deleted)).ShouldBe((RepoRunCutOff.None, 0, "files"));
 
         // A scheduled run removes nothing either: only a call gives a cut-off.
         var scheduled = (await h.Run.TryRunScheduledAsync().WaitAsync(Timeout)).ShouldNotBeNull();
 
-        (scheduled.RemovalCutoff, scheduled.FilesRemoved).ShouldBe((RepoRunCutOff.None, 0));
+        (scheduled.CutOff, scheduled.FilesRemoved).ShouldBe((RepoRunCutOff.None, 0));
 
         // An instant later than now is taken as now.
         var result = await h.Run.RunAsync(RepoRunCutOff.At(h.UtcNow.AddDays(30))).WaitAsync(Timeout);
 
-        (result.RemovalCutoff, result.FilesRemoved, h.WhereIs(deleted)).ShouldBe((RepoRunCutOff.At(h.UtcNow), 1, "gone"));
+        (result.CutOff, result.FilesRemoved, h.WhereIs(deleted)).ShouldBe((RepoRunCutOff.At(h.UtcNow), 1, "gone"));
     }
 
     [TestMethod]
@@ -180,7 +183,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
         h.Run.LastRun.ShouldBeNull();
 
         // Without a cut-off the call goes by the rule.
-        (await CallAsync(h)).Outcome.ShouldBe(RepoRunOutcome.Completed);
+        (await CallAsync(h)).Outcome.ShouldBe(FileRepoRunOutcome.Completed);
     }
 
     [TestMethod]
@@ -193,7 +196,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
         // Under the manual rule the same call is made, and the run stops for the policy.
         await using var manual = await CreateUnderPolicyAsync(DeletedFileRemoval.Manual);
 
-        (await manual.Run.RunAsync(manual.Due).WaitAsync(Timeout)).Outcome.ShouldBe(RepoRunOutcome.BackupNotConfigured);
+        (await manual.Run.RunAsync(manual.Due).WaitAsync(Timeout)).Outcome.ShouldBe(FileRepoRunOutcome.BackupNotConfigured);
     }
 
     [TestMethod]
@@ -207,8 +210,8 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
         var result = (await h.Run.TryRunScheduledAsync().WaitAsync(Timeout)).ShouldNotBeNull();
 
-        (result.Trigger, result.RemovalCutoff, result.FilesRemoved, h.WhereIs(deleted))
-            .ShouldBe((RepoRunTrigger.Scheduled, RepoRunCutOff.At(h.UtcNow - Hour), 1, "gone"));
+        (result.Trigger, result.CutOff, result.FilesRemoved, h.WhereIs(deleted))
+            .ShouldBe((FileRepoRunTrigger.Scheduled, RepoRunCutOff.At(h.UtcNow - Hour), 1, "gone"));
     }
 
     // Once backed up: what the answer releases
@@ -231,7 +234,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
         var before = await CallAsync(h);
 
-        (before.RemovalCutoff, before.FilesRemoved, before.Steps!.DeletionsFiled, h.WhereIs(deleted))
+        (before.CutOff, before.FilesRemoved, before.Steps!.DeletionsFiled, h.WhereIs(deleted))
             .ShouldBe((RepoRunCutOff.At(second.AddMilliseconds(300)), 0, 1, "files"));
 
         // Nor does one that started after it within the same second: a file added after that backup began and deleted within the second would
@@ -240,14 +243,14 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
         var sameSecond = await CallAsync(h);
 
-        (sameSecond.RemovalCutoff, sameSecond.FilesRemoved, h.WhereIs(deleted)).ShouldBe((RepoRunCutOff.At(second.AddMilliseconds(700)), 0, "files"));
+        (sameSecond.CutOff, sameSecond.FilesRemoved, h.WhereIs(deleted)).ShouldBe((RepoRunCutOff.At(second.AddMilliseconds(700)), 0, "files"));
 
         // One that started in the next second does.
         backup.LastStart = second + Second;
 
         var after = await CallAsync(h);
 
-        (after.RemovalCutoff, after.FilesRemoved, after.RemovalCutoffFailure, h.WhereIs(deleted))
+        (after.CutOff, after.FilesRemoved, after.RemovalCutoffFailure, h.WhereIs(deleted))
             .ShouldBe((RepoRunCutOff.At(second + Second), 1, null, "gone"));
 
         // Once a run, each time: the later runs had only the day folder to ask for.
@@ -270,7 +273,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
         var tooYoung = await CallAsync(h);
 
-        (tooYoung.RemovalCutoff, tooYoung.FilesRemoved, h.WhereIs(deleted)).ShouldBe((RepoRunCutOff.At(h.UtcNow - Hour), 0, "files"));
+        (tooYoung.CutOff, tooYoung.FilesRemoved, h.WhereIs(deleted)).ShouldBe((RepoRunCutOff.At(h.UtcNow - Hour), 0, "files"));
 
         // Old enough, and not backed up.
         h.Time.Advance(2 * Hour);
@@ -278,14 +281,14 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
         var notBackedUp = await CallAsync(h);
 
-        (notBackedUp.RemovalCutoff, notBackedUp.FilesRemoved, h.WhereIs(deleted)).ShouldBe((RepoRunCutOff.At(recorded.AddMinutes(-1)), 0, "files"));
+        (notBackedUp.CutOff, notBackedUp.FilesRemoved, h.WhereIs(deleted)).ShouldBe((RepoRunCutOff.At(recorded.AddMinutes(-1)), 0, "files"));
 
         // Both.
         backup.LastStart = recorded.AddMinutes(5);
 
         var both = await CallAsync(h);
 
-        (both.RemovalCutoff, both.FilesRemoved, h.WhereIs(deleted)).ShouldBe((RepoRunCutOff.At(recorded.AddMinutes(5)), 1, "gone"));
+        (both.CutOff, both.FilesRemoved, h.WhereIs(deleted)).ShouldBe((RepoRunCutOff.At(recorded.AddMinutes(5)), 1, "gone"));
     }
 
     // Once backed up: an answer that removes nothing
@@ -302,8 +305,8 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
         var result = await CallAsync(h);
 
-        (result.Outcome, result.RemovalCutoff, result.RemovalCutoffFailure, result.Steps!.HasAskedLastBackupStart)
-            .ShouldBe((RepoRunOutcome.Completed, RepoRunCutOff.None, null, true));
+        (result.Outcome, result.CutOff, result.RemovalCutoffFailure, result.Steps!.HasAskedLastBackupStart)
+            .ShouldBe((FileRepoRunOutcome.Completed, RepoRunCutOff.None, null, true));
         (result.Steps.HasCut, result.Steps.DeletionsFiled, result.FilesRemoved, result.UnconsumedJournalLength, h.WhereIs(deleted))
             .ShouldBe((true, 1, 0, 0, "files"));
     }
@@ -321,7 +324,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
         var result = await CallAsync(h);
 
-        (result.Outcome, result.RemovalCutoff, result.ConsecutiveFailures).ShouldBe((RepoRunOutcome.Completed, RepoRunCutOff.None, 0));
+        (result.Outcome, result.CutOff, result.ConsecutiveFailures).ShouldBe((FileRepoRunOutcome.Completed, RepoRunCutOff.None, 0));
         result.RemovalCutoffFailure.ShouldBeSameAs(backup.Failure);
         (result.Steps!.HasCut, result.Steps.DeletionsFiled, result.FilesRemoved, result.UnconsumedJournalLength, h.WhereIs(deleted))
             .ShouldBe((true, 1, 0, 0, "files"));
@@ -347,8 +350,8 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
         var result = await CallAsync(h);
 
-        (result.Outcome, result.RemovalCutoff, result.FilesRemoved, h.WhereIs(deleted))
-            .ShouldBe((RepoRunOutcome.Completed, RepoRunCutOff.None, 0, "files"));
+        (result.Outcome, result.CutOff, result.FilesRemoved, h.WhereIs(deleted))
+            .ShouldBe((FileRepoRunOutcome.Completed, RepoRunCutOff.None, 0, "files"));
         result.RemovalCutoffFailure.ShouldBeOfType<InvalidOperationException>().Message.ShouldContain("later than the time of the run");
 
         // An answer of the moment the run is made is not later than it.
@@ -383,7 +386,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
         h.Time.Advance(2 * Second);
         backup.LastStart = h.Time.GetUtcNow();
 
-        RepoRunResult released;
+        FileRepoRunResult released;
 
         // Something holds the lock of one of the files, so that its deletion is released and not finished: a P line that any run acts on.
         using (await h.Owner.FileLocks.LockAsync(stuck))
@@ -407,7 +410,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
         // A group that is stuck needs no cut-off: every run tries its move again, and none asks.
         var again = await CallAsync(h);
 
-        (backup.Asks, again.Steps!.HasCut, again.Steps.StuckGroups, again.RemovalCutoff).ShouldBe((2, true, 1, RepoRunCutOff.None));
+        (backup.Asks, again.Steps!.HasCut, again.Steps.StuckGroups, again.CutOff).ShouldBe((2, true, 1, RepoRunCutOff.None));
     }
 
     [TestMethod]
@@ -484,7 +487,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
         var result = await call.WaitAsync(Timeout);
 
-        (result.Outcome, result.FilesRemoved, wentOnInside).ShouldBe((RepoRunOutcome.Completed, 1, false));
+        (result.Outcome, result.FilesRemoved, wentOnInside).ShouldBe((FileRepoRunOutcome.Completed, 1, false));
     }
 
     [TestMethod]
@@ -532,7 +535,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
         // A run that is interrupted once it has read its input, before anything is filed or consumed.
         h.CrashAt(RepoHousekeepingStep.InputRead);
 
-        (await CallAsync(h)).Outcome.ShouldBe(RepoRunOutcome.Failed);
+        (await CallAsync(h)).Outcome.ShouldBe(FileRepoRunOutcome.Failed);
         (backup.Asks, h.Journal.GetRunWork([]).SegmentHoldsLine, h.WaitingDays().Count).ShouldBe((1, false, 0));
 
         // The segment that its cut closed is input that no run has consumed, and may hold a deletion met for the first time.
@@ -554,7 +557,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
         var result = await CallAsync(h);
 
-        (result.Outcome, result.RemovalCutoff, backup.Asks).ShouldBe((RepoRunOutcome.BackupNotConfigured, RepoRunCutOff.None, 0));
+        (result.Outcome, result.CutOff, backup.Asks).ShouldBe((FileRepoRunOutcome.BackupNotConfigured, RepoRunCutOff.None, 0));
     }
 
     [TestMethod]
@@ -579,7 +582,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
         var result = h.Run.LastRun!;
 
         (result.Outcome, result.RemovalCutoffFailure, result.Steps!.HasAskedLastBackupStart, backup.Token.IsCancellationRequested)
-            .ShouldBe((RepoRunOutcome.Canceled, null, true, true));
+            .ShouldBe((FileRepoRunOutcome.Canceled, null, true, true));
     }
 
     // Once backed up: calls and a dispose from inside the callback
@@ -610,7 +613,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
         errors.Count.ShouldBe(2);
         errors.ShouldAllBe(error => error.Message.Contains("wait for itself"));
-        (result.Outcome, result.RemovalCutoffFailure, result.FilesRemoved, h.WhereIs(deleted)).ShouldBe((RepoRunOutcome.Completed, null, 1, "gone"));
+        (result.Outcome, result.RemovalCutoffFailure, result.FilesRemoved, h.WhereIs(deleted)).ShouldBe((FileRepoRunOutcome.Completed, null, 1, "gone"));
         h.Owner.IsInsideRunCallback.ShouldBeFalse();
     }
 
@@ -645,7 +648,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
         var result = await CallAsync(h);
 
         // No handler runs inside a run: what was queued waited for the run's own raising.
-        (result.Outcome, backup.Asks, raisedInside, raised, insideInHandler).ShouldBe((RepoRunOutcome.Completed, 1, 0, 1, false));
+        (result.Outcome, backup.Asks, raisedInside, raised, insideInHandler).ShouldBe((FileRepoRunOutcome.Completed, 1, 0, 1, false));
     }
 
     [TestMethod]
@@ -655,14 +658,14 @@ public sealed class RepoHousekeepingRemovalRuleTests
         await using var h = await CreateAsync(removalRule: backup.Rule());
         var damage = new RepoGroupDamage(RepoGroupDamageKind.MalformedAlias, FileId.CreateSequential(), "thumb", "thumb.x.alias");
         var thrown = new InvalidOperationException("The handler failed.");
-        var raised = new List<(RepoOwnerNoticeKind Kind, RepoGroupDamage? Damage, bool Inside)>();
+        var raised = new List<(RepoCorruptionKind Kind, FileId? FileId, string? VariantId, string Message, bool Inside)>();
         int queuedInside = -1;
 
         await h.CommittedAsync(adds: 1);
 
-        h.Owner.Events.CorruptionDetected = notice =>
+        h.Owner.Events.CorruptionDetected = info =>
         {
-            raised.Add((notice.Kind, notice.GroupDamage, h.Owner.IsInsideRunCallback));
+            raised.Add((info.Kind, info.FileId, info.VariantId, info.Message, h.Owner.IsInsideRunCallback));
             throw thrown;
         };
 
@@ -677,8 +680,8 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
         var result = await CallAsync(h);
 
-        (result.Outcome, queuedInside, h.Owner.NoticeCount).ShouldBe((RepoRunOutcome.Completed, 1, 0));
-        raised.ShouldBe([(RepoOwnerNoticeKind.DamagedGroup, damage, false)]);
+        (result.Outcome, queuedInside, h.Owner.NoticeCount).ShouldBe((FileRepoRunOutcome.Completed, 1, 0));
+        raised.ShouldBe([(RepoCorruptionKind.MalformedAlias, damage.FileId, "thumb", damage.Message, false)]);
         result.EventHandlerExceptions.ShouldBe([thrown]);
     }
 
@@ -688,8 +691,8 @@ public sealed class RepoHousekeepingRemovalRuleTests
         var backup = new Backup();
         await using var h = await CreateAsync(removalRule: backup.Rule());
         var release = new TaskCompletionSource();
-        Task<RepoRunResult>? afterwards = null;
-        RepoRunResult? fromHandler = null;
+        Task<FileRepoRunResult>? afterwards = null;
+        FileRepoRunResult? fromHandler = null;
         bool? insideInHandler = null;
         int handled = 0;
 
@@ -719,11 +722,11 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
         var first = await CallAsync(h);
 
-        (first.Outcome, insideInHandler, fromHandler?.Outcome).ShouldBe((RepoRunOutcome.Completed, false, RepoRunOutcome.Completed));
+        (first.Outcome, insideInHandler, fromHandler?.Outcome).ShouldBe((FileRepoRunOutcome.Completed, false, FileRepoRunOutcome.Completed));
 
         release.SetResult();
 
-        (await afterwards.ShouldNotBeNull().WaitAsync(Timeout)).Outcome.ShouldBe(RepoRunOutcome.Completed);
+        (await afterwards.ShouldNotBeNull().WaitAsync(Timeout)).Outcome.ShouldBe(FileRepoRunOutcome.Completed);
     }
 
     [TestMethod]
@@ -756,7 +759,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
         var result = await CallAsync(h);
 
         (completedAtOnce, heldAfterDispose, h.Owner.IsDisposed).ShouldBe((true, true, true));
-        (result.Outcome, result.RemovalCutoffFailure, h.WhereIs(deleted)).ShouldBe((RepoRunOutcome.Disposed, null, "files"));
+        (result.Outcome, result.RemovalCutoffFailure, h.WhereIs(deleted)).ShouldBe((FileRepoRunOutcome.Disposed, null, "files"));
 
         // Once the run has returned the lock is given up, and another instance takes it.
         await RepoOwnerTestHarness.WaitUntilAsync(() => !h.Owner.IsLockHeld);
@@ -807,7 +810,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
         // The run sees the dispose once the callback has answered, whatever the answer leaves it to do.
         var result = await call.WaitAsync(Timeout);
 
-        (result.Outcome, h.WhereIs(deleted)).ShouldBe((RepoRunOutcome.Disposed, "files"));
+        (result.Outcome, h.WhereIs(deleted)).ShouldBe((FileRepoRunOutcome.Disposed, "files"));
     }
 
     private static DeletedFileRemoval GetRule(string name) => name switch
@@ -818,7 +821,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
         _ => DeletedFileRemoval.Manual,
     };
 
-    private static Task<RepoRunResult> CallAsync(RepoHousekeepingTestHarness h) => h.Run.RunAsync().WaitAsync(Timeout);
+    private static Task<FileRepoRunResult> CallAsync(RepoHousekeepingTestHarness h) => h.Run.RunAsync().WaitAsync(Timeout);
 
     // A repository with a backup policy attached, as far as an owner knows one: the info file says so.
     private static async Task<RepoHousekeepingTestHarness> CreateUnderPolicyAsync(DeletedFileRemoval removalRule)

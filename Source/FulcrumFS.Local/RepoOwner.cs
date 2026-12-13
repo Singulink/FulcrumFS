@@ -99,7 +99,7 @@ internal enum RepoOwnerStep
 /// the session file (see <see cref="ConfirmOwnership()"/>). A check that fails cancels the run in progress, gives the lock up and makes the next
 /// operation take it again.</para>
 /// <para>
-/// <b>What it hands on.</b> What a session start found, and each report of a file of the journal that holds damage or cannot be read, is queued
+/// <b>What it hands on.</b> What a session start found, and each report of a file of the journal that holds damage, is queued
 /// as a <see cref="RepoOwnerNotice"/> and never raised from where it was found: the next operation that finishes its own work raises it (see
 /// <see cref="RepoEvents.RaiseQueued"/>). A file is queued once for each kind of report however often it is reported, and the notice of a session
 /// start has a place that no number of reports can take. That something is left for a housekeeping run is noted with <see cref="NoteRunDue"/>.
@@ -124,7 +124,7 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
 {
     /// <summary>
     /// The most reports of a file that are kept for an operation to raise. More are counted in <see cref="DroppedNoticeCount"/> and dropped. A
-    /// file that stays damaged or unreadable is reported again each time it is read and holds one place however often it is reported, so a report
+    /// file that stays damaged is reported again each time it is read and holds one place however often it is reported, so a report
     /// that is dropped here is made again once there is room. The notice of a session start is not counted against this (see
     /// <see cref="MaxQueuedSessionStarts"/>): it is made once and never again.
     /// </summary>
@@ -449,9 +449,8 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     /// <para>
     /// <b>A report of a file means "look at this file", and not what state it is in now.</b> A file holds one place for each kind of report
     /// until that notice is taken, and the notice is the first one that was made. Later reports of the same file and kind are dropped while it
-    /// is queued: an unreadable file whose failure has changed keeps the first failure. A file that was mended, or removed, before its notice is
-    /// taken is still reported. A file is reported again each time it is read, so once a notice is taken, the next report of that file is queued
-    /// anew, with the failure of that moment.</para>
+    /// is queued. A file that was mended, or removed, before its notice is taken is still reported. A file is reported again each time it is
+    /// read, so once a notice is taken, the next report of that file is queued anew.</para>
     /// </remarks>
     public bool TryDequeueNotice(out RepoOwnerNotice notice)
     {
@@ -507,7 +506,7 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     /// Queues the notice that the housekeeping is overdue, for the next operation to raise (see <see cref="RepoEvents.HousekeepingOverdue"/>). It is
     /// queued once while one is queued. It never throws and runs nothing of the application.
     /// </summary>
-    public void EnqueueHousekeepingOverdue(RepoHousekeepingOverdue overdue) => EnqueueFileNotice(RepoOwnerNotice.ForHousekeepingOverdue(overdue));
+    public void EnqueueHousekeepingOverdue(RepoHousekeepingOverdueInfo overdue) => EnqueueFileNotice(RepoOwnerNotice.ForHousekeepingOverdue(overdue));
 
     /// <summary>
     /// Queues damage in a group that a call made from inside one of a run's own callbacks found, for the run to raise once it has passed its turn on
@@ -769,7 +768,7 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
 
     // Queues the report of a file, or the notice that the housekeeping is overdue. Called from inside the work of the journal or of a run, so it
     // never throws and runs nothing of the application. A file that is queued already under the same kind is not queued again: it stays damaged
-    // or unreadable until something mends it, and is reported each time it is read. An overdue notice names no file, so one is queued at a time.
+    // until something mends it, and is reported each time it is read. An overdue notice names no file, so one is queued at a time.
     private void EnqueueFileNotice(RepoOwnerNotice notice)
     {
         var key = new FileNoticeKey(notice);

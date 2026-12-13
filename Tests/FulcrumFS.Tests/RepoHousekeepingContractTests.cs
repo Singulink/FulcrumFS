@@ -34,9 +34,9 @@ public sealed class RepoHousekeepingContractTests
         var result = await CallAsync(h, cutOff);
 
         (result.Outcome, result.Trigger, result.StartedAt, result.Duration, result.Failure)
-            .ShouldBe((RepoRunOutcome.Completed, RepoRunTrigger.Called, startedAt, 3 * Second, null));
+            .ShouldBe((FileRepoRunOutcome.Completed, FileRepoRunTrigger.Called, startedAt, 3 * Second, null));
         (result.RepositoryId, result.HasBackupPolicy, result.ConsecutiveFailures).ShouldBe((h.Owner.RepositoryId, false, 0));
-        (result.RemovalCutoff, result.FilesRemoved, result.StuckFileCount, result.OldestStuckRuns).ShouldBe((cutOff, 1, 0, 0));
+        (result.CutOff, result.FilesRemoved, result.StuckFileCount, result.OldestStuckRuns).ShouldBe((cutOff, 1, 0, 0));
         (result.UnconsumedJournalLength, result.DeletionDaysWaiting, result.OldestDeletionDayWaiting, result.UnreadableInputFile)
             .ShouldBe((0, 0, null, null));
         (result.LateCommitsFailed, result.ClassifierFailureCount, result.LastClassifierFailure).ShouldBe((0, 0, null));
@@ -44,7 +44,7 @@ public sealed class RepoHousekeepingContractTests
 
         // A run that left nothing makes no run due, a called run takes no place of the scheduler, and no resolver is set yet.
         (result.ResolutionSkipped, result.NextRunDue, result.Overran, result.EventHandlerExceptions.Count)
-            .ShouldBe((RepoResolutionSkipReason.NoResolver, null, false, 0));
+            .ShouldBe((ResolutionSkipReason.NoResolver, null, false, 0));
 
         h.Run.LastRun.ShouldBeSameAs(result);
         reports.Results.ShouldBe([result]);
@@ -63,20 +63,21 @@ public sealed class RepoHousekeepingContractTests
         var first = await run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 
         (first.Outcome, first.Steps, first.ConsecutiveFailures, first.RepositoryId, other.IsLockHeld)
-            .ShouldBe((RepoRunOutcome.Unavailable, null, 1, Guid.Empty, false));
+            .ShouldBe((FileRepoRunOutcome.Unavailable, null, 1, Guid.Empty, false));
         first.Failure.ShouldBeOfType<TimeoutException>().InnerException.ShouldBeAssignableTo<IOException>();
-        (first.Duration, first.RemovalCutoff).ShouldBe((TimeSpan.Zero, RepoRunCutOff.None));
+        (first.Duration, first.CutOff).ShouldBe((TimeSpan.Zero, RepoRunCutOff.None));
 
         var second = await run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 
-        (second.Outcome, second.ConsecutiveFailures).ShouldBe((RepoRunOutcome.Unavailable, 2));
+        (second.Outcome, second.ConsecutiveFailures).ShouldBe((FileRepoRunOutcome.Unavailable, 2));
 
         // Once the lock is free the call takes it, and a run that completes starts the count again.
         await h.Owner.DisposeAsync();
 
         var third = await run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 
-        (third.Outcome, third.ConsecutiveFailures, third.RepositoryId, other.IsLockHeld).ShouldBe((RepoRunOutcome.Completed, 0, h.Owner.RepositoryId, true));
+        (third.Outcome, third.ConsecutiveFailures, third.RepositoryId, other.IsLockHeld)
+            .ShouldBe((FileRepoRunOutcome.Completed, 0, h.Owner.RepositoryId, true));
         reports.Results.ShouldBe([first, second, third]);
         run.LastRun.ShouldBeSameAs(third);
     }
@@ -90,11 +91,11 @@ public sealed class RepoHousekeepingContractTests
 
         var result = await CallAsync(h, RepoRunCutOff.None);
 
-        (result.Outcome, result.Steps, result.ConsecutiveFailures).ShouldBe((RepoRunOutcome.Failed, null, 1));
+        (result.Outcome, result.Steps, result.ConsecutiveFailures).ShouldBe((FileRepoRunOutcome.Failed, null, 1));
         result.Failure.ShouldBeOfType<SimulatedCrashException>();
 
         h.Run.StepHook = null;
-        (await CallAsync(h, RepoRunCutOff.None)).Outcome.ShouldBe(RepoRunOutcome.Completed);
+        (await CallAsync(h, RepoRunCutOff.None)).Outcome.ShouldBe(FileRepoRunOutcome.Completed);
     }
 
     [TestMethod]
@@ -115,14 +116,14 @@ public sealed class RepoHousekeepingContractTests
         var result = await CallAsync(h, h.Due);
 
         (result.Outcome, result.UnreadableInputFile, result.ConsecutiveFailures, h.Owner.IsLockHeld, h.WhereIs(deleted))
-            .ShouldBe((RepoRunOutcome.Failed, JournalFileName.Segment(1), 1, true, "files"));
+            .ShouldBe((FileRepoRunOutcome.Failed, "journal/0000000001.log", 1, true, "files"));
         result.Failure.ShouldBeOfType<FileNotFoundException>();
 
         File.Move(aside, segment.PathExport);
 
         var next = await CallAsync(h, h.Due);
 
-        (next.Outcome, next.FilesRemoved, next.UnreadableInputFile, next.ConsecutiveFailures).ShouldBe((RepoRunOutcome.Completed, 1, null, 0));
+        (next.Outcome, next.FilesRemoved, next.UnreadableInputFile, next.ConsecutiveFailures).ShouldBe((FileRepoRunOutcome.Completed, 1, null, 0));
     }
 
     [TestMethod]
@@ -147,14 +148,14 @@ public sealed class RepoHousekeepingContractTests
         var result = await CallAsync(h, h.Due);
 
         (result.Outcome, result.UnreadableInputFile, result.ConsecutiveFailures, h.Owner.IsLockHeld, h.WhereIs(deleted))
-            .ShouldBe((RepoRunOutcome.OwnershipLost, null, 1, false, "files"));
+            .ShouldBe((FileRepoRunOutcome.OwnershipLost, null, 1, false, "files"));
 
         File.Move(aside, segment.PathExport);
         h.Run.StepHook = null;
 
         var next = await CallAsync(h, h.Due);
 
-        (next.Outcome, next.FilesRemoved, next.ConsecutiveFailures).ShouldBe((RepoRunOutcome.Completed, 1, 0));
+        (next.Outcome, next.FilesRemoved, next.ConsecutiveFailures).ShouldBe((FileRepoRunOutcome.Completed, 1, 0));
     }
 
     // Overlap
@@ -178,7 +179,7 @@ public sealed class RepoHousekeepingContractTests
 
         var (firstResult, secondResult) = (await first.WaitAsync(Timeout), await second.WaitAsync(Timeout));
 
-        (firstResult.Outcome, secondResult.Outcome).ShouldBe((RepoRunOutcome.Completed, RepoRunOutcome.Completed));
+        (firstResult.Outcome, secondResult.Outcome).ShouldBe((FileRepoRunOutcome.Completed, FileRepoRunOutcome.Completed));
         reports.Results.ShouldBe([firstResult, secondResult], ignoreOrder: true);
         h.Run.LastRun.ShouldBeSameAs(secondResult);
     }
@@ -205,9 +206,9 @@ public sealed class RepoHousekeepingContractTests
 
         results[2].ShouldBeSameAs(results[1]);
         reports.Results.ShouldBe([results[0], results[1], results[3]], ignoreOrder: true);
-        results.ShouldAllBe(result => result.Outcome == RepoRunOutcome.Completed);
+        results.ShouldAllBe(result => result.Outcome == FileRepoRunOutcome.Completed);
         steps.Count(step => step == RepoHousekeepingStep.CheckedAndFinished).ShouldBe(3);
-        (results[1].RemovalCutoff, results[3].RemovalCutoff).ShouldBe((h.Due, RepoRunCutOff.None));
+        (results[1].CutOff, results[3].CutOff).ShouldBe((h.Due, RepoRunCutOff.None));
     }
 
     [TestMethod]
@@ -228,7 +229,7 @@ public sealed class RepoHousekeepingContractTests
         gate.Open();
 
         (await steps.WaitAsync(Timeout)).Outcome.ShouldBe(RepoRunStepsOutcome.Completed);
-        (await call.WaitAsync(Timeout)).Outcome.ShouldBe(RepoRunOutcome.Completed);
+        (await call.WaitAsync(Timeout)).Outcome.ShouldBe(FileRepoRunOutcome.Completed);
     }
 
     [TestMethod]
@@ -262,7 +263,8 @@ public sealed class RepoHousekeepingContractTests
         var scheduledResult = (await scheduled.WaitAsync(Timeout)).ShouldNotBeNull();
         var waitingResult = await waiting.WaitAsync(Timeout);
 
-        (scheduledResult.Trigger, scheduledResult.Outcome, waitingResult.Outcome).ShouldBe((RepoRunTrigger.Scheduled, RepoRunOutcome.Completed, RepoRunOutcome.Completed));
+        (scheduledResult.Trigger, scheduledResult.Outcome, waitingResult.Outcome)
+            .ShouldBe((FileRepoRunTrigger.Scheduled, FileRepoRunOutcome.Completed, FileRepoRunOutcome.Completed));
         reports.Results.ShouldBe([called, scheduledResult, waitingResult], ignoreOrder: true);
     }
 
@@ -276,7 +278,8 @@ public sealed class RepoHousekeepingContractTests
 
         var result = (await h.Run.TryRunScheduledAsync().WaitAsync(Timeout)).ShouldNotBeNull();
 
-        (result.Outcome, result.Trigger, result.ConsecutiveFailures, h.Owner.IsLockHeld).ShouldBe((RepoRunOutcome.NotOwner, RepoRunTrigger.Scheduled, 0, false));
+        (result.Outcome, result.Trigger, result.ConsecutiveFailures, h.Owner.IsLockHeld)
+            .ShouldBe((FileRepoRunOutcome.NotOwner, FileRepoRunTrigger.Scheduled, 0, false));
         (result.Steps.ShouldNotBeNull().HasEntered, result.Duration).ShouldBe((false, TimeSpan.Zero));
         result.UnconsumedJournalLength.ShouldNotBeNull();
         h.Run.LastRun.ShouldBeSameAs(result);
@@ -286,7 +289,29 @@ public sealed class RepoHousekeepingContractTests
         await using var other = h.Owners.NewOwner();
         var never = (await new RepoHousekeeping(other, h.Time).TryRunScheduledAsync().WaitAsync(Timeout)).ShouldNotBeNull();
 
-        (never.Outcome, never.UnconsumedJournalLength, never.RepositoryId).ShouldBe((RepoRunOutcome.NotOwner, null, Guid.Empty));
+        (never.Outcome, never.UnconsumedJournalLength, never.RepositoryId).ShouldBe((FileRepoRunOutcome.NotOwner, null, Guid.Empty));
+    }
+
+    [TestMethod]
+    public async Task Run_ThatDoesNotEnterItsSteps_OnAnInstanceWithAResolver_DidNotReachTheResolution_AndWithoutOne_HasNoResolver()
+    {
+        await using var h = await RepoHousekeepingTestHarness.CreateAsync(resolver: new TestFileResolver());
+
+        RepoOwnerTestHarness.FailHealthCheck(h.Owner);
+
+        var result = (await h.Run.TryRunScheduledAsync().WaitAsync(Timeout)).ShouldNotBeNull();
+
+        // Not None, which says that the run resolved something.
+        (result.Outcome, result.Steps.ShouldNotBeNull().HasEntered, result.ResolutionSkipped)
+            .ShouldBe((FileRepoRunOutcome.NotOwner, false, ResolutionSkipReason.NotReached));
+
+        await using var without = await CreateAsync();
+
+        RepoOwnerTestHarness.FailHealthCheck(without.Owner);
+
+        var none = (await without.Run.TryRunScheduledAsync().WaitAsync(Timeout)).ShouldNotBeNull();
+
+        (none.Outcome, none.ResolutionSkipped).ShouldBe((FileRepoRunOutcome.NotOwner, ResolutionSkipReason.NoResolver));
     }
 
     [TestMethod]
@@ -314,7 +339,7 @@ public sealed class RepoHousekeepingContractTests
         var reports = new Reports(h.Owner);
         var deleted = h.CreateFile();
         using var cancellation = new CancellationTokenSource();
-        Task<RepoRunResult>? call = null;
+        Task<FileRepoRunResult>? call = null;
 
         await h.CommittedAsync(adds: 0, deleted);
         h.Time.Advance(2 * Second);
@@ -336,7 +361,7 @@ public sealed class RepoHousekeepingContractTests
 
         var result = reports.Results.ShouldHaveSingleItem();
 
-        (result.Outcome, result.Failure, result.ConsecutiveFailures).ShouldBe((RepoRunOutcome.Canceled, null, 1));
+        (result.Outcome, result.Failure, result.ConsecutiveFailures).ShouldBe((FileRepoRunOutcome.Canceled, null, 1));
         result.Steps.ShouldNotBeNull().HasCut.ShouldBeTrue();
         h.Run.LastRun.ShouldBeSameAs(result);
 
@@ -349,7 +374,7 @@ public sealed class RepoHousekeepingContractTests
 
         var next = await CallAsync(h, h.Due);
 
-        (next.Outcome, next.FilesRemoved, next.ConsecutiveFailures, next.UnconsumedJournalLength).ShouldBe((RepoRunOutcome.Completed, 1, 0, 0));
+        (next.Outcome, next.FilesRemoved, next.ConsecutiveFailures, next.UnconsumedJournalLength).ShouldBe((FileRepoRunOutcome.Completed, 1, 0, 0));
     }
 
     [TestMethod]
@@ -374,7 +399,7 @@ public sealed class RepoHousekeepingContractTests
         var result = await first.WaitAsync(Timeout);
 
         // Wait for any turn that would follow: a call made now takes the turn after it.
-        (await CallAsync(h, RepoRunCutOff.None)).Outcome.ShouldBe(RepoRunOutcome.Completed);
+        (await CallAsync(h, RepoRunCutOff.None)).Outcome.ShouldBe(FileRepoRunOutcome.Completed);
 
         reports.Results.Count.ShouldBe(2);
         reports.Results[0].ShouldBeSameAs(result);
@@ -408,7 +433,7 @@ public sealed class RepoHousekeepingContractTests
         var staying = h.Run.RunAsync(h.Due);
 
         firstGate.Open();
-        (await first.WaitAsync(Timeout)).Outcome.ShouldBe(RepoRunOutcome.Completed);
+        (await first.WaitAsync(Timeout)).Outcome.ShouldBe(FileRepoRunOutcome.Completed);
 
         // One of them leaves while their run is inside its steps. The other's run is not cancelled.
         secondGate.WaitUntilReached();
@@ -420,7 +445,7 @@ public sealed class RepoHousekeepingContractTests
 
         var result = await staying.WaitAsync(Timeout);
 
-        (result.Outcome, result.FilesRemoved, h.WhereIs(deleted)).ShouldBe((RepoRunOutcome.Completed, 1, "gone"));
+        (result.Outcome, result.FilesRemoved, h.WhereIs(deleted)).ShouldBe((FileRepoRunOutcome.Completed, 1, "gone"));
         reports.Results.Count.ShouldBe(2);
     }
 
@@ -433,7 +458,7 @@ public sealed class RepoHousekeepingContractTests
         var gate = new RepoOwnerTestHarness.Gate();
         using var firstLeaves = new CancellationTokenSource();
         using var secondLeaves = new CancellationTokenSource();
-        Task<RepoRunResult>[] calls = [];
+        Task<FileRepoRunResult>[] calls = [];
         int entered = 0;
         int cuts = 0;
 
@@ -468,9 +493,9 @@ public sealed class RepoHousekeepingContractTests
         await Should.ThrowAsync<OperationCanceledException>(calls[2].WaitAsync(Timeout));
         await reports.WaitForAsync(2);
 
-        var canceled = reports.Results.Single(result => result.Outcome is not RepoRunOutcome.Completed);
+        var canceled = reports.Results.Single(result => result.Outcome is not FileRepoRunOutcome.Completed);
 
-        (canceled.Outcome, canceled.Steps!.HasCut, h.WhereIs(deleted)).ShouldBe((RepoRunOutcome.Canceled, true, "files"));
+        (canceled.Outcome, canceled.Steps!.HasCut, h.WhereIs(deleted)).ShouldBe((FileRepoRunOutcome.Canceled, true, "files"));
         h.Run.LastRun.ShouldBeSameAs(canceled);
     }
 
@@ -499,7 +524,7 @@ public sealed class RepoHousekeepingContractTests
         var result = await first.WaitAsync(Timeout);
         await dispose.WaitAsync(Timeout);
 
-        (result.Outcome, result.ConsecutiveFailures, h.WhereIs(deleted)).ShouldBe((RepoRunOutcome.Disposed, 0, "files"));
+        (result.Outcome, result.ConsecutiveFailures, h.WhereIs(deleted)).ShouldBe((FileRepoRunOutcome.Disposed, 0, "files"));
         await Should.ThrowAsync<ObjectDisposedException>(waiting.WaitAsync(Timeout));
 
         // A call after the dispose throws at once.
@@ -515,8 +540,8 @@ public sealed class RepoHousekeepingContractTests
     public async Task Event_IsRaisedOnceTheRunHasGivenUpItsExclusion_AndACallFromItsHandlerIsAnOrdinaryOne()
     {
         await using var h = await CreateAsync();
-        var seen = new List<(RepoRunResult Result, RepoRunEntry Entry, bool IsLastRun)>();
-        RepoRunResult? nested = null;
+        var seen = new List<(FileRepoRunResult Result, RepoRunEntry Entry, bool IsLastRun)>();
+        FileRepoRunResult? nested = null;
         int handled = 0;
 
         h.Owner.Events.HousekeepingRunCompleted = result =>
@@ -535,7 +560,7 @@ public sealed class RepoHousekeepingContractTests
         var result = await CallAsync(h, RepoRunCutOff.None);
 
         // The nested run was made and reported from inside the handler, before the caller of the first was given its result.
-        nested.ShouldNotBeNull().Outcome.ShouldBe(RepoRunOutcome.Completed);
+        nested.ShouldNotBeNull().Outcome.ShouldBe(FileRepoRunOutcome.Completed);
         seen.ShouldBe([(result, RepoRunEntry.Entered, true), (nested, RepoRunEntry.Entered, true)]);
         h.Run.LastRun.ShouldBeSameAs(nested);
     }
@@ -549,7 +574,7 @@ public sealed class RepoHousekeepingContractTests
 
         var result = await CallAsync(h, RepoRunCutOff.None);
 
-        (result.Outcome, h.Owner.IsDisposed).ShouldBe((RepoRunOutcome.Completed, true));
+        (result.Outcome, h.Owner.IsDisposed).ShouldBe((FileRepoRunOutcome.Completed, true));
     }
 
     // What the instance counts
@@ -587,7 +612,7 @@ public sealed class RepoHousekeepingContractTests
         var crashed = await CallAsync(h, RepoRunCutOff.None);
         HoldGroups(h.Owner, newer);
 
-        (crashed.Outcome, crashed.StuckFileCount, crashed.OldestStuckRuns).ShouldBe((RepoRunOutcome.Failed, 1, 2));
+        (crashed.Outcome, crashed.StuckFileCount, crashed.OldestStuckRuns).ShouldBe((FileRepoRunOutcome.Failed, 1, 2));
         crashed.Failure.ShouldBeOfType<SimulatedCrashException>();
 
         // A new session of the same instance goes on counting.
@@ -637,13 +662,13 @@ public sealed class RepoHousekeepingContractTests
 
             var done = await new RepoHousekeeping(other, h.Time).RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 
-            (done.Outcome, done.FilesRemoved, done.StuckFileCount, h.WhereIs(file)).ShouldBe((RepoRunOutcome.Completed, 1, 0, "gone"));
+            (done.Outcome, done.FilesRemoved, done.StuckFileCount, h.WhereIs(file)).ShouldBe((FileRepoRunOutcome.Completed, 1, 0, "gone"));
         }
 
         // Its next session finds a carry with no work. No run goes through a deletion, and none has to for the count to be right.
         var second = await CallAsync(h, RepoRunCutOff.None);
 
-        (second.Outcome, second.StuckFileCount, second.OldestStuckRuns).ShouldBe((RepoRunOutcome.Completed, 0, 0));
+        (second.Outcome, second.StuckFileCount, second.OldestStuckRuns).ShouldBe((FileRepoRunOutcome.Completed, 0, 0));
         second.Steps.ShouldNotBeNull().HasCut.ShouldBeFalse();
     }
 
@@ -666,7 +691,7 @@ public sealed class RepoHousekeepingContractTests
 
         var first = await CallAsync(h, RepoRunCutOff.None);
 
-        (first.Outcome, first.LateCommitsFailed).ShouldBe((RepoRunOutcome.Completed, 1));
+        (first.Outcome, first.LateCommitsFailed).ShouldBe((FileRepoRunOutcome.Completed, 1));
         (await CallAsync(h, RepoRunCutOff.None)).LateCommitsFailed.ShouldBe(0);
     }
 
@@ -712,7 +737,7 @@ public sealed class RepoHousekeepingContractTests
         // Without a cut-off no deletion is due.
         var held = await CallAsync(h, RepoRunCutOff.None);
 
-        (held.FilesRemoved, held.DeletionDaysWaiting, held.OldestDeletionDayWaiting).ShouldBe((0, 2, h.Today.AddDays(-2)));
+        (held.FilesRemoved, held.DeletionDaysWaiting, held.OldestDeletionDayWaiting).ShouldBe((0, 2, DateOnly.FromDateTime(h.Today.AddDays(-2))));
 
         var released = await CallAsync(h, h.Due);
 
@@ -750,7 +775,7 @@ public sealed class RepoHousekeepingContractTests
             status => status.BeganTimestamp.ShouldBe(entered));
     }
 
-    private static Task<RepoRunResult> CallAsync(RepoHousekeepingTestHarness h, RepoRunCutOff cutOff) => h.Run.RunAsync(cutOff).WaitAsync(Timeout);
+    private static Task<FileRepoRunResult> CallAsync(RepoHousekeepingTestHarness h, RepoRunCutOff cutOff) => h.Run.RunAsync(cutOff).WaitAsync(Timeout);
 
     // The length of the lines of a segment on disk, past its header.
     private static long LineLength(RepoHousekeepingTestHarness h, long segment)
@@ -776,11 +801,11 @@ public sealed class RepoHousekeepingContractTests
     // The results that a run hands to the event, in order.
     private sealed class Reports
     {
-        private readonly List<RepoRunResult> _results = [];
+        private readonly List<FileRepoRunResult> _results = [];
 
         public Reports(RepoOwner owner) => owner.Events.HousekeepingRunCompleted = Add;
 
-        public List<RepoRunResult> Results
+        public List<FileRepoRunResult> Results
         {
             get {
                 lock (_results)
@@ -790,7 +815,7 @@ public sealed class RepoHousekeepingContractTests
 
         public Task WaitForAsync(int count) => RepoOwnerTestHarness.WaitUntilAsync(() => Results.Count >= count);
 
-        private void Add(RepoRunResult result)
+        private void Add(FileRepoRunResult result)
         {
             lock (_results)
                 _results.Add(result);

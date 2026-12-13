@@ -188,7 +188,7 @@ public sealed class RepoHousekeepingScheduleTests
         await f.AdvanceAsync(Tick);
         var run = f.Results.ShouldHaveSingleItem();
 
-        (run.Trigger, run.Outcome, run.Overran, run.ConsecutiveFailures).ShouldBe((RepoRunTrigger.Scheduled, RepoRunOutcome.Completed, false, 0));
+        (run.Trigger, run.Outcome, run.Overran, run.ConsecutiveFailures).ShouldBe((FileRepoRunTrigger.Scheduled, FileRepoRunOutcome.Completed, false, 0));
         RepoLastRunFile.Read(f.Repo.Layout.LastRunFilePath, f.Time.UtcNow).ShouldBe(Start + Settling);
 
         // It found nothing to consume and nothing to try again: nothing is due until something changes, and nothing fires.
@@ -276,7 +276,7 @@ public sealed class RepoHousekeepingScheduleTests
         f.Results.Count.ShouldBe(2);
         var run = f.Results[^1];
 
-        (run.Outcome, run.Steps!.Committed, run.NextRunDue).ShouldBe((RepoRunOutcome.Completed, 2, null));
+        (run.Outcome, run.Steps!.Committed, run.NextRunDue).ShouldBe((FileRepoRunOutcome.Completed, 2, null));
     }
 
     [TestMethod]
@@ -317,14 +317,14 @@ public sealed class RepoHousekeepingScheduleTests
             var run = f.Results[^1];
             var backoff = TimeSpan.FromMinutes(backoffMinutes[i]);
 
-            (run.Outcome, run.ConsecutiveFailures).ShouldBe((RepoRunOutcome.Failed, i + 1));
+            (run.Outcome, run.ConsecutiveFailures).ShouldBe((FileRepoRunOutcome.Failed, i + 1));
             ShouldBeSpread(run.NextRunDue, f.Time.UtcNow, backoff);
         }
 
         // A run that completes starts the backoff again: the next run that fails is one interval behind.
         f.Run.StepHook = null;
         await f.AdvanceToNextRunAsync();
-        (f.Results[^1].Outcome, f.Results[^1].NextRunDue).ShouldBe((RepoRunOutcome.Completed, null));
+        (f.Results[^1].Outcome, f.Results[^1].NextRunDue).ShouldBe((FileRepoRunOutcome.Completed, null));
 
         f.Run.StepHook = (step, _) =>
         {
@@ -337,7 +337,7 @@ public sealed class RepoHousekeepingScheduleTests
 
         // What the steps did not expect is a failure as well, and nothing of it reaches the scheduler.
         var failed = f.Results[^1];
-        (failed.Outcome, failed.ConsecutiveFailures).ShouldBe((RepoRunOutcome.Failed, 1));
+        (failed.Outcome, failed.ConsecutiveFailures).ShouldBe((FileRepoRunOutcome.Failed, 1));
         ShouldBeSpread(failed.NextRunDue, f.Time.UtcNow, TimeSpan.FromMinutes(1));
     }
 
@@ -354,7 +354,7 @@ public sealed class RepoHousekeepingScheduleTests
         };
 
         await f.AdvanceToNextRunAsync();
-        f.Results[^1].Outcome.ShouldBe(RepoRunOutcome.Failed);
+        f.Results[^1].Outcome.ShouldBe(FileRepoRunOutcome.Failed);
 
         // A called run whose only caller leaves between two steps.
         fails = false;
@@ -376,7 +376,7 @@ public sealed class RepoHousekeepingScheduleTests
         await RepoOwnerTestHarness.WaitUntilAsync(() => f.Results.Count is 2);
 
         var canceled = f.Results[^1];
-        canceled.Outcome.ShouldBe(RepoRunOutcome.Canceled);
+        canceled.Outcome.ShouldBe(FileRepoRunOutcome.Canceled);
         ShouldBeSpread(canceled.NextRunDue, f.Time.UtcNow, Interval);
 
         // The next run that fails is the second in a row for the backoff: two intervals, where a cancelled run that counted would make it four.
@@ -414,7 +414,7 @@ public sealed class RepoHousekeepingScheduleTests
 
         var backedOffUntil = f.Results[^1].NextRunDue.ShouldNotBeNull();
 
-        (f.Results[^1].Outcome, f.Results[^1].ConsecutiveFailures).ShouldBe((RepoRunOutcome.Failed, 3));
+        (f.Results[^1].Outcome, f.Results[^1].ConsecutiveFailures).ShouldBe((FileRepoRunOutcome.Failed, 3));
         backedOffUntil.ShouldBeGreaterThanOrEqualTo(f.Time.UtcNow + (Interval * 4));
 
         // A commit under AtCommit that left something would bring a run at once.
@@ -444,7 +444,7 @@ public sealed class RepoHousekeepingScheduleTests
         await Should.ThrowAsync<OperationCanceledException>(() => call);
         await RepoOwnerTestHarness.WaitUntilAsync(() => f.Results.Count is 4);
 
-        (f.Results[^1].Outcome, f.Results[^1].NextRunDue, f.Run.NextRunDue).ShouldBe((RepoRunOutcome.Canceled, backedOffUntil, backedOffUntil));
+        (f.Results[^1].Outcome, f.Results[^1].NextRunDue, f.Run.NextRunDue).ShouldBe((FileRepoRunOutcome.Canceled, backedOffUntil, backedOffUntil));
     }
 
     [TestMethod]
@@ -473,7 +473,7 @@ public sealed class RepoHousekeepingScheduleTests
         f.Results.Count.ShouldBe(2);
         var run = f.Results[^1];
 
-        (run.Outcome, run.Steps!.EndedOverAge).ShouldBe((RepoRunOutcome.Completed, 1));
+        (run.Outcome, run.Steps!.EndedOverAge).ShouldBe((FileRepoRunOutcome.Completed, 1));
         transaction.Journal.ShouldNotBeNull().State.ShouldBe(JournalTransactionState.Lost);
     }
 
@@ -506,7 +506,7 @@ public sealed class RepoHousekeepingScheduleTests
         await f.AdvanceAsync(Settling);
 
         var run = f.Results.ShouldHaveSingleItem();
-        run.Outcome.ShouldBe(RepoRunOutcome.Completed);
+        run.Outcome.ShouldBe(FileRepoRunOutcome.Completed);
 
         if (rule is "Manual")
             run.NextRunDue.ShouldBeNull();
@@ -581,7 +581,7 @@ public sealed class RepoHousekeepingScheduleTests
         await AdvanceAsync(h, Settling);
         var first = h.Run.LastRun.ShouldNotBeNull();
 
-        first.Outcome.ShouldBe(RepoRunOutcome.Completed);
+        first.Outcome.ShouldBe(FileRepoRunOutcome.Completed);
         resolver?.Calls.ShouldBeEmpty();
 
         if (!hasResolver)
@@ -591,7 +591,7 @@ public sealed class RepoHousekeepingScheduleTests
             return;
         }
 
-        (first.ResolutionSkipped, first.Steps!.NextLostFileDueIn).ShouldBe((RepoResolutionSkipReason.NothingDue, oldEnoughAt - h.Time.UtcNow));
+        (first.ResolutionSkipped, first.Steps!.NextLostFileDueIn).ShouldBe((ResolutionSkipReason.NothingDue, oldEnoughAt - h.Time.UtcNow));
         first.NextRunDue.ShouldNotBeNull().ShouldBeInRange(oldEnoughAt, oldEnoughAt + Second);
 
         // Not a moment sooner: the run that is made then resolves it.
@@ -616,7 +616,7 @@ public sealed class RepoHousekeepingScheduleTests
         await AdvanceAsync(h, Settling);
         var first = h.Run.LastRun.ShouldNotBeNull();
 
-        (first.Outcome, first.ResolutionSkipped, first.ConsecutiveFailures).ShouldBe((RepoRunOutcome.Completed, RepoResolutionSkipReason.ResolverFailed, 0));
+        (first.Outcome, first.ResolutionSkipped, first.ConsecutiveFailures).ShouldBe((FileRepoRunOutcome.Completed, ResolutionSkipReason.ResolverFailed, 0));
         ShouldBeSpread(first.NextRunDue, h.Time.UtcNow, Interval);
 
         // The run completed, so a second failure of the resolver doubles nothing.
@@ -646,7 +646,8 @@ public sealed class RepoHousekeepingScheduleTests
         await AdvanceAsync(h, Settling);
         var run = h.Run.LastRun.ShouldNotBeNull();
 
-        (run.Outcome, run.ResolutionSkipped, run.Steps!.LostFilesWaiting, resolver.Calls.Count).ShouldBe((RepoRunOutcome.Completed, RepoResolutionSkipReason.Waiting, 1, 0));
+        (run.Outcome, run.ResolutionSkipped, run.Steps!.LostFilesWaiting, resolver.Calls.Count)
+            .ShouldBe((FileRepoRunOutcome.Completed, ResolutionSkipReason.Waiting, 1, 0));
         ShouldBeSpread(run.NextRunDue, h.Time.UtcNow, Interval);
     }
 
@@ -662,7 +663,7 @@ public sealed class RepoHousekeepingScheduleTests
         await AdvanceAsync(h, Settling);
         var first = h.Run.LastRun.ShouldNotBeNull();
 
-        (first.Outcome, first.Steps!.TouchedGroups.GroupsNotReached, first.ConsecutiveFailures).ShouldBe((RepoRunOutcome.Completed, 1, 0));
+        (first.Outcome, first.Steps!.TouchedGroups.GroupsNotReached, first.ConsecutiveFailures).ShouldBe((FileRepoRunOutcome.Completed, 1, 0));
         ShouldBeSpread(first.NextRunDue, h.Time.UtcNow, Interval);
 
         // The next run looks at the group, removes the touch, and has nothing left that a run is due for.
@@ -750,7 +751,7 @@ public sealed class RepoHousekeepingScheduleTests
         await f.AdvanceToNextRunAsync();
 
         var notOwner = f.Results[^1];
-        (notOwner.Outcome, notOwner.ConsecutiveFailures, notOwner.NextRunDue, f.Owner.IsLockHeld).ShouldBe((RepoRunOutcome.NotOwner, 0, null, false));
+        (notOwner.Outcome, notOwner.ConsecutiveFailures, notOwner.NextRunDue, f.Owner.IsLockHeld).ShouldBe((FileRepoRunOutcome.NotOwner, 0, null, false));
 
         // It keeps its due time and makes no run: a scheduled run never takes the lock. The look at the staged transactions that the commit set
         // comes, and finds the session ended.
@@ -763,7 +764,7 @@ public sealed class RepoHousekeepingScheduleTests
         f.Run.NextRunDue.ShouldBe(f.Time.UtcNow + Settling);
 
         await f.AdvanceAsync(Settling);
-        (f.Results[^1].Outcome, f.Results[^1].Steps!.Committed).ShouldBe((RepoRunOutcome.Completed, 1));
+        (f.Results[^1].Outcome, f.Results[^1].Steps!.Committed).ShouldBe((FileRepoRunOutcome.Completed, 1));
     }
 
     [TestMethod]
@@ -814,7 +815,7 @@ public sealed class RepoHousekeepingScheduleTests
 
         var result = await call;
 
-        (result.Trigger, result.Outcome).ShouldBe((RepoRunTrigger.Called, RepoRunOutcome.Completed));
+        (result.Trigger, result.Outcome).ShouldBe((FileRepoRunTrigger.Called, FileRepoRunOutcome.Completed));
         ShouldBeSpread(result.NextRunDue, f.Time.UtcNow, Interval);
         f.Run.NextRunDue.ShouldBe(result.NextRunDue);
         f.Results.ShouldBe([result]);
@@ -926,7 +927,7 @@ public sealed class RepoHousekeepingScheduleTests
             await RepoOwnerTestHarness.WaitUntilAsync(() => scheduler.ActiveRunCount is 0 && fixtures.All(f => f.Results.Count is 1));
 
             for (int i = 0; i < fixtures.Count; i++)
-                (fixtures[i].Results[0].Outcome, fixtures[i].Results[0].Overran).ShouldBe((RepoRunOutcome.Completed, i != first));
+                (fixtures[i].Results[0].Outcome, fixtures[i].Results[0].Overran).ShouldBe((FileRepoRunOutcome.Completed, i != first));
         }
         finally
         {
@@ -968,16 +969,21 @@ public sealed class RepoHousekeepingScheduleTests
 
         // Under either schedule: the report needs no run.
         await using var owner = repo.NewOwner();
-        var reports = new List<RepoHousekeepingOverdue>();
+        var reports = new List<RepoHousekeepingOverdueInfo>();
         owner.Events.HousekeepingOverdue += reports.Add;
 
         await owner.OpenAsync(create: false);
         owner.Events.RaiseQueued();
 
         if (isOverdue)
-            reports.ShouldBe([new RepoHousekeepingOverdue(RepoHousekeepingOverdueReason.LastRunTooOld, lastRun, null)]);
+        {
+            reports.Select(r => (r.Reason, r.LastCompletedRun, r.UnconsumedJournalLength))
+                .ShouldBe([(RepoHousekeepingOverdueReason.LastRunTooOld, lastRun, null)]);
+        }
         else
+        {
             reports.ShouldBeEmpty();
+        }
     }
 
     [TestMethod]
@@ -987,7 +993,7 @@ public sealed class RepoHousekeepingScheduleTests
         var repo = new RepoOwnerTestHarness();
         await using var owner = repo.NewOwner(journal: new JournalEngineOptions { DeletionSpillThreshold = 1 });
         var housekeeping = new RepoHousekeeping(owner, repo.Time);
-        var reports = new List<RepoHousekeepingOverdue>();
+        var reports = new List<RepoHousekeepingOverdueInfo>();
         owner.Events.HousekeepingOverdue += reports.Add;
 
         await owner.OpenAsync(create: true);
@@ -1010,7 +1016,7 @@ public sealed class RepoHousekeepingScheduleTests
         owner.NoteRunDue(RepoRunDue.LeftByOperation);
         owner.Events.RaiseQueued();
 
-        reports.ShouldBe([new RepoHousekeepingOverdue(RepoHousekeepingOverdueReason.JournalTooLong, null, length)]);
+        reports.Select(r => (r.Reason, r.LastCompletedRun, r.UnconsumedJournalLength)).ShouldBe([(RepoHousekeepingOverdueReason.JournalTooLong, null, length)]);
         repo.Time.Advance(TimeSpan.FromDays(8));
         (housekeeping.LastRun, housekeeping.NextRunDue).ShouldBe((null, null));
 
@@ -1121,8 +1127,8 @@ public sealed class RepoHousekeepingScheduleTests
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly Lock _sync = new();
-        private readonly List<RepoRunResult> _results = [];
-        private readonly List<RepoHousekeepingOverdue> _overdue = [];
+        private readonly List<FileRepoRunResult> _results = [];
+        private readonly List<RepoHousekeepingOverdueInfo> _overdue = [];
 
         private Fixture(RepoOwnerTestHarness repo, RepoOwner owner, RepoHousekeepingScheduler scheduler)
         {
@@ -1157,7 +1163,7 @@ public sealed class RepoHousekeepingScheduleTests
 
         public ManualTimeProvider Time => Repo.Time;
 
-        public List<RepoRunResult> Results
+        public List<FileRepoRunResult> Results
         {
             get {
                 lock (_sync)
@@ -1165,7 +1171,7 @@ public sealed class RepoHousekeepingScheduleTests
             }
         }
 
-        public List<RepoHousekeepingOverdue> Overdue
+        public List<RepoHousekeepingOverdueInfo> Overdue
         {
             get {
                 lock (_sync)

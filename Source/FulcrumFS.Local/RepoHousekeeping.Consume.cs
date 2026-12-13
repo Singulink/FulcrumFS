@@ -160,9 +160,11 @@ internal sealed partial class RepoHousekeeping
             if (IsGone(ex, file))
                 return FileReading.Gone;
 
-            // A file that has to be read and cannot be is left where it is, and its lines are acted on by the run that can read it.
-            _owner.ReportUnreadableWaitingFile(name, ex);
+            // A file that has to be read and cannot be is left where it is, and its lines are acted on by the run that can read it. It is not
+            // damage: the result counts it and names the first, and nothing is reported.
             result.UnreadableWaitingFiles++;
+            result.NoteUnreadable(JournalDirectory.GetRelativePath(name), ex);
+
             return FileReading.Left;
         }
 
@@ -196,8 +198,9 @@ internal sealed partial class RepoHousekeeping
         {
             // What was done of it stays done, and what was carried from it stays carried: they are deletions that are not finished, whatever
             // becomes of the file. The run that can read it finds the first gone and passes over the second.
-            _owner.ReportUnreadableWaitingFile(name, ex);
             result.UnreadableWaitingFiles++;
+            result.NoteUnreadable(JournalDirectory.GetRelativePath(name), ex);
+
             return FileReading.Left;
         }
         finally
