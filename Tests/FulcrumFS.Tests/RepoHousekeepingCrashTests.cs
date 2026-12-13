@@ -34,8 +34,7 @@ public sealed class RepoHousekeepingCrashTests
         get {
             foreach (var step in Enum.GetValues<RepoHousekeepingStep>())
             {
-                // A step of a run that has nothing to consume, which this one always has.
-                if (step is not RepoHousekeepingStep.NothingToConsume)
+                if (IsReached(step))
                     yield return [step.ToString()];
             }
 
@@ -82,7 +81,7 @@ public sealed class RepoHousekeepingCrashTests
             var result = await h.RunToCompletionAsync(w.CutOff);
 
             // Every step of a run that cuts, and so every step at which the tests above interrupt it.
-            steps.Distinct().Order().ShouldBe(Enum.GetValues<RepoHousekeepingStep>().Where(s => s is not RepoHousekeepingStep.NothingToConsume).Order());
+            steps.Distinct().Order().ShouldBe(Enum.GetValues<RepoHousekeepingStep>().Where(IsReached).Order());
 
             // Each row of the table, once, with a rollback that is in progress at the cut among the transactions that are unfinished in memory.
             (result.Committed, result.RolledBackAfterReport, result.Ended, result.UnfinishedCarried, result.RollbacksUnfinished).ShouldBe((3, 1, 1, 3, 1));
@@ -110,6 +109,20 @@ public sealed class RepoHousekeepingCrashTests
             await h.DisposeAsync();
         }
     }
+
+    // Whether the run of this workload reaches a step. It always has something to consume. It has no resolver, so it makes no second step; it
+    // holds no lost file before the run, and the map built again after the reading takes the run's own lost files from what it holds in memory,
+    // so it opens none; and no lost file of it has all of its files deleted: RepoHousekeepingResolutionCrashTests interrupts those steps.
+    private static bool IsReached(RepoHousekeepingStep step) => step is not (
+        RepoHousekeepingStep.NothingToConsume or
+        RepoHousekeepingStep.LostListed or
+        RepoHousekeepingStep.LostFileRenamingFromAhead or
+        RepoHousekeepingStep.LostFileMapping or
+        RepoHousekeepingStep.LostFilesMapped or
+        RepoHousekeepingStep.LostFileResolving or
+        RepoHousekeepingStep.ResolutionMoving or
+        RepoHousekeepingStep.Resolved or
+        RepoHousekeepingStep.FlaggedLostFileDeleting);
 
     // Makes the workload, makes the run, which is interrupted at the specified point if one is given, moves the clock, lets the repository
     // settle, and returns what it holds then.

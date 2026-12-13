@@ -110,6 +110,12 @@ internal enum JournalStep
     /// A session start has entered the rollbacks and the lost transactions of its carry in memory, and has not removed a group yet.
     /// </summary>
     SessionEntered,
+
+    /// <summary>
+    /// The end of a resolution has moved the waiting file that holds its answers into place, and has not deleted the lost file yet. Raised with the
+    /// journal lock held, so the hook must not call into the journal. It is there for what a crash between the move and the deletion leaves.
+    /// </summary>
+    ResolutionMoved,
 }
 
 /// <summary>

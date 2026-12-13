@@ -389,9 +389,9 @@ internal sealed partial class RepoHousekeeping
                 _interesting.Add(id);
         }
 
-        // The directory of the lost files is listed only if the input holds a transaction whose lost files matter.
+        // The directory of the lost files is listed only if the input holds a transaction whose lost files matter. The listing counts them all.
         if (_interesting.Count > 0)
-            _directory.ListLostFiles(_lostListing, _interesting);
+            NoteLostCount(_directory.ListLostFiles(_lostListing, _interesting), _utcNow);
 
         foreach (var (id, status) in reader.Transactions)
         {
@@ -619,7 +619,7 @@ internal sealed partial class RepoHousekeeping
                         break;
 
                     case FileReading.Left:
-                        result.UnreadableLostFiles++;
+                        CountUnreadableLostFile(name);
                         isFileLeft = true;
                         break;
 
@@ -627,7 +627,7 @@ internal sealed partial class RepoHousekeeping
                         // No line of a damaged file is acted on as it stands. It stays a lost file, which the commit does not answer for:
                         // a resolution puts each of its well-formed lines to the database, which holds the commit.
                         _owner.ReportDamagedLostFile(name);
-                        result.DamagedLostFiles++;
+                        CountDamagedLostFile(name);
                         break;
 
                     default:

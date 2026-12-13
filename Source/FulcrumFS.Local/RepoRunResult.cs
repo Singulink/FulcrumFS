@@ -85,9 +85,20 @@ internal enum RepoRunTrigger
 internal enum RepoResolutionSkipReason
 {
     /// <summary>
-    /// The run resolved what it had to, or resolved something.
+    /// The run resolved something.
     /// </summary>
     None,
+
+    /// <summary>
+    /// The run did not come to resolve: it did not start, it stopped before its second step or inside it, or the instance has a backup policy.
+    /// </summary>
+    NotReached,
+
+    /// <summary>
+    /// Every lost file that was old enough waits: on a transaction that is still adding one of its files, on another lost file that is not old
+    /// enough, or for the next run, which a group that could not be looked at or a late commit that crossed the resolution leaves it to.
+    /// </summary>
+    Waiting,
 
     /// <summary>
     /// No lost file was old enough to be resolved.
@@ -258,61 +269,44 @@ internal sealed class RepoRunResult
     /// a lost file can list files that have gone since.
     /// </summary>
     /// <remarks>
-    /// SEAM (the plan's 5.6 and 7.1 step 2, slice B2): the resolution lists the directory of the lost files and sets it, with
-    /// <see cref="OldestLostFileAge"/>.
+    /// It is the last count of the instance: the run's own, made when it listed that directory or changed what is in it, or else the one of the
+    /// session start or the run before it. Only a run and a session start change what is in the directory.
     /// </remarks>
     public int LostFileCount { get; internal set; }
 
     /// <summary>
-    /// Gets or sets how long the oldest lost file has been lost, or <see langword="null"/> if there is none or it is not known.
+    /// Gets or sets how long the oldest lost file has been lost, or <see langword="null"/> if there is none or it is not known: by the time in its name
+    /// at the last count, and by the monotonic clock since.
     /// </summary>
-    /// <remarks>
-    /// SEAM (the plan's 5.6, slice B2): set with <see cref="LostFileCount"/>.
-    /// </remarks>
     public TimeSpan? OldestLostFileAge { get; internal set; }
 
     /// <summary>
-    /// Gets or sets why the run resolved no indeterminate file, if it resolved none.
+    /// Gets or sets why the run resolved no indeterminate file, if it resolved none: <see cref="RepoResolutionSkipReason.NoResolver"/> for an
+    /// instance without a resolver, and <see cref="RepoResolutionSkipReason.None"/> for one with a resolver if the run did not get to the step.
     /// </summary>
-    /// <remarks>
-    /// SEAM (the plan's 5.6 and 7.1 step 2, slice B2): the resolution sets it. Until the instance can have a resolver, every run says that it has
-    /// none.
-    /// </remarks>
-    public RepoResolutionSkipReason ResolutionSkipped { get; internal set; } = RepoResolutionSkipReason.NoResolver;
+    public RepoResolutionSkipReason ResolutionSkipped { get; internal set; }
 
     /// <summary>
-    /// Gets or sets the number of files the resolver kept in this run.
+    /// Gets the number of files the resolver kept in this run.
     /// </summary>
-    /// <remarks>
-    /// SEAM (the plan's 5.6, slice B2).
-    /// </remarks>
-    public int FilesResolvedKept { get; internal set; }
+    public int FilesResolvedKept => Steps?.FilesResolvedKept ?? 0;
 
     /// <summary>
-    /// Gets or sets the number of files the resolver deleted in this run.
+    /// Gets the number of files the resolver deleted in this run.
     /// </summary>
-    /// <remarks>
-    /// SEAM (the plan's 5.6, slice B2).
-    /// </remarks>
-    public int FilesResolvedDeleted { get; internal set; }
+    public int FilesResolvedDeleted => Steps?.FilesResolvedDeleted ?? 0;
 
     /// <summary>
-    /// Gets or sets the failure of the resolver in this run, if it threw or left an answer unspecified.
+    /// Gets the failure of the resolver in this run, if it threw, left an answer unspecified, gave one that is no answer, or said that it accepts
+    /// fewer than one file at a time.
     /// </summary>
-    /// <remarks>
-    /// SEAM (the plan's 5.6, slice B2).
-    /// </remarks>
-    public Exception? ResolverFailure { get; internal set; }
+    public Exception? ResolverFailure => Steps?.ResolverFailure;
 
     /// <summary>
-    /// Gets or sets how long the oldest open transaction that a lost file waits on has been open: a transaction that is still adding a file which a
-    /// lost file lists, so that the file is not asked about.
+    /// Gets how long the oldest open transaction that a lost file waits on has been open: a transaction that is still adding a file which a lost
+    /// file lists, so that the file is not asked about. <see langword="null"/> if no lost file waits on one.
     /// </summary>
-    /// <remarks>
-    /// SEAM (the plan's 5.6 and 16.2 item 5, slice B2): worked out from the map of unresolved files, against the set of files of unfinished
-    /// transactions, whose status carries when each transaction began (<see cref="JournalFileStatus.BeganTimestamp"/>).
-    /// </remarks>
-    public TimeSpan? OldestBlockingTransactionAge { get; internal set; }
+    public TimeSpan? OldestBlockingTransactionAge => Steps?.OldestBlockingTransactionAge;
 
     // Transactions.
 

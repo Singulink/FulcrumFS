@@ -103,3 +103,47 @@ internal enum JournalAttemptResult
     /// </summary>
     SessionEnded,
 }
+
+/// <summary>
+/// What became of a change that a run asked for in the directory of the lost files (see <see cref="JournalEngine.EndResolution"/>,
+/// <see cref="JournalEngine.DeleteLostFile"/> and <see cref="JournalEngine.RenameLostFile"/>).
+/// </summary>
+internal enum JournalLostFileChange
+{
+    /// <summary>
+    /// The change was made, with what belongs to it in memory.
+    /// </summary>
+    Made,
+
+    /// <summary>
+    /// A late commit is noted for the transaction, so the resolution changed nothing: the commit stands. The caller deletes the temporary file that
+    /// holds the answers.
+    /// </summary>
+    LateCommitNoted,
+
+    /// <summary>
+    /// The name that a file was to be moved to is taken, so nothing changed. The caller tries the next second.
+    /// </summary>
+    NameTaken,
+
+    /// <summary>
+    /// The file could not be moved or deleted for a reason that the caller does not take for a name that is taken, so nothing changed. For a move
+    /// the status of the move says why.
+    /// </summary>
+    Failed,
+
+    /// <summary>
+    /// The session has ended, so nothing changed.
+    /// </summary>
+    SessionEnded,
+}
+
+/// <summary>
+/// What the end of a resolution came to (see <see cref="JournalEngine.EndResolution"/>).
+/// </summary>
+/// <param name="Change">What became of it.</param>
+/// <param name="IsLostFileDeleted">Whether the lost file is gone once the waiting file was in place: it was deleted, it had gone, or its deletion
+/// only waits for something else to close its handle. A lost file that is left is resolved again by the next run, which writes the same lines
+/// again, and that is harmless.</param>
+/// <param name="Move">The outcome of the move of the waiting file, for <see cref="JournalLostFileChange.Failed"/>.</param>
+internal readonly record struct JournalResolutionEnd(JournalLostFileChange Change, bool IsLostFileDeleted = false, FileMoveResult Move = default);

@@ -371,6 +371,22 @@ internal sealed partial class RepoHousekeeping
         result.OldestStuckRuns = _stuckSince.Count > 0 ? _deletionRuns - _oldestStuckSince + 1 : 0;
 
         result.LateCommitsFailed = _journal.TakeLateCommitsFailed();
+        result.ResolutionSkipped = _resolver is null
+            ? RepoResolutionSkipReason.NoResolver
+            : result.Steps?.ResolutionSkipped ?? RepoResolutionSkipReason.NotReached;
+
+        // The run's own count, or the last count of the instance if the run made none: that of a session start or of the run before it. A
+        // session start that came after the run's steps does not replace what the run counted.
+        if (result.Steps is { HasCountedLostFiles: true } counted)
+        {
+            result.LostFileCount = counted.LostFileCount;
+            result.OldestLostFileAge = counted.LostFileCount > 0 ? counted.OldestLostFileAge : null;
+        }
+        else if (_owner.Events.TryGetLostFiles(out int lostFiles, out var oldestLostFileAge))
+        {
+            result.LostFileCount = lostFiles;
+            result.OldestLostFileAge = lostFiles > 0 ? oldestLostFileAge : null;
+        }
 
         if (_transactions is { } transactions)
         {

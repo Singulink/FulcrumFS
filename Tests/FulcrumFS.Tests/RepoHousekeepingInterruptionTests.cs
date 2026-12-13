@@ -76,7 +76,7 @@ public sealed class RepoHousekeepingInterruptionTests
 
     [TestMethod]
     [DataRow(nameof(RepoHousekeepingStep.TempCleared), nameof(RepoHousekeepingStep.CutOffWorkedOut), false)]
-    [DataRow(nameof(RepoHousekeepingStep.InputRead), nameof(RepoHousekeepingStep.InputRead), false)]
+    [DataRow(nameof(RepoHousekeepingStep.UnresolvedFilesMapped), nameof(RepoHousekeepingStep.UnresolvedFilesMapped), false)]
     [DataRow(nameof(RepoHousekeepingStep.DeletionsCarriedOut), nameof(RepoHousekeepingStep.DeletionsCarriedOut), true)]
     public async Task Run_ConfirmsOwnershipBeforeEachStep_AndStopsWhenItIsNotTheOwner(string lostAfterStep, string lastStep, bool wasCarriedOut)
     {

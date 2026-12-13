@@ -542,6 +542,97 @@ public sealed class RepoEventsTests
         warnings.ShouldBe([RepoEvents.IndeterminateFilesThreshold]);
     }
 
+    [TestMethod]
+    public async Task Warning_FromARunsCount_IsRaisedByTheRun_BeforeWhatIsQueued_WithTheLastFailureOfTheResolver()
+    {
+        var failure = new InvalidOperationException("The database is not there.");
+        var resolver = new TestFileResolver { SizeFailure = failure };
+        await using var h = await RepoHousekeepingTestHarness.CreateAsync(resolver: resolver);
+        var raised = new List<string>();
+        var warnings = new List<RepoIndeterminateFilesWarning>();
+
+        // The session start counted none. The lost files come afterwards, and are old enough, so a run with a resolver lists them.
+        for (int i = 0; i < RepoEvents.IndeterminateFilesThreshold; i++)
+            h.WriteLost(JournalTransactionId.Create(), h.UtcNow - TimeSpan.FromDays(1), isReported: false);
+
+        h.Owner.Events.IndeterminateFilesUnresolved = warning =>
+        {
+            warnings.Add(warning);
+            raised.Add("warning");
+        };
+
+        h.Owner.Events.CorruptionDetected = _ => raised.Add("queued");
+        h.Owner.Events.HousekeepingRunCompleted = _ => raised.Add("run");
+        h.Owner.ReportDamagedLostFile(NewLostName(h.Time));
+
+        var result = await h.Run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
+
+        raised.ShouldBe(["warning", "queued", "run"]);
+        (warnings[^1].LostFileCount, warnings[^1].OldestLostFileAge, warnings[^1].HasResolver, warnings[^1].LastResolverFailure)
+            .ShouldBe((RepoEvents.IndeterminateFilesThreshold, TimeSpan.FromDays(1), true, failure));
+        (result.LostFileCount, result.ResolverFailure, result.ResolutionSkipped).ShouldBe((RepoEvents.IndeterminateFilesThreshold, failure, RepoResolutionSkipReason.ResolverFailed));
+
+        // A run that answers says so in the warning that a later count makes due: the last run that asked the resolver found no failure.
+        resolver.SizeFailure = null;
+        raised.Clear();
+
+        (await h.Run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout)).LostFileCount.ShouldBe(0);
+
+        for (int i = 0; i < RepoEvents.IndeterminateFilesThreshold; i++)
+            h.WriteLost(JournalTransactionId.Create(), h.UtcNow, isReported: false);
+
+        await h.Run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
+
+        raised.ShouldBe(["run", "warning", "run"]);
+        (warnings[^1].LostFileCount, warnings[^1].HasResolver, warnings[^1].LastResolverFailure).ShouldBe((RepoEvents.IndeterminateFilesThreshold, true, null));
+    }
+
+    [TestMethod]
+    public async Task Warning_FromASessionStart_OfAnInstanceWithAResolver_SaysThatOneIsSet_BeforeAnyRun()
+    {
+        await using var h = await RepoHousekeepingTestHarness.CreateAsync(resolver: new TestFileResolver());
+
+        for (int i = 0; i < RepoEvents.IndeterminateFilesThreshold; i++)
+            h.WriteLost(JournalTransactionId.Create(), h.UtcNow, isReported: false);
+
+        var warnings = new List<RepoIndeterminateFilesWarning>();
+
+        // A new process: the count of its session start is raised by its first operation, and no run has been made by then.
+        await using var next = await h.RestartAsync(owner => owner.Events.IndeterminateFilesUnresolved = warnings.Add);
+        await new RepoTransactionFactory(next.Owner).Begin().DisposeAsync();
+
+        var warning = warnings.ShouldHaveSingleItem();
+        (warning.LostFileCount, warning.HasResolver, warning.LastResolverFailure).ShouldBe((RepoEvents.IndeterminateFilesThreshold, true, null));
+    }
+
+    [TestMethod]
+    public async Task Warning_FromARunsCount_WithoutAResolver_SaysThatNoneIsSet_AndARunThatCountsNothingRaisesNone()
+    {
+        await using var h = await RepoHousekeepingTestHarness.CreateAsync();
+        var deleted = h.CreateFile();
+        var listed = h.CreateFile();
+        var warnings = new List<RepoIndeterminateFilesWarning>();
+
+        // Each lists a file that is there: a lost file none of whose files is left is tidied away by the run that builds the map.
+        for (int i = 0; i < RepoEvents.IndeterminateFilesThreshold; i++)
+            h.WriteLost(JournalTransactionId.Create(), h.UtcNow, isReported: false, JournalLine.Add(listed));
+
+        h.Owner.Events.IndeterminateFilesUnresolved = warnings.Add;
+
+        // Without a resolver a run lists the lost files only when it has a deletion to carry out, for the map of unresolved files.
+        (await h.Run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout)).Steps!.HasCountedLostFiles.ShouldBeFalse();
+        warnings.ShouldBeEmpty();
+
+        await h.CommittedAsync(adds: 0, deleted);
+        h.Time.Advance(TimeSpan.FromSeconds(2));
+
+        var result = await h.Run.RunAsync(h.Due).WaitAsync(Timeout);
+
+        (result.ResolutionSkipped, result.LostFileCount, result.Steps!.LostFilesMapped).ShouldBe((RepoResolutionSkipReason.NoResolver, RepoEvents.IndeterminateFilesThreshold, RepoEvents.IndeterminateFilesThreshold));
+        var warning = warnings.ShouldHaveSingleItem();
+        (warning.LostFileCount, warning.HasResolver, warning.LastResolverFailure).ShouldBe((RepoEvents.IndeterminateFilesThreshold, false, null));
+    }
+
     // Helpers
 
     // The name of a lost file that nothing wrote, for a report of damage.

@@ -37,7 +37,7 @@ namespace FulcrumFS;
 /// handler, but what is queued is taken all the same, and the warning about indeterminate files counts all the same.</para>
 /// <para>
 /// <b>Not raised here yet,</b> each with its seam: <c>HousekeepingOverdue</c>, from the time of the last completed run, which the schedule records
-/// (the plan's 7.7, slice B5); the warning about indeterminate files from the count of a run, which the resolution makes (slice B2); the
+/// (the plan's 7.7, slice B5); the
 /// corruption that a fetch, an add, a rollback or a variant operation finds itself in a group, which is the call's own (the change-over of the
 /// public types: the internal add and rollback find none); and an event of other background work, such as an apply (phase 3), whose handler's
 /// exception is listed in the next run's result as one of a dispose is.</para>
@@ -64,6 +64,7 @@ internal sealed class RepoEvents
     public const int MaxWaitingExceptions = 1024;
 
     private readonly RepoOwner _owner;
+    private readonly TimeProvider _time;
 
     // Guards the fields below it. Held for a few instructions, never across a call out.
     private readonly Lock _sync = new();
@@ -76,7 +77,19 @@ internal sealed class RepoEvents
     private bool? _isOverThreshold;
     private RepoIndeterminateFilesWarning? _dueWarning;
 
-    internal RepoEvents(RepoOwner owner) => _owner = owner;
+    // The last count of the lost files, the age of the oldest as it was then, and the monotonic time at which it was made.
+    private int _lostFiles;
+    private TimeSpan _oldestLostFileAge;
+    private long _countedAt;
+
+    // How the last run that asked the resolver found it: its failure, or null if it answered.
+    private Exception? _lastResolverFailure;
+
+    internal RepoEvents(RepoOwner owner, TimeProvider timeProvider)
+    {
+        _owner = owner;
+        _time = timeProvider;
+    }
 
     /// <summary>
     /// Gets or sets the handler of the completion of a commit that failed: its late commit, which is tried once, failed at the take of the lock, at
@@ -114,9 +127,14 @@ internal sealed class RepoEvents
     /// <see cref="IndeterminateFilesThreshold"/> the first time the instance counts them, or has come to be since the last count.
     /// </summary>
     /// <remarks>
-    /// A session start counts them, from its listing of their directory, and the count is judged when it is made (see <see cref="NoteLostFiles"/>),
-    /// so that the crossing goes by the order of the counts and not by the order in which operations raise what is queued. SEAM (the plan's 5.6
-    /// and 7.1 step 2, slice B2): a run counts them too, when it resolves, and notes its count in the same way, inside its steps.
+    /// <para>
+    /// A session start counts them, from its listing of their directory, and so does a run that lists that directory or changes what is in it,
+    /// inside its steps. A count is judged when it is made (see <see cref="NoteLostFiles"/>), so that the crossing goes by the order of the counts
+    /// and not by the order in which operations raise what is queued. The warning that a session start made due is raised with what the start
+    /// found, and the one that a run made due is raised by the run, before what is queued.</para>
+    /// <para>
+    /// It is raised whatever the resolver, since a resolver that fails or always waits is the commoner problem: the warning says whether one is set
+    /// and how the last run that asked it found it.</para>
     /// </remarks>
     public Action<RepoIndeterminateFilesWarning>? IndeterminateFilesUnresolved { get; set; }
 
@@ -159,19 +177,54 @@ internal sealed class RepoEvents
     /// makes the warning due, and the operation that next raises a session start raises it. A count under the threshold takes back a warning that
     /// nothing has raised yet. It never throws and runs nothing of the application.
     /// </summary>
+    /// <remarks>
+    /// The warning carries what is known of the resolver when the count is made: whether one is set, and the failure of the last run that asked it.
+    /// The count is kept as the last one of the instance, which the result of a run that did not count reports (see <see cref="TryGetLostFiles"/>).
+    /// </remarks>
     internal void NoteLostFiles(int lostFiles, TimeSpan oldestLostFileAge)
     {
         bool isOver = lostFiles >= IndeterminateFilesThreshold;
+        long now = _time.GetTimestamp();
 
         lock (_sync)
         {
             if (!isOver)
                 _dueWarning = null;
             else if (_isOverThreshold is not true || _dueWarning is not null)
-                _dueWarning = new(lostFiles, oldestLostFileAge);
+                _dueWarning = new(lostFiles, oldestLostFileAge, _owner.IndeterminateFileResolver is not null, _lastResolverFailure);
 
             _isOverThreshold = isOver;
+            _lostFiles = lostFiles;
+            _oldestLostFileAge = oldestLostFileAge;
+            _countedAt = now;
         }
+    }
+
+    /// <summary>
+    /// Gets the last count of the lost files that the instance made, at a session start or in a run, with the age of the oldest as it is now: the
+    /// age at the count and the time since, by the monotonic clock. Returns <see langword="false"/> if the instance has not counted them.
+    /// </summary>
+    internal bool TryGetLostFiles(out int lostFiles, out TimeSpan oldestLostFileAge)
+    {
+        long now = _time.GetTimestamp();
+
+        lock (_sync)
+        {
+            lostFiles = _lostFiles;
+            oldestLostFileAge = lostFiles > 0 ? _oldestLostFileAge + _time.GetElapsedTime(_countedAt, now) : TimeSpan.Zero;
+
+            return _isOverThreshold is not null;
+        }
+    }
+
+    /// <summary>
+    /// Notes how a run that asked the resolver found it: its failure, or <see langword="null"/> if it answered every call. The warning says the
+    /// failure of the last run that asked. A run that asked nothing notes nothing.
+    /// </summary>
+    internal void NoteResolverOutcome(Exception? failure)
+    {
+        lock (_sync)
+            _lastResolverFailure = failure;
     }
 
     /// <summary>
@@ -233,8 +286,9 @@ internal sealed class RepoEvents
     {
         List<Exception>? thrown = null;
 
-        // SEAM (the plan's 5.6 and 7.1 step 2, slice B2): a run that counts the lost files notes its count inside its steps (see NoteLostFiles),
-        // and the warning that it made due is raised here, before what is queued (see RaiseDueWarning).
+        // A run that counts the lost files notes its count inside its steps (see NoteLostFiles), and the warning that it made due is raised here,
+        // before what is queued. A session start that comes after the run raises with what it found a warning that its own count made due.
+        RaiseDueWarning(ref thrown);
         RaiseNotices(ref thrown);
 
         result.EventHandlerExceptions = Join(TakeWaiting(), thrown);
@@ -353,8 +407,9 @@ internal sealed class RepoEvents
 /// are unresolved. A transaction that has no lost file yet is not counted.</param>
 /// <param name="OldestLostFileAge">How long the oldest lost file has been lost, by the system clock and the time in its name; zero if that time is
 /// ahead of the clock. The age is for the warning only.</param>
-/// <remarks>
-/// SEAM (the plan's 5.6, slice B2): the warning also says whether a resolver is set and what its last failure was. With no resolver it means that
-/// the files those lost files list are never cleaned up.
-/// </remarks>
-internal readonly record struct RepoIndeterminateFilesWarning(int LostFileCount, TimeSpan OldestLostFileAge);
+/// <param name="HasResolver">Whether the instance has a resolver of indeterminate files. With none, the files that those lost files list are never
+/// cleaned up.</param>
+/// <param name="LastResolverFailure">The failure of the resolver in the last run that asked it, when the count was made: what it threw, or the
+/// failure that an unspecified answer or a block size below one is. <see langword="null"/> if that run found it answering, or if no run has asked
+/// it.</param>
+internal readonly record struct RepoIndeterminateFilesWarning(int LostFileCount, TimeSpan OldestLostFileAge, bool HasResolver, Exception? LastResolverFailure);

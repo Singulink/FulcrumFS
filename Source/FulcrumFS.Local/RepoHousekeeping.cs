@@ -24,6 +24,44 @@ internal enum RepoHousekeepingStep
     TempCleared,
 
     /// <summary>
+    /// The second step, resolve, has listed the directory of the lost files, which a run makes only if the instance has a resolver. No lost file
+    /// has been renamed or read yet.
+    /// </summary>
+    LostListed,
+
+    /// <summary>
+    /// A lost file whose name is dated ahead of the clock is about to be renamed to the current time.
+    /// </summary>
+    LostFileRenamingFromAhead,
+
+    /// <summary>
+    /// A lost file is about to be opened, to be read into the map of unresolved files: at the second step, or when the map is built again after
+    /// the reading of the third.
+    /// </summary>
+    LostFileMapping,
+
+    /// <summary>
+    /// The second step has read every lost file into the map of unresolved files, and has asked the resolver nothing yet.
+    /// </summary>
+    LostFilesMapped,
+
+    /// <summary>
+    /// A lost file that is due and waits for nothing is about to be opened, to be resolved.
+    /// </summary>
+    LostFileResolving,
+
+    /// <summary>
+    /// The answers of the resolution of a lost file have been flushed in their temporary file, if it has any line, and the move that ends the
+    /// resolution, together with the deletion of the lost file, is about to be made.
+    /// </summary>
+    ResolutionMoving,
+
+    /// <summary>
+    /// The second step has resolved what it could. Whether the run cuts has not been decided yet.
+    /// </summary>
+    Resolved,
+
+    /// <summary>
     /// The run has worked out its cut-off and found that it has nothing to consume. It makes no cut and has done no I/O for the journal.
     /// </summary>
     NothingToConsume,
@@ -79,6 +117,11 @@ internal enum RepoHousekeepingStep
     /// nothing has been acted on or moved into place.
     /// </summary>
     InputRead,
+
+    /// <summary>
+    /// The map of unresolved files has been built again, because the run has deletions to carry out, and nothing has been acted on yet.
+    /// </summary>
+    UnresolvedFilesMapped,
 
     /// <summary>
     /// A waiting file that is due is about to be opened.
@@ -149,14 +192,20 @@ internal enum RepoHousekeepingStep
     FilesDeleted,
 
     /// <summary>
+    /// A lost file that the deletion step flagged, and whose files have all gone, is about to be deleted. The day folders that the consume step
+    /// emptied have been removed.
+    /// </summary>
+    FlaggedLostFileDeleting,
+
+    /// <summary>
     /// The consume step is done.
     /// </summary>
     Consumed,
 }
 
 /// <summary>
-/// The steps of a housekeeping run in a format version 3 repository while no backup policy is attached: the first step, the cut and the reading,
-/// the deletions, and the consume step (the plan's 7.1, steps 1, 3, 4 and 6, with 7.3 and 7.4).
+/// The steps of a housekeeping run in a format version 3 repository while no backup policy is attached: the first step, the resolution of the
+/// lost files, the cut and the reading, the deletions, and the consume step (the plan's 7.1, steps 1 to 4 and 6, with 5.6, 7.3 and 7.4).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -166,7 +215,9 @@ internal enum RepoHousekeepingStep
 /// <item><b>Check and finish.</b> Ownership is confirmed. The transactions that have been staged for longer than the longest database commit
 /// are ended as lost, the rollbacks that are unfinished in memory are finished, and the working directory is cleared of what this instance has
 /// not reserved.</item>
-/// <item>Resolve. Not built: it is slice B2, and has its place in <c>RunEnteredAsync</c>.</item>
+/// <item><b>Resolve,</b> if the instance has a resolver (see <see cref="IRepoIndeterminateFileResolver"/> and <c>ResolveAsync</c>). The
+/// lost files that are old enough are resolved, each as a whole or not at all, unless a file that one lists can still come to be referenced.
+/// The answers of a resolution become a waiting file, which the same run finds below.</item>
 /// <item><b>The cut-off</b> is worked out here, after the two steps that can append lines and before the cut, from the removal rule of the
 /// instance (see <see cref="RepoRemovalRule"/> and <c>WorkOutCutOffAsync</c>). Under the rule for an external backup its callback is asked here,
 /// at most once, and only if the journal holds something that a cut-off could release.</item>
@@ -177,14 +228,15 @@ internal enum RepoHousekeepingStep
 /// created outside the journal lock and made the active one in the hold of the cut, which also notes the transactions that are unfinished in
 /// memory. The writer flushes the closed segment. The day folders of the waiting files are listed. The input, which is the carry that counts
 /// and every segment that the cut closed, is read twice: the first pass gives each transaction its state, and the second streams the lines and
-/// writes the new carry, the lost files and the waiting files to temporary files. Nothing is acted on before the reading has finished.</item>
+/// writes the new carry, the lost files and the waiting files to temporary files. Nothing is acted on before the reading has finished. If the
+/// run has deletions to carry out, the map of unresolved files is built again, from the lost files in place and those that it wrote.</item>
 /// <item><b>Deletions.</b> The deletions of the input that the cut-off releases, the <c>P</c> lines of the carry and the lines of the waiting
 /// files that are due are carried out (see <see cref="RepoDeletions"/>). One that is not finished becomes a <c>P</c> line of the new carry.
-/// </item>
+/// A deletion that is carried out flags the lost files that list its file.</item>
 /// <item>Report. Not built: it needs a backup policy.</item>
 /// <item><b>Consume,</b> in the plan's order: the carry is finished and flushed; the lost files and waiting files are flushed and moved into
 /// place; ownership is confirmed; the carry is moved into place; ownership is confirmed again; and then the input, the waiting files that
-/// were carried out and the lost files of late commits are deleted.</item>
+/// were carried out and the lost files of late commits are deleted, and last the flagged lost files whose files have all gone.</item>
 /// <item>Touched groups. Not built: it is slice B6.</item>
 /// </list>
 /// <para>
@@ -226,7 +278,9 @@ internal enum RepoHousekeepingStep
 /// <para>
 /// <b>Memory.</b> The input is read as a stream, twice, through one buffer of a fixed size. What grows is one small entry for each transaction
 /// of the input, not one for each line. The deletions that are released, the lines of the lost files and those of the waiting files are held
-/// up to a fixed number and then written out, and a waiting file is read through a buffer of a fixed size.</para>
+/// up to a fixed number and then written out, and a waiting file is read through a buffer of a fixed size. A resolution holds one block of the
+/// resolver's files and its answers. What grows with the lost files is the map of unresolved files, which holds one small entry for each line
+/// of a lost file, and is built only by a run that has a lost file due or a deletion to carry out.</para>
 /// <para>
 /// <b>What it remembers between runs:</b> the waiting files, and the lost files of late commits, that a run of this session acted on while its
 /// carry came into place and that were not deleted. Their lines that are not finished are in the carry, so the next run does not read them
@@ -260,6 +314,7 @@ internal sealed partial class RepoHousekeeping
     private readonly JournalDirectory _directory;
     private readonly JournalEngine _journal;
     private readonly RepoTransactionFactory? _transactions;
+    private readonly IRepoIndeterminateFileResolver? _resolver;
 
     // The waiting files and the lost files of late commits that a run of this session acted on and did not delete, and the session they were
     // remembered in. Every line of such a file that is not finished is in a carry that was in place before the deletion was tried.
@@ -300,7 +355,8 @@ internal sealed partial class RepoHousekeeping
     /// <see langword="null"/> if the results report none.</param>
     /// <remarks>
     /// The removal rule, which gives every run its cut-off, is the owner's (<see cref="RepoOwner.RemovalRule"/>): it is a setting of the instance
-    /// rather than of its housekeeping, which the commit reads as well for the removal at commit.
+    /// rather than of its housekeeping, which the commit reads as well for the removal at commit. So is the resolver of indeterminate files
+    /// (<see cref="RepoOwner.IndeterminateFileResolver"/>), which the warning of a session start names before any run is made.
     /// </remarks>
     public RepoHousekeeping(
         RepoOwner owner,
@@ -318,9 +374,15 @@ internal sealed partial class RepoHousekeeping
         _directory = owner.Layout.Journal;
         _journal = owner.Journal;
         _transactions = transactions;
+        _resolver = owner.IndeterminateFileResolver;
 
         Deletions = new RepoDeletions(owner);
     }
+
+    /// <summary>
+    /// Gets a value indicating whether the instance has a resolver of indeterminate files, without which its runs resolve no lost file.
+    /// </summary>
+    public bool HasResolver => _resolver is not null;
 
     /// <summary>
     /// Gets the deletion step that the run makes for each deletion (the plan's 7.3).
@@ -393,7 +455,11 @@ internal sealed partial class RepoHousekeeping
             });
         }
 
-        var result = new RepoRunStepsResult(RepoRunStepsOutcome.Completed) { HasEntered = true };
+        var result = new RepoRunStepsResult(RepoRunStepsOutcome.Completed)
+        {
+            HasEntered = true,
+            ResolutionSkipped = _resolver is null ? RepoResolutionSkipReason.NoResolver : RepoResolutionSkipReason.NotReached,
+        };
 
         // The run observes its caller's token together with the one of its entry.
         var linked = cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, run.CancellationToken) : null;
@@ -461,6 +527,13 @@ internal sealed partial class RepoHousekeeping
         }
         finally
         {
+            // A run that resolved something has no reason for resolving nothing, wherever it stopped.
+            if (result.LostFilesResolved > 0)
+                result.ResolutionSkipped = RepoResolutionSkipReason.None;
+
+            // Inside the steps, which a session start waits for, so that the counts of the lost files are noted in the order they were made.
+            NoteLostFileCount();
+
             EndRun();
             linked?.Dispose();
 
@@ -495,6 +568,8 @@ internal sealed partial class RepoHousekeeping
         {
             _waitingLeftAfterActing.Clear();
             _lostLeftAfterActing.Clear();
+            _lostFlagged.Clear();
+            _hasFlaggedEveryLostFile = false;
             _memorySession = session;
         }
 
@@ -523,13 +598,6 @@ internal sealed partial class RepoHousekeeping
 
         StepHook?.Invoke(RepoHousekeepingStep.TempCleared, null);
 
-        // SEAM (the plan's 7.1 step 2 and 5.6, slice B2): resolve the lost files that are old enough, if the instance has a resolver. It is made
-        // here, before the run decides whether it cuts, because a resolution writes a waiting file, which the same run then finds. Whatever it
-        // writes in the journal directory it has moved into place or deleted before the listing of step 3, which removes the temporary files
-        // that it finds; and it tells the journal the day folder that it wrote into (JournalEngine.SetWaitingDays). The resolver is called
-        // through _run.CallOutAsync, as the callback of the removal rule is, so that a housekeeping call made from inside it throws and a
-        // dispose made from inside it returns at once.
-
         // SEAM (the plan's section 7, open point 6, phase 3): under a policy, an instance that has its backup services notes the staged
         // transactions before the cut, waits for them, marks them in the hold of the cut, reports, and writes Q lines. This type has none of
         // that, so under a policy it stops here. It makes no cut: a cut whose carry is never put in place would pile segments up.
@@ -537,6 +605,16 @@ internal sealed partial class RepoHousekeeping
 
         if (result.HasBackupPolicy)
             return RepoRunStepsOutcome.BackupNotConfigured;
+
+        // 2. Resolve, if the instance has a resolver. It is made here, before the run decides whether it cuts, because a resolution writes a
+        //    waiting file, which the same run then finds: the journal holds its day folder in memory from the hold that moves it into place.
+        //    Whatever it writes in the journal directory it has moved into place or deleted before the listing of step 3. The resolver is
+        //    called through _run.CallOutAsync, as the callback of the removal rule is, so that a housekeeping call made from inside it throws
+        //    and a dispose made from inside it returns at once.
+        //
+        // SEAM (the plan's 5.6 and 7.2, phase 3): under a policy a resolution writes a K line for each Keep, and is made before the stop above.
+        if (!await ResolveAsync().ConfigureAwait(false))
+            return GetEndedOutcome(session, result);
 
         // The cut-off is worked out here, after the two steps that can append lines and before the cut (the plan's 7.1 and 7.4, decision 127),
         // from what the journal holds in memory: whether the callback of the rule for an external backup is asked, and whether the run cuts, are
@@ -557,6 +635,11 @@ internal sealed partial class RepoHousekeeping
             // that were remembered have gone, which another instance does while it owns the repository between two sessions of this one.
             ForgetStuckGroups();
 
+            // The lost files that an earlier run of the session flagged and could not look at or delete, or was interrupted before: they wait
+            // for no cut. Deleting one acts by path, so it follows a check of its own.
+            if (_lostFlagged.Count > 0 && (!ConfirmOwnership() || !DeleteFlaggedLostFiles()))
+                return GetEndedOutcome(session, result);
+
             // SEAM (the plan's 7.1 step 7 and 7.5, slice B6): the touches are listed and the touched groups tidied by a run that makes no cut
             // too.
             return RepoRunStepsOutcome.Completed;
@@ -571,8 +654,8 @@ internal sealed partial class RepoHousekeeping
         if (await CutAndReadAsync().ConfigureAwait(false) is { } stopped)
             return stopped;
 
-        // SEAM (the plan's 7.1 step 3 and 5.6, slice B2): if there are deletions to process, the map of unresolved files is built again here,
-        // from the directory of the lost files and the lost files that this step wrote. Nothing has been acted on yet.
+        // 3.6. The map of unresolved files, if there are deletions to carry out. Nothing has been acted on yet.
+        MapLostFilesAgain();
 
         // 4. Deletions.
         if (!ConfirmOwnership())
@@ -594,10 +677,11 @@ internal sealed partial class RepoHousekeeping
         if (!Consume())
             return GetEndedOutcome(session, result);
 
-        StepHook?.Invoke(RepoHousekeepingStep.Consumed, null);
+        // Last in the consume step, after its second check: the flagged lost files whose files have all gone.
+        if (!DeleteFlaggedLostFiles())
+            return GetEndedOutcome(session, result);
 
-        // SEAM (the plan's 7.1 step 6 and 5.6, slice B2): the flagged lost files whose files have all gone are deleted in the consume step,
-        // after its second check, by an operation of the journal under its lock.
+        StepHook?.Invoke(RepoHousekeepingStep.Consumed, null);
 
         // SEAM (the plan's 7.1 step 7 and 7.5, slice B6): touched groups.
 
@@ -744,6 +828,7 @@ internal sealed partial class RepoHousekeeping
             file.DeleteTemporaryFile();
 
         _spoolFile?.DeleteTemporaryFile();
+        _answers?.DeleteTemporaryFile();
     }
 
     private void EndRun()
@@ -809,6 +894,8 @@ internal sealed partial class RepoHousekeeping
         _carriedDeletions = 0;
         _carryHoldsWork = false;
         _carryHoldsUnreleasedWork = false;
+
+        EndResolutionWork();
 
         _result = null!;
         _run = null!;

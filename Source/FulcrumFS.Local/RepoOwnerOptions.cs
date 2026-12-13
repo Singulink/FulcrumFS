@@ -92,6 +92,17 @@ internal sealed class RepoOwnerOptions
     public JournalEngineOptions? Journal { get; init; }
 
     /// <summary>
+    /// Gets what answers, for the files of a lost transaction that is old enough, whether each is kept or deleted (the plan's 5.6), or
+    /// <see langword="null"/> if the instance has none: its lost files are then never resolved, and are counted for the warning about
+    /// indeterminate files.
+    /// </summary>
+    /// <remarks>
+    /// It is a setting of the instance rather than of its housekeeping: the warning that a session start raises says whether one is set, before
+    /// any housekeeping run is made.
+    /// </remarks>
+    public IRepoIndeterminateFileResolver? IndeterminateFileResolver { get; init; }
+
+    /// <summary>
     /// The floor of free space when none is set: 256 MB.
     /// </summary>
     public const long DefaultMinimumFreeSpace = 256L * 1024 * 1024;

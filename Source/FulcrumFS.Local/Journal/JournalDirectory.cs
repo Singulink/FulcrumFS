@@ -133,24 +133,36 @@ internal sealed class JournalDirectory
     }
 
     /// <summary>
-    /// Adds the names of the lost files, under either extension, to a list. A name that is not exactly one the repository writes is left out, as
-    /// is every directory.
+    /// Adds the names of the lost files, under either extension, to a list, and counts every name of a lost file that the listing gives. A name that
+    /// is not exactly one the repository writes is left out, as is every directory.
     /// </summary>
     /// <param name="destination">The list.</param>
     /// <param name="transactions">The transactions whose lost files are wanted, or <see langword="null"/> for every lost file.</param>
+    /// <returns>The number of all the lost files and the earliest time in their names, whichever of them are wanted: a count of names, as the
+    /// warning about indeterminate files takes it.</returns>
     /// <exception cref="IOException">The directory of the lost files could not be listed.</exception>
-    public void ListLostFiles(List<JournalLostFileName> destination, HashSet<JournalTransactionId>? transactions = null)
+    public JournalLostFileCount ListLostFiles(List<JournalLostFileName> destination, HashSet<JournalTransactionId>? transactions = null)
     {
         var names = new FileSystemEnumerable<JournalLostFileName>(LostDirectory.PathExport, static (ref entry) => ParseLostFile(ref entry), _listOptions)
         {
             ShouldIncludePredicate = static (ref entry) => !entry.IsDirectory && JournalLostFileName.TryParse(entry.FileName, out _),
         };
 
+        int count = 0;
+        var oldest = DateTime.MaxValue;
+
         foreach (var name in names)
         {
+            count++;
+
+            if (name.Time < oldest)
+                oldest = name.Time;
+
             if (transactions is null || transactions.Contains(name.Transaction))
                 destination.Add(name);
         }
+
+        return new JournalLostFileCount(count, count > 0 ? oldest : default);
     }
 
     /// <summary>
@@ -220,4 +232,19 @@ internal sealed class JournalDirectory
         JournalLostFileName.TryParse(entry.FileName, out var name);
         return name;
     }
+}
+
+/// <summary>
+/// The number of the lost files that a listing gave, under either extension, and the earliest time in their names (see
+/// <see cref="JournalDirectory.ListLostFiles"/>).
+/// </summary>
+/// <param name="Count">The number of names of lost files.</param>
+/// <param name="OldestTime">The earliest time in their names, in UTC; the default value if there is none.</param>
+internal readonly record struct JournalLostFileCount(int Count, DateTime OldestTime)
+{
+    /// <summary>
+    /// Gets how long the oldest lost file has been lost at the specified time, by the time in its name: zero if that time is ahead, and if there is
+    /// no lost file.
+    /// </summary>
+    public TimeSpan GetOldestAge(DateTime utcNow) => Count > 0 && utcNow > OldestTime ? utcNow - OldestTime : TimeSpan.Zero;
 }

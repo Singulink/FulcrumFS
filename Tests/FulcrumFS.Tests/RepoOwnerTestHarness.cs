@@ -52,11 +52,13 @@ internal sealed class RepoOwnerTestHarness
     // Manual unless a test gives one: nothing is removed that a test did not ask for.
     public RepoOwner NewOwner(
         IAbsoluteDirectoryPath? baseDirectory = null, TimeSpan? accessWait = null, TimeSpan? sessionStartCleanupWait = null,
-        TimeSpan? takeRetryDelay = null, long minimumFreeSpace = 0, JournalEngineOptions? journal = null, RepoRemovalRule? removalRule = null)
+        TimeSpan? takeRetryDelay = null, long minimumFreeSpace = 0, JournalEngineOptions? journal = null, RepoRemovalRule? removalRule = null,
+        IRepoIndeterminateFileResolver? resolver = null)
     {
         var options = new RepoOwnerOptions
         {
             RemovalRule = removalRule ?? RepoRemovalRule.Manual,
+            IndeterminateFileResolver = resolver,
             AccessWait = accessWait ?? Timeout,
             SessionStartWait = TimeSpan.Zero,
             SessionStartCleanupWait = sessionStartCleanupWait,

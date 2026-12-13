@@ -262,8 +262,7 @@ internal sealed partial class RepoHousekeeping
         while (outcome is RepoDeletionOutcome.Waited);
 
         // SEAM (the plan's 7.3, slice B6): a touch on a group that is stuck or retained is removed here.
-        // SEAM (the plan's 5.6, slice B2): when a deletion is carried out for a file in the map of unresolved files, the lost files that list
-        // it are flagged here.
+        FlagLostFiles(outcome, fileGuid);
         Count(outcome, fileGuid);
         return true;
     }

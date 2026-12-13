@@ -121,6 +121,115 @@ internal sealed class RepoRunStepsResult
     public bool HasBackupPolicy { get; internal set; }
 
     /// <summary>
+    /// Gets or sets why the second step resolved no lost file, if it resolved none: <see cref="RepoResolutionSkipReason.NoResolver"/> for an
+    /// instance without a resolver, and <see cref="RepoResolutionSkipReason.None"/> if it resolved one, or every lost file that was due waited for
+    /// a later run or was left, and also for a run with a resolver that stopped before the step.
+    /// </summary>
+    public RepoResolutionSkipReason ResolutionSkipped { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lost files that the second step found old enough to be resolved, those of transactions for which a late commit is
+    /// noted left out.
+    /// </summary>
+    public int LostFilesDue { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lost files whose name was dated ahead of the clock, which the second step renamed to the current time.
+    /// </summary>
+    public int LostFilesRenamedFromAhead { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lost files that were due and that wait for a later run, because a file that they list can still come to be
+    /// referenced: an unfinished transaction is adding it, or another lost file that lists it is not old enough yet. The resolver was asked
+    /// nothing about them.
+    /// </summary>
+    public int LostFilesWaiting { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lost files that the second step resolved: the waiting file of their answers is in place, if they had any line to
+    /// write, and the deletion of the lost file was tried.
+    /// </summary>
+    public int LostFilesResolved { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lost files that were resolved and could not be deleted. The next run resolves them again and writes the same
+    /// lines again, which is harmless.
+    /// </summary>
+    public int ResolvedLostFilesNotDeleted { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lost files that were due and that the second step could not resolve now, with the resolver not at fault: the
+    /// lost file could not be read to its end, the group of a file that it lists could not be looked at, or the files directory could not be
+    /// read. They are left for the next run.
+    /// </summary>
+    public int LostFilesNotResolved { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of resolutions that wrote nothing because a late commit was noted for the transaction by the time of the move: the
+    /// commit stands, and the lost file is read as committed by a run that reads the line.
+    /// </summary>
+    public int ResolutionsCrossedByLateCommit { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of files that the resolver answered Keep for, in the lost files that were resolved.
+    /// </summary>
+    public int FilesResolvedKept { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of files that the resolver answered Delete for, in the lost files that were resolved.
+    /// </summary>
+    public int FilesResolvedDeleted { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of files of the lost files that were resolved that were taken for deleted without a question: their group has the
+    /// whole-file delete marker, or has no main file, which only an add that never returned to its caller leaves.
+    /// </summary>
+    public int FilesDeletedUnasked { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of files of the lost files that were resolved whose group was not in the files directory, which could be read: they
+    /// were dropped without a question.
+    /// </summary>
+    public int FilesDropped { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the failure of the resolver in this run: what it threw, or an <see cref="InvalidOperationException"/> for an answer that it left
+    /// unspecified or that is no answer, or for a block size below one. The lost file it was asked about is left as it is, and the run asks
+    /// nothing more.
+    /// </summary>
+    public Exception? ResolverFailure { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets how long the oldest unfinished transaction that a due lost file waits on has been open, by the monotonic clock: a transaction
+    /// that is adding a file which the lost file lists. <see langword="null"/> if no lost file waits on one.
+    /// </summary>
+    public TimeSpan? OldestBlockingTransactionAge { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lost files that the run read into the map of unresolved files the last time it built it: at the second step, or
+    /// again in the third, after the reading, when it has deletions to carry out. A lost file that had gone is not counted.
+    /// </summary>
+    public int LostFilesMapped { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the run counted the lost files (see <see cref="LostFileCount"/>).
+    /// </summary>
+    public bool HasCountedLostFiles { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lost files when the run was over, under either extension, if it counted them: a run counts them when it lists
+    /// their directory, and lists it again at its end if it changed what is in it since. The count is judged for the warning about indeterminate
+    /// files inside the steps.
+    /// </summary>
+    public int LostFileCount { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets how long the oldest lost file had been lost when the run counted them, by the time in its name; zero if there is none or that
+    /// time is ahead of the clock.
+    /// </summary>
+    public TimeSpan OldestLostFileAge { get; internal set; }
+
+    /// <summary>
     /// Gets or sets the cut-off the run went by, which it worked out before its cut from the removal rule (see <see cref="RepoRemovalRule"/>):
     /// under the manual rule the one it was given, with an instant later than the time of the run taken as that time.
     /// <see cref="RepoRunCutOff.None"/> if it had none or did not get to work it out.
@@ -226,7 +335,8 @@ internal sealed class RepoRunStepsResult
     public int DamagedLostFiles { get; internal set; }
 
     /// <summary>
-    /// Gets or sets the number of lost files of late commits that the run could not read. They are left for the next run.
+    /// Gets or sets the number of lost files that the run had to read and could not: those of late commits, which are left for the next run, and
+    /// those it read for the map of unresolved files, of which one at the second step keeps the step from resolving anything.
     /// </summary>
     public int UnreadableLostFiles { get; internal set; }
 
@@ -384,6 +494,17 @@ internal sealed class RepoRunStepsResult
     /// Gets or sets the number of day folders that the run removed because they were empty.
     /// </summary>
     public int DayFoldersRemoved { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of lost files that the deletion step flagged: it carried out the deletion of a file that they list.
+    /// </summary>
+    public int LostFilesFlagged { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the number of flagged lost files that the consume step deleted, because none of the files they list is still in the files
+    /// directory without the whole-file delete marker.
+    /// </summary>
+    public int FlaggedLostFilesDeleted { get; internal set; }
 
     /// <summary>
     /// Gets or sets the number of the carry that the run moved into place, which is the highest number of its input, or <see langword="null"/>

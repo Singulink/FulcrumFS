@@ -45,11 +45,12 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
     public RepoRunCutOff Due => RepoRunCutOff.At(UtcNow);
 
     // A new repository whose owner holds the lock and has started its first session of the journal. The owner, and so the run, has the manual
-    // removal rule unless the test gives another: the run takes the cut-off that a test hands it.
-    public static async Task<RepoHousekeepingTestHarness> CreateAsync(RepoHousekeepingOptions? options = null, RepoRemovalRule? removalRule = null)
+    // removal rule unless the test gives another: the run takes the cut-off that a test hands it. It has no resolver unless the test gives one.
+    public static async Task<RepoHousekeepingTestHarness> CreateAsync(
+        RepoHousekeepingOptions? options = null, RepoRemovalRule? removalRule = null, IRepoIndeterminateFileResolver? resolver = null)
     {
         var owners = new RepoOwnerTestHarness();
-        var owner = owners.NewOwner(removalRule: removalRule);
+        var owner = owners.NewOwner(removalRule: removalRule, resolver: resolver);
 
         await owner.OpenAsync(create: true);
         RepoOwnerTestHarness.DrainNotices(owner);
@@ -75,7 +76,7 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
     {
         await Owner.DisposeAsync();
 
-        var owner = Owners.NewOwner(removalRule: Owner.RemovalRule);
+        var owner = Owners.NewOwner(removalRule: Owner.RemovalRule, resolver: Owner.IndeterminateFileResolver);
         configure?.Invoke(owner);
 
         await owner.OpenAsync(create: false);
