@@ -20,7 +20,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     [DataRow("stage")]
     public async Task Commit_UnderAtCommit_RemovesTheGroupsItDeleted_InEachForm(string form)
     {
-        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: RepoRemovalRule.AtCommit);
+        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: DeletedFileRemoval.AtCommit);
         var (transaction, deleted) = await DeletingAsync(h, 3);
         var added = await RepoTransactionTestHarness.AddAsync(transaction);
         var journal = transaction.Journal!;
@@ -67,7 +67,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     [TestMethod]
     public async Task Commit_UnderAtCommit_WithABackupPolicyAttached_RemovesNothing_InAnyForm()
     {
-        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: RepoRemovalRule.AtCommit, backupPolicy: true);
+        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: DeletedFileRemoval.AtCommit, backupPolicy: true);
         h.Owner.HasBackupPolicy.ShouldBeTrue();
 
         foreach (string form in Forms)
@@ -88,7 +88,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     [TestMethod]
     public async Task Commit_UnderAtCommit_FileWhoseLockIsHeld_IsLeftReadableWithNoMarker_AndTheNextRunRemovesIt()
     {
-        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: RepoRemovalRule.AtCommit);
+        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: DeletedFileRemoval.AtCommit);
         var (transaction, deleted) = await DeletingAsync(h, 3);
         var held = deleted[1];
 
@@ -118,7 +118,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     [TestMethod]
     public async Task Commit_UnderAtCommit_GroupThatCannotBeMoved_GetsTheDeleteMarker_AsFromARun_AndTheNextRunRemovesIt()
     {
-        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: RepoRemovalRule.AtCommit);
+        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: DeletedFileRemoval.AtCommit);
         var (transaction, deleted) = await DeletingAsync(h, 2);
         var stuck = deleted[0];
 
@@ -147,7 +147,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     {
         // The journal's threshold for writing deletions out is raised, so that the transaction holds more of them in memory than one commit removes.
         await using var h = await RepoTransactionTestHarness.CreateAsync(
-            removalRule: RepoRemovalRule.AtCommit, journal: new JournalEngineOptions { DeletionSpillThreshold = 2000 });
+            removalRule: DeletedFileRemoval.AtCommit, journal: new JournalEngineOptions { DeletionSpillThreshold = 2000 });
 
         RepoTransaction.MaxRemovedAtCommit.ShouldBe(1000);
 
@@ -169,7 +169,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     public async Task Commit_UnderAtCommit_LeavesTheDeletionsThatWereWrittenOutEarlyForARun()
     {
         await using var h = await RepoTransactionTestHarness.CreateAsync(
-            removalRule: RepoRemovalRule.AtCommit, journal: new JournalEngineOptions { DeletionSpillThreshold = 2 });
+            removalRule: DeletedFileRemoval.AtCommit, journal: new JournalEngineOptions { DeletionSpillThreshold = 2 });
 
         // The third deletion passes the threshold: the three are appended and dropped from memory. The fourth and fifth are held.
         var (transaction, deleted) = await DeletingAsync(h, 5);
@@ -190,7 +190,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     [TestMethod]
     public async Task Commit_UnderAtCommit_WhoseLineIsNotConfirmed_RemovesNothing()
     {
-        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: RepoRemovalRule.AtCommit, accessWait: _shortWait);
+        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: DeletedFileRemoval.AtCommit, accessWait: _shortWait);
         var (transaction, deleted) = await DeletingAsync(h, 2);
         var journal = transaction.Journal!;
         IDisposable? away = null;
@@ -219,7 +219,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     [TestMethod]
     public async Task Commit_UnderAtCommit_OfAFileThatAnotherTransactionIsStillAdding_LeavesItForARun()
     {
-        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: RepoRemovalRule.AtCommit);
+        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: DeletedFileRemoval.AtCommit);
         var other = new FileId(h.Repo.CreateExistingFile());
 
         // The add of another transaction is still open: the file is in the set of files being added.
@@ -245,7 +245,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     [TestMethod]
     public async Task Commit_UnderAtCommit_WhoseOwnershipCheckFailsPartWay_LeavesTheRest_TakesNoLock_StartsNoSession_AndStands()
     {
-        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: RepoRemovalRule.AtCommit);
+        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: DeletedFileRemoval.AtCommit);
         var (transaction, deleted) = await DeletingAsync(h, 3);
         int moves = 0;
 
@@ -283,7 +283,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     [TestMethod]
     public async Task Dispose_OfTheOwner_WhileACommitIsRemoving_WaitsForTheGroupItIsOn_AndTheRemovalStopsThere()
     {
-        var h = await RepoTransactionTestHarness.CreateAsync(removalRule: RepoRemovalRule.AtCommit);
+        var h = await RepoTransactionTestHarness.CreateAsync(removalRule: DeletedFileRemoval.AtCommit);
         var (transaction, deleted) = await DeletingAsync(h, 3);
         using var reached = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
@@ -329,7 +329,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     [TestMethod]
     public async Task Commit_UnderAtCommit_ReadsWhetherAPolicyIsAttached_OnlyOnceItHoldsThePolicyLock()
     {
-        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: RepoRemovalRule.AtCommit);
+        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: DeletedFileRemoval.AtCommit);
         var (transaction, deleted) = await DeletingAsync(h, 2);
         Task<JournalCommitResult> commit;
 
@@ -352,7 +352,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     [TestMethod]
     public async Task Commit_UnderAtCommit_WhilePolicyLockIsHeldExclusivelyForLongerThanTheAccessWait_SkipsTheRemoval_AndReturnsInTime()
     {
-        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: RepoRemovalRule.AtCommit, accessWait: _shortWait);
+        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: DeletedFileRemoval.AtCommit, accessWait: _shortWait);
         var (transaction, deleted) = await DeletingAsync(h, 2);
 
         using (await h.Owner.PolicyLock.EnterWriteGuardAsync())
@@ -378,7 +378,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     [TestMethod]
     public async Task Commit_UnderAtCommit_WhosePolicyLockIsReleasedWithinTheAccessWait_RemovesAfterIt()
     {
-        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: RepoRemovalRule.AtCommit);
+        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: DeletedFileRemoval.AtCommit);
         var (transaction, deleted) = await DeletingAsync(h, 2);
         var journal = transaction.Journal!;
         Task<JournalCommitResult> commit;
@@ -402,7 +402,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     [TestMethod]
     public async Task PolicyLock_PrefersCommits_AndAnAttachThatArrivesWhileACommitIsRemovingWaitsUntilItHasStopped()
     {
-        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: RepoRemovalRule.AtCommit);
+        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: DeletedFileRemoval.AtCommit);
         var (first, firstDeleted) = await DeletingAsync(h, 2);
         var (second, secondDeleted) = await DeletingAsync(h, 1);
         var policyLock = h.Owner.PolicyLock;
@@ -451,7 +451,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     [DataRow("stage")]
     public async Task Commit_UnderAtCommit_ThatIsALateCommit_RemovesItsDeletions(string form)
     {
-        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: RepoRemovalRule.AtCommit);
+        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: DeletedFileRemoval.AtCommit);
         var (transaction, deleted) = await DeletingAsync(h, 2);
         var journal = transaction.Journal!;
         JournalCommitResult result;
@@ -487,7 +487,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     [TestMethod]
     public async Task Run_ThatReadsTheLinesOfATransactionWhoseGroupsTheCommitRemoved_FindsThemGone_AndLeavesNothing()
     {
-        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: RepoRemovalRule.AtCommit);
+        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: DeletedFileRemoval.AtCommit);
         var (transaction, deleted) = await DeletingAsync(h, 3);
         var kept = new FileId(h.Repo.CreateExistingFile());
 
@@ -507,7 +507,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
     [TestMethod]
     public async Task Commit_UnderAtCommit_CancelledWhileRemoving_RemovesEverything_AndStands()
     {
-        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: RepoRemovalRule.AtCommit);
+        await using var h = await RepoTransactionTestHarness.CreateAsync(removalRule: DeletedFileRemoval.AtCommit);
         var (transaction, deleted) = await DeletingAsync(h, 3);
         using var cancellation = new CancellationTokenSource();
 
@@ -554,10 +554,10 @@ public sealed class RepoTransactionRemovalAtCommitTests
         }
     }
 
-    private static RepoRemovalRule GetRule(string name) => name switch
+    private static DeletedFileRemoval GetRule(string name) => name switch
     {
-        "After" => RepoRemovalRule.After(TimeSpan.Zero),
-        "OnceBackedUp" => RepoRemovalRule.OnceBackedUp(_ => default),
-        _ => RepoRemovalRule.Manual,
+        "After" => DeletedFileRemoval.After(TimeSpan.Zero),
+        "OnceBackedUp" => DeletedFileRemoval.OnceBackedUp(_ => default),
+        _ => DeletedFileRemoval.Manual,
     };
 }

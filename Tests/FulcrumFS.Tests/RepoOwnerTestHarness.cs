@@ -54,14 +54,14 @@ internal sealed class RepoOwnerTestHarness
     // A repository of format version 1 or 2 is upgraded only by an owner that the test allows to.
     public RepoOwner NewOwner(
         IAbsoluteDirectoryPath? baseDirectory = null, TimeSpan? accessWait = null, TimeSpan? sessionStartCleanupWait = null,
-        TimeSpan? takeRetryDelay = null, long minimumFreeSpace = 0, JournalEngineOptions? journal = null, RepoRemovalRule? removalRule = null,
-        IRepoIndeterminateFileResolver? resolver = null, RepoHousekeepingSchedule? schedule = null, bool allowUpgrade = false)
+        TimeSpan? takeRetryDelay = null, long minimumFreeSpace = 0, JournalEngineOptions? journal = null, DeletedFileRemoval? removalRule = null,
+        IIndeterminateFileResolver? resolver = null, HousekeepingSchedule? schedule = null, bool allowUpgrade = false)
     {
         var options = new RepoOwnerOptions
         {
-            RemovalRule = removalRule ?? RepoRemovalRule.Manual,
+            RemovalRule = removalRule ?? DeletedFileRemoval.Manual,
             IndeterminateFileResolver = resolver,
-            Schedule = schedule ?? RepoHousekeepingSchedule.Manual,
+            Schedule = schedule ?? HousekeepingSchedule.Manual,
             AccessWait = accessWait ?? Timeout,
             SessionStartWait = TimeSpan.Zero,
             SessionStartCleanupWait = sessionStartCleanupWait,
@@ -78,13 +78,13 @@ internal sealed class RepoOwnerTestHarness
     // An owner on the system clock, for the tests of waits that have to run out, set up as an application sets it up but for the waits: the
     // session start has the budget that the owner works out from the access wait, unless the test gives one.
     public RepoOwner NewRealTimeOwner(
-        TimeSpan accessWait, TimeSpan? healthCheckInterval = null, TimeSpan? sessionStartWait = null, RepoRemovalRule? removalRule = null,
-        RepoHousekeepingSchedule? schedule = null)
+        TimeSpan accessWait, TimeSpan? healthCheckInterval = null, TimeSpan? sessionStartWait = null, DeletedFileRemoval? removalRule = null,
+        HousekeepingSchedule? schedule = null)
     {
         var options = new RepoOwnerOptions
         {
-            RemovalRule = removalRule ?? RepoRemovalRule.Manual,
-            Schedule = schedule ?? RepoHousekeepingSchedule.Manual,
+            RemovalRule = removalRule ?? DeletedFileRemoval.Manual,
+            Schedule = schedule ?? HousekeepingSchedule.Manual,
             AccessWait = accessWait,
             SessionStartWait = sessionStartWait,
             TakeRetryDelay = TimeSpan.FromMilliseconds(10),

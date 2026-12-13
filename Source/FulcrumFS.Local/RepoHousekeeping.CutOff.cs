@@ -22,7 +22,7 @@ internal sealed partial class RepoHousekeeping
         var rule = _removalRule;
         DateTimeOffset? lastBackupStart = null;
 
-        if (rule.Kind is RepoRemovalRuleKind.OnceBackedUp && NeedsCutOff(work))
+        if (rule.Kind is DeletedFileRemovalKind.OnceBackedUp && NeedsCutOff(work))
         {
             result.HasAskedLastBackupStart = true;
 
@@ -47,7 +47,7 @@ internal sealed partial class RepoHousekeeping
         var now = _time.GetUtcNow();
         _utcNow = now.UtcDateTime;
 
-        if (rule.Kind is not RepoRemovalRuleKind.OnceBackedUp)
+        if (rule.Kind is not DeletedFileRemovalKind.OnceBackedUp)
         {
             _cutOff = rule.GetCutOff(_utcNow, _givenCutOff);
         }
@@ -60,7 +60,7 @@ internal sealed partial class RepoHousekeeping
             // The round-trip form of a time is the same in every culture.
             _cutOff = RepoRunCutOff.None;
             result.CutOffFailure = new InvalidOperationException(
-                $"The callback of the removal rule {rule} answered {start:O} as the start of the last backup, which is later than the time of the run, " +
+                $"The callback of {nameof(DeletedFileRemoval)}.{rule} answered {start:O} as the start of the last backup, which is later than the time of the run, " +
                 $"{now:O}. A run releases no deletion on such an answer. The time must be on this host's clock, and no later than the moment the backup " +
                 "began to read the repository.");
         }
@@ -89,7 +89,7 @@ internal sealed partial class RepoHousekeeping
         if (cutOff is not null && !_removalRule.TakesCutOff)
         {
             throw new InvalidOperationException(
-                $"A housekeeping run can be given a cut-off only where {RemovalRuleSetting} is {nameof(RepoRemovalRule.Manual)}. This instance's " +
+                $"A housekeeping run can be given a cut-off only where {RemovalRuleSetting} is {nameof(DeletedFileRemoval.Manual)}. This instance's " +
                 $"{RemovalRuleSetting} is {_removalRule}: run housekeeping without a cut-off, and the run removes by that rule.");
         }
     }

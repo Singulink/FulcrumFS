@@ -243,11 +243,11 @@ internal enum RepoHousekeepingStep
 /// <item><b>Check and finish.</b> Ownership is confirmed. The transactions that have been staged for longer than the longest database commit
 /// are ended as lost, the rollbacks that are unfinished in memory are finished, and the working directory is cleared of what this instance has
 /// not reserved.</item>
-/// <item><b>Resolve,</b> if the instance has a resolver (see <see cref="IRepoIndeterminateFileResolver"/> and <c>ResolveAsync</c>). The
+/// <item><b>Resolve,</b> if the instance has a resolver (see <see cref="IIndeterminateFileResolver"/> and <c>ResolveAsync</c>). The
 /// lost files that are old enough are resolved, each as a whole or not at all, unless a file that one lists can still come to be referenced.
 /// The answers of a resolution become a waiting file, which the same run finds below.</item>
 /// <item><b>The cut-off</b> is worked out here, after the two steps that can append lines and before the cut, from the removal rule of the
-/// instance (see <see cref="RepoRemovalRule"/> and <c>WorkOutCutOffAsync</c>). Under the rule for an external backup its callback is asked here,
+/// instance (see <see cref="DeletedFileRemoval"/> and <c>WorkOutCutOffAsync</c>). Under the rule for an external backup its callback is asked here,
 /// at most once, and only if the journal holds something that a cut-off could release.</item>
 /// <item><b>Whether the run cuts</b> is decided here too, from that cut-off. The run has something to consume when the active segment holds a line,
 /// when the carry holds a line it can act on, or when a waiting file is due by that cut-off and the day folders that the journal holds in memory.
@@ -341,12 +341,12 @@ internal sealed partial class RepoHousekeeping
 
     private readonly RepoOwner _owner;
     private readonly TimeProvider _time;
-    private readonly RepoRemovalRule _removalRule;
+    private readonly DeletedFileRemoval _removalRule;
     private readonly RepoHousekeepingOptions _options;
     private readonly JournalDirectory _directory;
     private readonly JournalEngine _journal;
     private readonly RepoTransactionFactory? _transactions;
-    private readonly IRepoIndeterminateFileResolver? _resolver;
+    private readonly IIndeterminateFileResolver? _resolver;
 
     // The waiting files and the lost files of late commits that a run of this session acted on and did not delete, and the session they were
     // remembered in. Every line of such a file that is not finished is in a carry that was in place before the deletion was tried.
@@ -445,7 +445,7 @@ internal sealed partial class RepoHousekeeping
     /// <summary>
     /// Gets the removal rule of the instance, which gives every run its cut-off (the plan's 7.4).
     /// </summary>
-    public RepoRemovalRule RemovalRule => _removalRule;
+    public DeletedFileRemoval RemovalRule => _removalRule;
 
     /// <summary>
     /// Gets the number of waiting files and lost files that are remembered as acted on and not deleted, which the next run does not read again.

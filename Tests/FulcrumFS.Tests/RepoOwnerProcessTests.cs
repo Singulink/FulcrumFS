@@ -96,7 +96,7 @@ public sealed class RepoOwnerProcessTests
             return;
 
         var baseDirectory = DirectoryPath.ParseAbsolute(directory, PathOptions.None);
-        var owner = new RepoOwner(baseDirectory, TimeProvider.System, new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, Schedule = RepoHousekeepingSchedule.Manual, MinimumFreeSpace = 0 });
+        var owner = new RepoOwner(baseDirectory, TimeProvider.System, new RepoOwnerOptions { RemovalRule = DeletedFileRemoval.Manual, Schedule = HousekeepingSchedule.Manual, MinimumFreeSpace = 0 });
 
         await owner.OpenAsync(create: false);
 

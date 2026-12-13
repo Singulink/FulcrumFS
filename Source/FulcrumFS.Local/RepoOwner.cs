@@ -274,18 +274,18 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     /// Gets the removal rule of the instance (see <see cref="RepoOwnerOptions.RemovalRule"/>). Every housekeeping run over the owner and every commit
     /// go by this one value.
     /// </summary>
-    public RepoRemovalRule RemovalRule => _options.RemovalRule;
+    public DeletedFileRemoval RemovalRule => _options.RemovalRule;
 
     /// <summary>
     /// Gets the resolver of indeterminate files of the instance, or <see langword="null"/> if it has none (see
     /// <see cref="RepoOwnerOptions.IndeterminateFileResolver"/>).
     /// </summary>
-    public IRepoIndeterminateFileResolver? IndeterminateFileResolver => _options.IndeterminateFileResolver;
+    public IIndeterminateFileResolver? IndeterminateFileResolver => _options.IndeterminateFileResolver;
 
     /// <summary>
     /// Gets the housekeeping schedule of the instance (see <see cref="RepoOwnerOptions.Schedule"/>). The housekeeping over the owner goes by it.
     /// </summary>
-    public RepoHousekeepingSchedule Schedule => _options.Schedule;
+    public HousekeepingSchedule Schedule => _options.Schedule;
 
     /// <summary>
     /// Gets the in-process lock between a removal at commit and an attach of a backup policy (the plan's 5.4 and 9.1). It prefers commits: a commit

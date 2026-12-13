@@ -55,8 +55,8 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
     // removal rule unless the test gives another: the run takes the cut-off that a test hands it. It has no resolver unless the test gives one.
     // The schedule is the manual one unless the test gives another, so that no run is made that a test did not ask for.
     public static async Task<RepoHousekeepingTestHarness> CreateAsync(
-        RepoHousekeepingOptions? options = null, RepoRemovalRule? removalRule = null, IRepoIndeterminateFileResolver? resolver = null,
-        RepoHousekeepingSchedule? schedule = null)
+        RepoHousekeepingOptions? options = null, DeletedFileRemoval? removalRule = null, IIndeterminateFileResolver? resolver = null,
+        HousekeepingSchedule? schedule = null)
     {
         var owners = new RepoOwnerTestHarness();
         var owner = owners.NewOwner(removalRule: removalRule, resolver: resolver, schedule: schedule);

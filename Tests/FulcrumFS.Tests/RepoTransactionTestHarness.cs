@@ -29,7 +29,7 @@ internal sealed class RepoTransactionTestHarness : IAsyncDisposable
     // commit removes anything.
     public static async Task<RepoTransactionTestHarness> CreateAsync(
         Func<Exception, bool>? classifier = null, TimeSpan? accessWait = null, bool open = true, bool backupPolicy = false,
-        long minimumFreeSpace = 0, JournalEngineOptions? journal = null, RepoRemovalRule? removalRule = null)
+        long minimumFreeSpace = 0, JournalEngineOptions? journal = null, DeletedFileRemoval? removalRule = null)
     {
         var repo = new RepoOwnerTestHarness();
         await repo.CreateRepositoryAsync();

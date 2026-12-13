@@ -7,35 +7,35 @@ internal sealed class RepoOwnerOptions
 {
     /// <summary>
     /// Gets the removal rule of the instance: what removes a deleted whole file while no backup policy is attached (the plan's 7.4; see
-    /// <see cref="RepoRemovalRule"/>). It is required and has no default, as the public option has none.
+    /// <see cref="DeletedFileRemoval"/>). It is required and has no default, as the public option has none.
     /// </summary>
     /// <remarks>
     /// <para>
     /// It is a setting of the instance and not of one of the things over the owner, because two of them go by it and must go by the same value:
-    /// every housekeeping run takes its cut-off from it (see <see cref="RepoHousekeeping"/>), and under <see cref="RepoRemovalRule.AtCommit"/> a
+    /// every housekeeping run takes its cut-off from it (see <see cref="RepoHousekeeping"/>), and under <see cref="DeletedFileRemoval.AtCommit"/> a
     /// commit removes its own deletions (see <see cref="RepoTransaction"/>). The owner holds it for both (<see cref="RepoOwner.RemovalRule"/>).
     /// </para>
     /// <para>
     /// SEAM (the change-over of the public types): this is the public option <c>DeletedFileRemoval</c> of the plan, which arrives with the public
     /// options. Whoever builds them passes the option's value here.</para>
     /// </remarks>
-    public required RepoRemovalRule RemovalRule { get; init; }
+    public required DeletedFileRemoval RemovalRule { get; init; }
 
     /// <summary>
     /// Gets the housekeeping schedule of the instance: whether it makes its own runs, and the shortest time between two (the plan's 7.7; see
-    /// <see cref="RepoHousekeepingSchedule"/>). It is required here; the public option has a default.
+    /// <see cref="HousekeepingSchedule"/>). It is required here; the public option has a default.
     /// </summary>
     /// <remarks>
     /// <para>
     /// It is a setting of the instance beside the removal rule, for the same reason: the owner holds it (<see cref="RepoOwner.Schedule"/>) for the
     /// housekeeping over it, which makes the runs, and for what watches the lines that no run has consumed under
-    /// <see cref="RepoHousekeepingSchedule.Manual"/>.</para>
+    /// <see cref="HousekeepingSchedule.Manual"/>.</para>
     /// <para>
     /// SEAM (the change-over of the public types): this is the public option <c>Housekeeping</c> of the plan, whose default is
-    /// <c>Every(15 minutes)</c> (<see cref="RepoHousekeepingSchedule.DefaultInterval"/>). Whoever builds the public options passes its value here.
+    /// <c>Every(15 minutes)</c> (<see cref="HousekeepingSchedule.DefaultInterval"/>). Whoever builds the public options passes its value here.
     /// </para>
     /// </remarks>
-    public required RepoHousekeepingSchedule Schedule { get; init; }
+    public required HousekeepingSchedule Schedule { get; init; }
 
     /// <summary>
     /// Gets the usual access wait: the longest time an operation waits for the take of the repository lock, a session start that the take causes
@@ -116,7 +116,7 @@ internal sealed class RepoOwnerOptions
     /// It is a setting of the instance rather than of its housekeeping: the warning that a session start raises says whether one is set, before
     /// any housekeeping run is made.
     /// </remarks>
-    public IRepoIndeterminateFileResolver? IndeterminateFileResolver { get; init; }
+    public IIndeterminateFileResolver? IndeterminateFileResolver { get; init; }
 
     /// <summary>
     /// The floor of free space when none is set: 256 MB.

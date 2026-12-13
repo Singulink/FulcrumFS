@@ -179,9 +179,9 @@ internal sealed class RepoEvents
 
     /// <summary>
     /// Gets or sets the handler of the event that reports overdue housekeeping (the plan's 7.7 and section 15): after a session start that found
-    /// the last completed run that the repository records older than <see cref="RepoHousekeepingSchedule.OverdueAge"/>, and under
-    /// <see cref="RepoHousekeepingSchedule.Manual"/> when the lines that no run has consumed pass
-    /// <see cref="RepoHousekeepingSchedule.OverdueJournalLength"/>.
+    /// the last completed run that the repository records older than <see cref="HousekeepingSchedule.OverdueAge"/>, and under
+    /// <see cref="HousekeepingSchedule.Manual"/> when the lines that no run has consumed pass
+    /// <see cref="HousekeepingSchedule.OverdueJournalLength"/>.
     /// </summary>
     /// <remarks>
     /// Neither needs a run, and neither is raised inside one or inside a lock: the first is raised with what the session start found, and the

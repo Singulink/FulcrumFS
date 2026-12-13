@@ -10,7 +10,7 @@ namespace FulcrumFS;
 public sealed class RepoHousekeepingScheduleTests
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(15);
-    private static readonly TimeSpan Settling = RepoHousekeepingSchedule.SettlingTime;
+    private static readonly TimeSpan Settling = HousekeepingSchedule.SettlingTime;
     private static readonly TimeSpan Second = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan Tick = TimeSpan.FromTicks(1);
     private static readonly DateTimeOffset Start = RepoOwnerTestHarness.StartTime;
@@ -20,17 +20,17 @@ public sealed class RepoHousekeepingScheduleTests
     [TestMethod]
     public void Setting_TakesAnIntervalFromOneMinuteToSevenDays_OrManual_AndIsRequired()
     {
-        RepoHousekeepingSchedule.Every(TimeSpan.FromMinutes(1)).Interval.ShouldBe(TimeSpan.FromMinutes(1));
-        RepoHousekeepingSchedule.Every(TimeSpan.FromDays(7)).Interval.ShouldBe(TimeSpan.FromDays(7));
-        Should.Throw<ArgumentOutOfRangeException>(() => RepoHousekeepingSchedule.Every(TimeSpan.FromMinutes(1) - Tick));
-        Should.Throw<ArgumentOutOfRangeException>(() => RepoHousekeepingSchedule.Every(TimeSpan.FromDays(7) + Tick));
+        HousekeepingSchedule.Every(TimeSpan.FromMinutes(1)).Interval.ShouldBe(TimeSpan.FromMinutes(1));
+        HousekeepingSchedule.Every(TimeSpan.FromDays(7)).Interval.ShouldBe(TimeSpan.FromDays(7));
+        Should.Throw<ArgumentOutOfRangeException>(() => HousekeepingSchedule.Every(TimeSpan.FromMinutes(1) - Tick));
+        Should.Throw<ArgumentOutOfRangeException>(() => HousekeepingSchedule.Every(TimeSpan.FromDays(7) + Tick));
 
-        (RepoHousekeepingSchedule.Manual.IsManual, RepoHousekeepingSchedule.Manual.Interval).ShouldBe((true, null));
-        RepoHousekeepingSchedule.Every(Interval).IsManual.ShouldBeFalse();
-        (RepoHousekeepingSchedule.Every(Interval).ToString(), RepoHousekeepingSchedule.Manual.ToString()).ShouldBe(("Every(00:15:00)", "Manual"));
-        RepoHousekeepingSchedule.DefaultInterval.ShouldBe(TimeSpan.FromMinutes(15));
+        (HousekeepingSchedule.Manual.IsManual, HousekeepingSchedule.Manual.Interval).ShouldBe((true, null));
+        HousekeepingSchedule.Every(Interval).IsManual.ShouldBeFalse();
+        (HousekeepingSchedule.Every(Interval).ToString(), HousekeepingSchedule.Manual.ToString()).ShouldBe(("Every(00:15:00)", "Manual"));
+        HousekeepingSchedule.DefaultInterval.ShouldBe(TimeSpan.FromMinutes(15));
 
-        Should.Throw<ArgumentNullException>(() => new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, Schedule = null! });
+        Should.Throw<ArgumentNullException>(() => new RepoOwnerOptions { RemovalRule = DeletedFileRemoval.Manual, Schedule = null! });
     }
 
     // The record of the last completed run
@@ -227,7 +227,7 @@ public sealed class RepoHousekeepingScheduleTests
 
         // A working directory that the session start does not get to the end of, because it has no time for deleting.
         repo.Layout.TempDirectory.CombineDirectory("left by a crash", PathOptions.None).Create();
-        var owner = repo.NewOwner(sessionStartCleanupWait: TimeSpan.Zero, schedule: RepoHousekeepingSchedule.Every(Interval));
+        var owner = repo.NewOwner(sessionStartCleanupWait: TimeSpan.Zero, schedule: HousekeepingSchedule.Every(Interval));
         var scheduler = new RepoHousekeepingScheduler(repo.Time, repo.Time.ManualTimers);
         var run = new RepoHousekeeping(owner, repo.Time, scheduler: scheduler);
 
@@ -243,7 +243,7 @@ public sealed class RepoHousekeepingScheduleTests
     [TestMethod]
     public async Task Housekeeping_MadeOverAnOwnerThatIsOpenAlready_IsScheduledAsItsSessionStartMadeIt()
     {
-        await using var h = await RepoHousekeepingTestHarness.CreateAsync(schedule: RepoHousekeepingSchedule.Every(Interval));
+        await using var h = await RepoHousekeepingTestHarness.CreateAsync(schedule: HousekeepingSchedule.Every(Interval));
 
         h.Run.NextRunDue.ShouldBe(Start + Settling);
     }
@@ -393,7 +393,7 @@ public sealed class RepoHousekeepingScheduleTests
     [TestMethod]
     public async Task Backoff_ThatIsInForce_IsNotCutShort_ByARemovalAtCommitThatLeftSomething_ByLinesPastTheSize_OrByACancelledRun()
     {
-        await using var f = await Fixture.OpenAsync(removalRule: RepoRemovalRule.AtCommit);
+        await using var f = await Fixture.OpenAsync(removalRule: DeletedFileRemoval.AtCommit);
         var gate = new RepoOwnerTestHarness.Gate();
         bool holds = false;
 
@@ -425,7 +425,7 @@ public sealed class RepoHousekeepingScheduleTests
         // Lines past the size would bring one after the settling time. Runs that fail consume nothing, so they are what lets the lines grow.
         var transaction = f.Owner.Journal.Begin();
 
-        while (f.Owner.Journal.UnconsumedLength <= RepoHousekeepingSchedule.OverdueJournalLength)
+        while (f.Owner.Journal.UnconsumedLength <= HousekeepingSchedule.OverdueJournalLength)
             f.Owner.Journal.Delete(transaction, Guid.NewGuid()).ShouldBe(JournalDeleteResult.Recorded);
 
         f.Owner.NoteRunDue(RepoRunDue.LeftByOperation);
@@ -498,8 +498,8 @@ public sealed class RepoHousekeepingScheduleTests
     public async Task Deletion_ThatWaitsForTheRule_MakesTheNextRunDueOneIntervalLater_OrNotUnderTheManualRule(string rule)
     {
         var removalRule = rule is "Manual"
-            ? RepoRemovalRule.Manual
-            : RepoRemovalRule.OnceBackedUp(_ => ValueTask.FromResult<DateTimeOffset?>(null));
+            ? DeletedFileRemoval.Manual
+            : DeletedFileRemoval.OnceBackedUp(_ => ValueTask.FromResult<DateTimeOffset?>(null));
 
         await using var f = await Fixture.OpenAsync(removalRule: removalRule);
         await f.DeleteAsync();
@@ -518,7 +518,7 @@ public sealed class RepoHousekeepingScheduleTests
     public async Task Deletion_ThatWaitsUnderAfter_MakesARunDueWhenItBecomesDue_NotSoonerThanOneInterval_AndThatRunRemovesIt()
     {
         var delay = TimeSpan.FromHours(6);
-        await using var f = await Fixture.OpenAsync(removalRule: RepoRemovalRule.After(delay));
+        await using var f = await Fixture.OpenAsync(removalRule: DeletedFileRemoval.After(delay));
 
         var deletedAt = f.Time.UtcNow;
         var deleted = await f.DeleteAsync();
@@ -548,7 +548,7 @@ public sealed class RepoHousekeepingScheduleTests
     public async Task LostTransaction_NotYetOldEnough_MakesARunDueWhenItBecomesOldEnough_WhileAResolverIsSet_AndNoRunWithoutOne(bool hasResolver)
     {
         var resolver = hasResolver ? new TestFileResolver() : null;
-        await using var h = await RepoHousekeepingTestHarness.CreateAsync(resolver: resolver, schedule: RepoHousekeepingSchedule.Every(Interval));
+        await using var h = await RepoHousekeepingTestHarness.CreateAsync(resolver: resolver, schedule: HousekeepingSchedule.Every(Interval));
 
         var lostAt = h.Time.UtcNow;
 
@@ -588,7 +588,7 @@ public sealed class RepoHousekeepingScheduleTests
     public async Task LostFile_ThatTheResolverFailedOn_MakesTheNextRunDueOneIntervalLater_WithNoBackoff()
     {
         var resolver = new TestFileResolver { SizeFailure = new InvalidOperationException("The database is not there.") };
-        await using var h = await RepoHousekeepingTestHarness.CreateAsync(resolver: resolver, schedule: RepoHousekeepingSchedule.Every(Interval));
+        await using var h = await RepoHousekeepingTestHarness.CreateAsync(resolver: resolver, schedule: HousekeepingSchedule.Every(Interval));
 
         h.WriteLost(JournalTransactionId.Create(), h.UtcNow - TimeSpan.FromDays(1), false, JournalLine.Add(h.CreateFile()));
 
@@ -616,7 +616,7 @@ public sealed class RepoHousekeepingScheduleTests
     public async Task LostFile_ThatWaitsOnAnOpenAdd_MakesTheNextRunDueOneIntervalLater_WhileAResolverIsSet()
     {
         var resolver = new TestFileResolver();
-        await using var h = await RepoHousekeepingTestHarness.CreateAsync(resolver: resolver, schedule: RepoHousekeepingSchedule.Every(Interval));
+        await using var h = await RepoHousekeepingTestHarness.CreateAsync(resolver: resolver, schedule: HousekeepingSchedule.Every(Interval));
 
         // A lost file that lists a file which a transaction that is still open is adding.
         var open = await h.OpenAsync(adds: 1);
@@ -632,7 +632,7 @@ public sealed class RepoHousekeepingScheduleTests
     [TestMethod]
     public async Task TouchedGroup_ThatARunCouldNotLookAt_MakesTheNextRunDueOneIntervalLater_AndNoRunOnceItsTouchIsGone()
     {
-        await using var h = await RepoHousekeepingTestHarness.CreateAsync(schedule: RepoHousekeepingSchedule.Every(Interval));
+        await using var h = await RepoHousekeepingTestHarness.CreateAsync(schedule: HousekeepingSchedule.Every(Interval));
         var file = h.CreateFile();
 
         h.Layout.Touched.TryCreate(TouchMarker.ForGroup(file)).ShouldBeTrue();
@@ -658,7 +658,7 @@ public sealed class RepoHousekeepingScheduleTests
     [TestMethod]
     public async Task Commit_UnderAtCommit_ThatLeftSomething_MakesARunDueAtOnce_ButNotSoonerThanTheSettlingTimeAfterTheLastRun()
     {
-        await using var f = await Fixture.OpenAsync(removalRule: RepoRemovalRule.AtCommit);
+        await using var f = await Fixture.OpenAsync(removalRule: DeletedFileRemoval.AtCommit);
         await f.AdvanceAsync(Settling);
         var lastRunEnded = f.Time.UtcNow;
 
@@ -694,7 +694,7 @@ public sealed class RepoHousekeepingScheduleTests
     public async Task Commit_UnderAtCommit_ThatWroteDeletionsOutEarly_HasLeftSomething()
     {
         var journal = new JournalEngineOptions { DeletionSpillThreshold = 2 };
-        await using var f = await Fixture.OpenAsync(removalRule: RepoRemovalRule.AtCommit, journal: journal);
+        await using var f = await Fixture.OpenAsync(removalRule: DeletedFileRemoval.AtCommit, journal: journal);
         await f.AdvanceAsync(Settling);
         await f.AdvanceAsync(TimeSpan.FromMinutes(5));
 
@@ -748,7 +748,7 @@ public sealed class RepoHousekeepingScheduleTests
     [TestMethod]
     public async Task RunThatIsDueSooner_StaysDueAcrossATake_ButNoSoonerThanTheSettlingTimeAfterIt()
     {
-        await using var f = await Fixture.OpenAsync(removalRule: RepoRemovalRule.AtCommit);
+        await using var f = await Fixture.OpenAsync(removalRule: DeletedFileRemoval.AtCommit);
         await f.AdvanceAsync(Settling);
         var lastRunEnded = f.Time.UtcNow;
 
@@ -973,7 +973,7 @@ public sealed class RepoHousekeepingScheduleTests
         housekeeping.NextRunDue.ShouldBeNull();
 
         var transaction = owner.Journal.Begin();
-        long limit = RepoHousekeepingSchedule.OverdueJournalLength;
+        long limit = HousekeepingSchedule.OverdueJournalLength;
         long pair = 2 * JournalSegmentFormat.FileLineLength;
 
         // Up to the size, nothing.
@@ -1028,7 +1028,7 @@ public sealed class RepoHousekeepingScheduleTests
 
         var transaction = f.Owner.Journal.Begin();
 
-        while (f.Owner.Journal.UnconsumedLength <= RepoHousekeepingSchedule.OverdueJournalLength)
+        while (f.Owner.Journal.UnconsumedLength <= HousekeepingSchedule.OverdueJournalLength)
             f.Owner.Journal.Delete(transaction, Guid.NewGuid()).ShouldBe(JournalDeleteResult.Recorded);
 
         f.Owner.NoteRunDue(RepoRunDue.LeftByOperation);
@@ -1052,7 +1052,7 @@ public sealed class RepoHousekeepingScheduleTests
     public async Task Housekeeping_OnAClockOtherThanTheSystems_NeedsASchedulerOnThatClock_UnderAScheduleThatMakesRuns()
     {
         var repo = new RepoOwnerTestHarness();
-        await using var owner = repo.NewOwner(schedule: RepoHousekeepingSchedule.Every(Interval));
+        await using var owner = repo.NewOwner(schedule: HousekeepingSchedule.Every(Interval));
 
         Should.Throw<ArgumentException>(() => new RepoHousekeeping(owner, repo.Time)).ParamName.ShouldBe("scheduler");
     }
@@ -1088,7 +1088,7 @@ public sealed class RepoHousekeepingScheduleTests
     private static WeakReference<RepoHousekeeping> MakeInstanceWithARunDue(RepoOwnerTestHarness repo, RepoHousekeepingScheduler scheduler)
     {
         // Never opened, so that nothing of the owner holds it; an operation's note gives it a due time all the same.
-        var owner = repo.NewOwner(schedule: RepoHousekeepingSchedule.Every(Interval));
+        var owner = repo.NewOwner(schedule: HousekeepingSchedule.Every(Interval));
         var instance = new RepoHousekeeping(owner, repo.Time, scheduler: scheduler);
 
         owner.NoteRunDue(RepoRunDue.LeftByOperation);
@@ -1154,7 +1154,7 @@ public sealed class RepoHousekeepingScheduleTests
 
         public static async Task<Fixture> OpenAsync(
             TimeSpan? interval = null,
-            RepoRemovalRule? removalRule = null,
+            DeletedFileRemoval? removalRule = null,
             RepoOwnerTestHarness? repo = null,
             IAbsoluteDirectoryPath? baseDirectory = null,
             RepoHousekeepingScheduler? scheduler = null,
@@ -1165,7 +1165,7 @@ public sealed class RepoHousekeepingScheduleTests
             repo ??= new RepoOwnerTestHarness();
 
             var owner = repo.NewOwner(
-                baseDirectory: baseDirectory, journal: journal, removalRule: removalRule, schedule: RepoHousekeepingSchedule.Every(interval ?? Interval));
+                baseDirectory: baseDirectory, journal: journal, removalRule: removalRule, schedule: HousekeepingSchedule.Every(interval ?? Interval));
 
             var fixture = new Fixture(repo, owner, scheduler ?? new RepoHousekeepingScheduler(repo.Time, repo.Time.ManualTimers));
 

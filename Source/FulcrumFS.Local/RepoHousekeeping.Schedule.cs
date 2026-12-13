@@ -23,7 +23,7 @@ internal sealed partial class RepoHousekeeping
 {
     private const long NotDue = long.MaxValue;
 
-    private readonly RepoHousekeepingSchedule _schedule;
+    private readonly HousekeepingSchedule _schedule;
 
     // The instance as the scheduler knows it, under a schedule that makes runs; null under the manual schedule.
     private readonly RepoHousekeepingScheduler.Entry? _entry;
@@ -62,7 +62,7 @@ internal sealed partial class RepoHousekeeping
     /// <summary>
     /// Gets the housekeeping schedule of the instance (see <see cref="RepoOwner.Schedule"/>).
     /// </summary>
-    public RepoHousekeepingSchedule Schedule => _schedule;
+    public HousekeepingSchedule Schedule => _schedule;
 
     /// <summary>
     /// Gets when the next scheduled run is due by the system clock, or <see langword="null"/> if none is: under the manual schedule, while nothing is
@@ -86,7 +86,7 @@ internal sealed partial class RepoHousekeeping
     /// Gets the longest time a scheduled run of the instance keeps its place: its interval or one hour, whichever is shorter.
     /// </summary>
     internal TimeSpan PlaceTime =>
-        _schedule.Interval is { } interval && interval < RepoHousekeepingSchedule.MaxPlaceTime ? interval : RepoHousekeepingSchedule.MaxPlaceTime;
+        _schedule.Interval is { } interval && interval < HousekeepingSchedule.MaxPlaceTime ? interval : HousekeepingSchedule.MaxPlaceTime;
 
     // The scheduler of an instance on a clock: the one of the process on the system clock, which every instance of the library is on, and one of its
     // own otherwise.
@@ -267,7 +267,7 @@ internal sealed partial class RepoHousekeeping
     // finish. What was due sooner stands, and what fell due while the lock was not held (rule 3) is made after the settling time.
     private void MakeDueAfterSessionStart(RepoRunDue reason, long now)
     {
-        long settled = now + GetLength(RepoHousekeepingSchedule.SettlingTime);
+        long settled = now + GetLength(HousekeepingSchedule.SettlingTime);
         long candidate = settled;
 
         if ((reason & RepoRunDue.SessionStartLeftWork) is 0 && _owner.LastSessionStart?.LastCompletedRun is { } lastRun)
@@ -309,7 +309,7 @@ internal sealed partial class RepoHousekeeping
     // The earliest time a run is due by the floor of the settling time after the last run ended.
     private long GetSettledAfterLastRun()
     {
-        return _lastRunEndedAt is long.MinValue ? long.MinValue : _lastRunEndedAt + GetLength(RepoHousekeepingSchedule.SettlingTime);
+        return _lastRunEndedAt is long.MinValue ? long.MinValue : _lastRunEndedAt + GetLength(HousekeepingSchedule.SettlingTime);
     }
 
     // Rule 2: sets the check for the earliest moment a staged transaction can be over age, by the journal's own times, or none if none is staged.
@@ -398,7 +398,7 @@ internal sealed partial class RepoHousekeeping
     // has given its place up; waitingDays are the day folders that the journal holds now.
     private void ScheduleNext(RepoRunResult result, JournalRunWork work, List<JournalWaitingDay> waitingDays)
     {
-        if (result.UnconsumedJournalLength is { } length && length <= RepoHousekeepingSchedule.OverdueJournalLength)
+        if (result.UnconsumedJournalLength is { } length && length <= HousekeepingSchedule.OverdueJournalLength)
             Interlocked.Exchange(ref _isOverdueNoted, 0);
 
         if (_entry is null)
@@ -471,7 +471,7 @@ internal sealed partial class RepoHousekeeping
         // Rule 1, and the carry's P and Q lines: something that any run acts on, one interval later. Deletions in the carry that only a run with a
         // cut-off acts on make no run due where the rule gives scheduled runs none.
         if (work.SegmentHoldsLine || work.HasClosedInput || work.CarryHoldsWork ||
-            (work.CarryHoldsUnreleasedWork && _removalRule.Kind is not RepoRemovalRuleKind.Manual))
+            (work.CarryHoldsUnreleasedWork && _removalRule.Kind is not DeletedFileRemovalKind.Manual))
         {
             due = oneInterval;
         }
@@ -516,7 +516,7 @@ internal sealed partial class RepoHousekeeping
         {
             switch (_removalRule.Kind)
             {
-                case RepoRemovalRuleKind.After:
+                case DeletedFileRemovalKind.After:
                     // When the oldest becomes due, by the time in the name of its waiting file, or the start of the day of a folder whose files
                     // are not known; not sooner than one interval. A folder dated ahead of the clock is due now: its files are moved to today's.
                     var utcNow = _time.GetUtcNow().UtcDateTime;
@@ -545,7 +545,7 @@ internal sealed partial class RepoHousekeeping
 
                     break;
 
-                case RepoRemovalRuleKind.OnceBackedUp or RepoRemovalRuleKind.AtCommit:
+                case DeletedFileRemovalKind.OnceBackedUp or DeletedFileRemovalKind.AtCommit:
                     // One interval later: the callback is asked again; and under AtCommit every deletion is due.
                     due = Math.Min(due, oneInterval);
                     break;
@@ -570,7 +570,7 @@ internal sealed partial class RepoHousekeeping
 
             long length = _journal.UnconsumedLength;
 
-            if (length <= RepoHousekeepingSchedule.OverdueJournalLength)
+            if (length <= HousekeepingSchedule.OverdueJournalLength)
             {
                 Interlocked.Exchange(ref _isOverdueNoted, 0);
                 return;
@@ -582,14 +582,14 @@ internal sealed partial class RepoHousekeeping
             return;
         }
 
-        long settled = now + GetLength(RepoHousekeepingSchedule.SettlingTime);
+        long settled = now + GetLength(HousekeepingSchedule.SettlingTime);
 
         // A run is due by then already, or a backoff lasts longer: the look would change nothing.
         if (Volatile.Read(ref _dueAt) <= settled || Volatile.Read(ref _backoffUntil) > settled)
             return;
 
         // Not before a backoff is over: runs that fail consume nothing, so the lines pass the size because of them.
-        if (_journal.UnconsumedLength > RepoHousekeepingSchedule.OverdueJournalLength)
+        if (_journal.UnconsumedLength > HousekeepingSchedule.OverdueJournalLength)
         {
             lock (_scheduleSync)
                 MakeDueLocked(settled, isAfterBackoff: true);
@@ -603,7 +603,7 @@ internal sealed partial class RepoHousekeeping
     private TimeSpan GetBackoff(int runs)
     {
         var interval = Interval;
-        var max = interval > RepoHousekeepingSchedule.MaxBackoff ? interval : RepoHousekeepingSchedule.MaxBackoff;
+        var max = interval > HousekeepingSchedule.MaxBackoff ? interval : HousekeepingSchedule.MaxBackoff;
         double ticks = interval.Ticks * Math.Pow(2, Math.Min(runs - 1, 62));
 
         return ticks >= max.Ticks ? max : TimeSpan.FromTicks((long)ticks);
@@ -612,7 +612,7 @@ internal sealed partial class RepoHousekeeping
     // A time that is counted in intervals, lengthened by up to a tenth of itself and never shortened, so that many instances do not fall due together.
     private static TimeSpan Spread(TimeSpan time)
     {
-        return time + TimeSpan.FromTicks((long)(time.Ticks * Random.Shared.NextDouble() / RepoHousekeepingSchedule.SpreadDivisor));
+        return time + TimeSpan.FromTicks((long)(time.Ticks * Random.Shared.NextDouble() / HousekeepingSchedule.SpreadDivisor));
     }
 
     private long GetLength(TimeSpan time) => RepoHousekeepingScheduler.ToReadings(_time, time);

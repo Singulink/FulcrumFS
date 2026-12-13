@@ -237,7 +237,7 @@ internal sealed class RepoRunStepsResult
     public TimeSpan OldestLostFileAge { get; internal set; }
 
     /// <summary>
-    /// Gets or sets the cut-off the run went by, which it worked out before its cut from the removal rule (see <see cref="RepoRemovalRule"/>):
+    /// Gets or sets the cut-off the run went by, which it worked out before its cut from the removal rule (see <see cref="DeletedFileRemoval"/>):
     /// under the manual rule the one it was given, with an instant later than the time of the run taken as that time.
     /// <see cref="RepoRunCutOff.None"/> if it had none or did not get to work it out.
     /// </summary>

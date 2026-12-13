@@ -62,7 +62,7 @@ internal sealed partial class RepoTransaction
     /// library itself has thrown nothing (decision 14). A call site must not take an exception from a commit to mean that nothing was committed.
     /// </para>
     /// <para>
-    /// <b>Removal at commit</b> (the plan's 5.4). Under <see cref="RepoRemovalRule.AtCommit"/>, a commit that stands, in its own session or late,
+    /// <b>Removal at commit</b> (the plan's 5.4). Under <see cref="DeletedFileRemoval.AtCommit"/>, a commit that stands, in its own session or late,
     /// and whose line has had its confirmed flush, then removes the groups of the files it deleted, from the deletions that it still holds in memory,
     /// and only while no backup policy is attached, which it reads in the read hold of <see cref="RepoOwner.PolicyLock"/> that it keeps until it has
     /// stopped removing. That is done after the transaction's lock is released and before anything is raised. It waits for the policy lock for no

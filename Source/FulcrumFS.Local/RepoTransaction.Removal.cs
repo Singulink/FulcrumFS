@@ -1,7 +1,7 @@
 namespace FulcrumFS;
 
 /// <content>
-/// Removal at commit: under <see cref="RepoRemovalRule.AtCommit"/>, a commit that stands removes the groups of its own deletions.
+/// Removal at commit: under <see cref="DeletedFileRemoval.AtCommit"/>, a commit that stands removes the groups of its own deletions.
 /// </content>
 internal sealed partial class RepoTransaction
 {
@@ -46,7 +46,7 @@ internal sealed partial class RepoTransaction
     // deleted makes none of its own; its lines make a run due by the first rule, as every commit's do.
     private async ValueTask RemoveAtCommitAsync(JournalTransaction journal, JournalCommitResult result)
     {
-        if (_owner.RemovalRule.Kind is not RepoRemovalRuleKind.AtCommit ||
+        if (_owner.RemovalRule.Kind is not DeletedFileRemovalKind.AtCommit ||
             result.Outcome is not (JournalCommitOutcome.Committed or JournalCommitOutcome.CommittedLate) ||
             !journal.HasDeletions)
         {

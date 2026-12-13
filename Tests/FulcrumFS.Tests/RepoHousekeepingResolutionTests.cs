@@ -9,8 +9,8 @@ namespace FulcrumFS;
 [PrefixTestClass]
 public sealed class RepoHousekeepingResolutionTests
 {
-    private const RepoIndeterminateResolution Keep = RepoIndeterminateResolution.Keep;
-    private const RepoIndeterminateResolution Delete = RepoIndeterminateResolution.Delete;
+    private const IndeterminateResolution Keep = IndeterminateResolution.Keep;
+    private const IndeterminateResolution Delete = IndeterminateResolution.Delete;
 
     private static readonly TimeSpan Timeout = RepoOwnerTestHarness.Timeout;
     private static readonly TimeSpan Second = TimeSpan.FromSeconds(1);
@@ -508,7 +508,7 @@ public sealed class RepoHousekeepingResolutionTests
         var result = await h.RunToCompletionAsync(RepoRunCutOff.None);
 
         // A resolver that accepts any number is asked in blocks that the run holds in memory.
-        int block = Math.Min(size, RepoIndeterminateFileResolver.MaxBlockSizeInMemory);
+        int block = Math.Min(size, RepoHousekeeping.MaxResolverBlockSize);
 
         resolver.Calls.Select(call => call.Length).ShouldBe(files.Chunk(block).Select(chunk => chunk.Length));
         resolver.Asked.ShouldBe(files);
@@ -521,7 +521,7 @@ public sealed class RepoHousekeepingResolutionTests
     public async Task Resolve_DeleteAnswer_IsHeldByTheRemovalRule_CountedFromTheResolution()
     {
         var resolver = new TestFileResolver { Answer = _ => Delete };
-        await using var h = await CreateAsync(removalRule: RepoRemovalRule.After(Hour), resolver: resolver);
+        await using var h = await CreateAsync(removalRule: DeletedFileRemoval.After(Hour), resolver: resolver);
         var tx = JournalTransactionId.Create();
         var file = h.CreateFile();
 
@@ -569,8 +569,8 @@ public sealed class RepoHousekeepingResolutionTests
         resolver.Answer = file => (file == files[2], failure) switch
         {
             (false, _) => Delete,
-            (true, "unspecified") => RepoIndeterminateResolution.Unspecified,
-            (true, "no answer") => (RepoIndeterminateResolution)7,
+            (true, "unspecified") => IndeterminateResolution.Unspecified,
+            (true, "no answer") => (IndeterminateResolution)7,
             _ => throw thrown,
         };
 
@@ -689,6 +689,85 @@ public sealed class RepoHousekeepingResolutionTests
         h.LostFiles().ShouldBe(new[] { readable, held }.Order(StringComparer.Ordinal));
 
         (await h.RunToCompletionAsync(RepoRunCutOff.None)).LostFilesResolved.ShouldBe(2);
+    }
+
+    // The values of an answer, and the resolver that is made from a delegate
+
+    [TestMethod]
+    public void Resolution_ZeroIsUnspecified_SoAnAnswerThatWasNeverWrittenIsNone()
+    {
+        default(IndeterminateResolution).ShouldBe(IndeterminateResolution.Unspecified);
+        ((int)Keep, (int)Delete).ShouldBe((1, 2));
+    }
+
+    [TestMethod]
+    public async Task Resolve_ResolverMadeFromADelegate_AsksItAboutEachFileInTurn_AndTakesTheDefaultNumberOfFilesInACall()
+    {
+        var asked = new List<Guid>();
+        Guid deleted = default;
+
+        Should.Throw<ArgumentNullException>(() => IndeterminateFileResolver.Create(null!));
+
+        var resolver = IndeterminateFileResolver.Create((fileId, _) =>
+        {
+            asked.Add(fileId.Guid);
+            return ValueTask.FromResult(fileId.Guid == deleted ? Delete : Keep);
+        });
+
+        resolver.MaxBlockSize.ShouldBe(1000);
+
+        await using var h = await CreateAsync(resolver: resolver);
+        var tx = JournalTransactionId.Create();
+        var files = h.CreateFiles(3);
+        deleted = files[1];
+
+        h.WriteLost(tx, h.UtcNow - Day, false, [.. files.Select(JournalLine.Add)]);
+        var resolvedAt = h.UtcNow;
+
+        var result = await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+        (result.LostFilesResolved, result.FilesResolvedKept, result.FilesResolvedDeleted).ShouldBe((1, 2, 1));
+        asked.ShouldBe(files);
+        h.ReadWaiting(ResolutionName(resolvedAt, tx)).ShouldBe([JournalLine.Delete(deleted)]);
+        h.LostFiles().ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    [DataRow(0)]
+    [DataRow(7)]
+    public async Task Resolve_ResolverMadeFromADelegateThatGivesNoAnswerForAFile_Fails_ResolvesNothing_AndIsNotAskedAboutTheRest(int answer)
+    {
+        var asked = new List<Guid>();
+        Guid unanswered = default;
+
+        var resolver = IndeterminateFileResolver.Create((fileId, _) =>
+        {
+            asked.Add(fileId.Guid);
+            return ValueTask.FromResult(fileId.Guid == unanswered ? (IndeterminateResolution)answer : Delete);
+        });
+
+        await using var h = await CreateAsync(resolver: resolver);
+        var files = h.CreateFiles(3);
+        unanswered = files[1];
+
+        string name = h.WriteLost(JournalTransactionId.Create(), h.UtcNow - Day, false, [.. files.Select(JournalLine.Add)]);
+
+        var result = await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+        result.ResolverFailure.ShouldBeOfType<InvalidOperationException>();
+        (result.ResolutionSkipped, result.LostFilesResolved, result.FilesResolvedDeleted).ShouldBe((RepoResolutionSkipReason.ResolverFailed, 0, 0));
+        asked.ShouldBe([files[0], files[1]]);
+        h.LostFiles().ShouldBe([name]);
+
+        foreach (var file in files)
+            h.WhereIs(file).ShouldBe("files");
+    }
+
+    [TestMethod]
+    public void FinishedException_OfAReasonThatIsNotOne_Throws()
+    {
+        Should.Throw<ArgumentOutOfRangeException>(() => new RepoTransactionFinishedException((RepoTransactionEndReason)4));
+        new RepoTransactionFinishedException(RepoTransactionEndReason.Lost).Reason.ShouldBe(RepoTransactionEndReason.Lost);
     }
 
     // A crash between the move and the deletion of the lost file

@@ -48,7 +48,7 @@ namespace FulcrumFS;
 /// confirmed flush of its line), the removal of the group of an add that failed or was discarded (none, and why none is needed), the working
 /// directories of an add (none: see <see cref="RepoFileAdd"/>), and removal at commit (a check before each group, as a run makes it).</para>
 /// <para>
-/// <b>Removal at commit</b> (the plan's 5.4). Under <see cref="RepoRemovalRule.AtCommit"/>, a commit that stands removes the groups of the files
+/// <b>Removal at commit</b> (the plan's 5.4). Under <see cref="DeletedFileRemoval.AtCommit"/>, a commit that stands removes the groups of the files
 /// it deleted, after its line is confirmed and only while no backup policy is attached, which it reads in the read hold of
 /// <see cref="RepoOwner.PolicyLock"/>. It runs outside the transaction's lock, never throws, and leaves for a run whatever it does not remove (see
 /// <see cref="CommitAsync(Func{CancellationToken, Task}, CancellationToken)"/>).</para>

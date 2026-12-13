@@ -2,7 +2,7 @@ namespace FulcrumFS;
 
 /// <summary>
 /// The scheduler of the process (strictly, of the assembly load context): one timer that starts the scheduled housekeeping runs of every instance in
-/// the order they fall due, at most <see cref="RepoHousekeepingSchedule.MaxRunsAtOnce"/> of them inside their steps at once (the plan's 7.7).
+/// the order they fall due, at most <see cref="HousekeepingSchedule.MaxRunsAtOnce"/> of them inside their steps at once (the plan's 7.7).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -55,7 +55,7 @@ internal sealed class RepoHousekeepingScheduler
     /// <param name="timers">What creates the timer, or <see langword="null"/> for <paramref name="clock"/>. Its readings must be those of the clock.
     /// </param>
     /// <param name="maxRunsAtOnce">The most scheduled runs inside their steps at once.</param>
-    public RepoHousekeepingScheduler(TimeProvider clock, TimeProvider? timers = null, int maxRunsAtOnce = RepoHousekeepingSchedule.MaxRunsAtOnce)
+    public RepoHousekeepingScheduler(TimeProvider clock, TimeProvider? timers = null, int maxRunsAtOnce = HousekeepingSchedule.MaxRunsAtOnce)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxRunsAtOnce, 1);
 

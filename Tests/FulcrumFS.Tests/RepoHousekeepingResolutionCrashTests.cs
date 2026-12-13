@@ -206,7 +206,7 @@ public sealed class RepoHousekeepingResolutionCrashTests
             var w = new Workload(h, resolver);
             var dayBefore = h.UtcNow - TimeSpan.FromDays(1);
 
-            resolver.Answer = file => w.Label(file).EndsWith(".keep", StringComparison.Ordinal) ? RepoIndeterminateResolution.Keep : RepoIndeterminateResolution.Delete;
+            resolver.Answer = file => w.Label(file).EndsWith(".keep", StringComparison.Ordinal) ? IndeterminateResolution.Keep : IndeterminateResolution.Delete;
 
             // Old enough and waiting for nothing: a file that is kept, two that are deleted, one whose group has the whole-file delete marker, and
             // one that has no group.

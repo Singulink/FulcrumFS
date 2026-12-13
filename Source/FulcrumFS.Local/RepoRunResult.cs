@@ -221,7 +221,7 @@ internal sealed class RepoRunResult
     // Deleted files.
 
     /// <summary>
-    /// Gets the cut-off the run went by, which the removal rule gave it (see <see cref="RepoRemovalRule"/>): the deletions it released are those
+    /// Gets the cut-off the run went by, which the removal rule gave it (see <see cref="DeletedFileRemoval"/>): the deletions it released are those
     /// recorded up to it. <see cref="RepoRunCutOff.None"/> if it had none or did not get to work it out.
     /// </summary>
     public RepoRunCutOff RemovalCutoff => Steps?.CutOff ?? default;

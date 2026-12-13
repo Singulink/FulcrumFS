@@ -44,8 +44,8 @@ internal enum RepoOwnerNoticeKind
     UnreadableWaitingFile,
 
     /// <summary>
-    /// The housekeeping is overdue under <see cref="RepoHousekeepingSchedule.Manual"/>: the lines that no run has consumed have passed
-    /// <see cref="RepoHousekeepingSchedule.OverdueJournalLength"/> (the plan's 7.7). <see cref="RepoOwnerNotice.Overdue"/> says so. It is queued once
+    /// The housekeeping is overdue under <see cref="HousekeepingSchedule.Manual"/>: the lines that no run has consumed have passed
+    /// <see cref="HousekeepingSchedule.OverdueJournalLength"/> (the plan's 7.7). <see cref="RepoOwnerNotice.Overdue"/> says so. It is queued once
     /// each time the length passes the size, and not again until a run has brought it back under.
     /// </summary>
     HousekeepingOverdue,
@@ -213,7 +213,7 @@ internal sealed class RepoSessionStart
         LastCompletedRun = lastCompletedRun;
         Upgrade = upgrade;
 
-        if (lastCompletedRun is { } lastRun && utcNow - lastRun > RepoHousekeepingSchedule.OverdueAge)
+        if (lastCompletedRun is { } lastRun && utcNow - lastRun > HousekeepingSchedule.OverdueAge)
             HousekeepingOverdue = new(RepoHousekeepingOverdueReason.LastRunTooOld, lastRun, null);
     }
 
@@ -287,7 +287,7 @@ internal sealed class RepoSessionStart
 
     /// <summary>
     /// Gets why the housekeeping is overdue, if the start found it so: the last completed run is older than
-    /// <see cref="RepoHousekeepingSchedule.OverdueAge"/>; <see langword="null"/> otherwise. A repository that records no time is not overdue by
+    /// <see cref="HousekeepingSchedule.OverdueAge"/>; <see langword="null"/> otherwise. A repository that records no time is not overdue by
     /// this: a lost time costs one early run and nothing else, and a new repository has none.
     /// </summary>
     public RepoHousekeepingOverdue? HousekeepingOverdue { get; }
@@ -299,13 +299,13 @@ internal sealed class RepoSessionStart
 internal enum RepoHousekeepingOverdueReason
 {
     /// <summary>
-    /// A session start found that the last completed run is older than <see cref="RepoHousekeepingSchedule.OverdueAge"/>.
+    /// A session start found that the last completed run is older than <see cref="HousekeepingSchedule.OverdueAge"/>.
     /// </summary>
     LastRunTooOld,
 
     /// <summary>
-    /// Under <see cref="RepoHousekeepingSchedule.Manual"/>, the lines that no run has consumed have passed
-    /// <see cref="RepoHousekeepingSchedule.OverdueJournalLength"/>. Under a schedule that makes runs, a run is made instead.
+    /// Under <see cref="HousekeepingSchedule.Manual"/>, the lines that no run has consumed have passed
+    /// <see cref="HousekeepingSchedule.OverdueJournalLength"/>. Under a schedule that makes runs, a run is made instead.
     /// </summary>
     JournalTooLong,
 }
@@ -352,7 +352,7 @@ internal enum RepoRunDue
     LeftByOperation = 4,
 
     /// <summary>
-    /// A commit under <see cref="RepoRemovalRule.AtCommit"/> left something it could not remove (the plan's 5.4): a run is due at once, but not
+    /// A commit under <see cref="DeletedFileRemoval.AtCommit"/> left something it could not remove (the plan's 5.4): a run is due at once, but not
     /// sooner than the settling time after the last run ended.
     /// </summary>
     LeftByRemovalAtCommit = 8,

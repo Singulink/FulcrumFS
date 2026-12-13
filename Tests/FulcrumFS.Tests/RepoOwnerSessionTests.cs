@@ -640,32 +640,32 @@ public sealed class RepoOwnerSessionTests
     [TestMethod]
     public void Options_SessionStartWait_IsAnEighthOfTheAccessWaitUnlessSet_AndNeverNegative()
     {
-        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, Schedule = RepoHousekeepingSchedule.Manual }.SessionStartWait.ShouldBeNull();
+        new RepoOwnerOptions { RemovalRule = DeletedFileRemoval.Manual, Schedule = HousekeepingSchedule.Manual }.SessionStartWait.ShouldBeNull();
         RepoOwnerOptions.SessionStartWaitFraction.ShouldBe(8);
 
-        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, Schedule = RepoHousekeepingSchedule.Manual, SessionStartWait = TimeSpan.Zero }.Validate();
-        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, Schedule = RepoHousekeepingSchedule.Manual, AccessWait = TimeSpan.Zero }.Validate();
+        new RepoOwnerOptions { RemovalRule = DeletedFileRemoval.Manual, Schedule = HousekeepingSchedule.Manual, SessionStartWait = TimeSpan.Zero }.Validate();
+        new RepoOwnerOptions { RemovalRule = DeletedFileRemoval.Manual, Schedule = HousekeepingSchedule.Manual, AccessWait = TimeSpan.Zero }.Validate();
 
         Should.Throw<ArgumentOutOfRangeException>(
-            () => new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, Schedule = RepoHousekeepingSchedule.Manual, SessionStartWait = TimeSpan.FromMilliseconds(-1) }.Validate())
+            () => new RepoOwnerOptions { RemovalRule = DeletedFileRemoval.Manual, Schedule = HousekeepingSchedule.Manual, SessionStartWait = TimeSpan.FromMilliseconds(-1) }.Validate())
             .ParamName.ShouldBe(nameof(RepoOwnerOptions.SessionStartWait));
 
         // The time for deleting is set the same way, and is half of the access wait unless it is.
-        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, Schedule = RepoHousekeepingSchedule.Manual }.SessionStartCleanupWait.ShouldBeNull();
+        new RepoOwnerOptions { RemovalRule = DeletedFileRemoval.Manual, Schedule = HousekeepingSchedule.Manual }.SessionStartCleanupWait.ShouldBeNull();
         RepoOwnerOptions.SessionStartCleanupFraction.ShouldBe(2);
-        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, Schedule = RepoHousekeepingSchedule.Manual, SessionStartCleanupWait = TimeSpan.Zero }.Validate();
+        new RepoOwnerOptions { RemovalRule = DeletedFileRemoval.Manual, Schedule = HousekeepingSchedule.Manual, SessionStartCleanupWait = TimeSpan.Zero }.Validate();
 
         Should.Throw<ArgumentOutOfRangeException>(
-            () => new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, Schedule = RepoHousekeepingSchedule.Manual, SessionStartCleanupWait = TimeSpan.FromMilliseconds(-1) }.Validate())
+            () => new RepoOwnerOptions { RemovalRule = DeletedFileRemoval.Manual, Schedule = HousekeepingSchedule.Manual, SessionStartCleanupWait = TimeSpan.FromMilliseconds(-1) }.Validate())
             .ParamName.ShouldBe(nameof(RepoOwnerOptions.SessionStartCleanupWait));
 
         // The floor of free space is 256 MB unless it is set, zero turns it off, and it is never negative.
-        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, Schedule = RepoHousekeepingSchedule.Manual }.MinimumFreeSpace.ShouldBe(256L * 1024 * 1024);
-        new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, Schedule = RepoHousekeepingSchedule.Manual, MinimumFreeSpace = 0 }.Validate();
-        Should.Throw<ArgumentOutOfRangeException>(() => new RepoOwnerOptions { RemovalRule = RepoRemovalRule.Manual, Schedule = RepoHousekeepingSchedule.Manual, MinimumFreeSpace = -1 }.Validate());
+        new RepoOwnerOptions { RemovalRule = DeletedFileRemoval.Manual, Schedule = HousekeepingSchedule.Manual }.MinimumFreeSpace.ShouldBe(256L * 1024 * 1024);
+        new RepoOwnerOptions { RemovalRule = DeletedFileRemoval.Manual, Schedule = HousekeepingSchedule.Manual, MinimumFreeSpace = 0 }.Validate();
+        Should.Throw<ArgumentOutOfRangeException>(() => new RepoOwnerOptions { RemovalRule = DeletedFileRemoval.Manual, Schedule = HousekeepingSchedule.Manual, MinimumFreeSpace = -1 }.Validate());
 
         // The removal rule has no default, and the owner holds the one it is given for every run and every commit over it.
-        Should.Throw<ArgumentNullException>(() => new RepoOwnerOptions { RemovalRule = null!, Schedule = RepoHousekeepingSchedule.Manual });
+        Should.Throw<ArgumentNullException>(() => new RepoOwnerOptions { RemovalRule = null!, Schedule = HousekeepingSchedule.Manual });
     }
 
     [TestMethod]

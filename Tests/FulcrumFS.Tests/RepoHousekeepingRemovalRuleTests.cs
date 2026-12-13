@@ -17,17 +17,17 @@ public sealed class RepoHousekeepingRemovalRuleTests
     [TestMethod]
     public void Rule_RefusesANegativeDelayOrMinimumAge_AndIsWrittenAsThePublicOptionIs()
     {
-        Should.Throw<ArgumentOutOfRangeException>(() => RepoRemovalRule.After(TimeSpan.FromTicks(-1)));
-        Should.Throw<ArgumentOutOfRangeException>(() => RepoRemovalRule.OnceBackedUp(_ => default, TimeSpan.FromTicks(-1)));
-        Should.Throw<ArgumentNullException>(() => RepoRemovalRule.OnceBackedUp(null!));
+        Should.Throw<ArgumentOutOfRangeException>(() => DeletedFileRemoval.After(TimeSpan.FromTicks(-1)));
+        Should.Throw<ArgumentOutOfRangeException>(() => DeletedFileRemoval.OnceBackedUp(_ => default, TimeSpan.FromTicks(-1)));
+        Should.Throw<ArgumentNullException>(() => DeletedFileRemoval.OnceBackedUp(null!));
 
-        (RepoRemovalRule.After(TimeSpan.FromDays(7)).ToString(), RepoRemovalRule.AtCommit.ToString(), RepoRemovalRule.Manual.ToString())
+        (DeletedFileRemoval.After(TimeSpan.FromDays(7)).ToString(), DeletedFileRemoval.AtCommit.ToString(), DeletedFileRemoval.Manual.ToString())
             .ShouldBe(("After(7.00:00:00)", "AtCommit", "Manual"));
-        (RepoRemovalRule.OnceBackedUp(_ => default).ToString(), RepoRemovalRule.OnceBackedUp(_ => default, Hour).ToString())
+        (DeletedFileRemoval.OnceBackedUp(_ => default).ToString(), DeletedFileRemoval.OnceBackedUp(_ => default, Hour).ToString())
             .ShouldBe(("OnceBackedUp", "OnceBackedUp(minimumAge: 01:00:00)"));
 
-        RepoRemovalRule.Manual.TakesCutOff.ShouldBeTrue();
-        RepoRemovalRule.AtCommit.TakesCutOff.ShouldBeFalse();
+        DeletedFileRemoval.Manual.TakesCutOff.ShouldBeTrue();
+        DeletedFileRemoval.AtCommit.TakesCutOff.ShouldBeFalse();
     }
 
     // After a delay
@@ -35,7 +35,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
     [TestMethod]
     public async Task After_ReleasesADeletionOnceItIsAsOldAsTheDelay_CountedFromTheEndOfTheSecondItWasRecordedIn()
     {
-        await using var h = await CreateAsync(removalRule: RepoRemovalRule.After(Hour));
+        await using var h = await CreateAsync(removalRule: DeletedFileRemoval.After(Hour));
         var (filed, released) = (h.CreateFile(), h.CreateFile());
 
         // Recorded in the middle of a second, so taken as recorded at the end of it.
@@ -72,7 +72,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
     [TestMethod]
     public async Task After_WithADelayLongerThanTheClockReachesBack_ReleasesNothing_AndFailsNothing()
     {
-        await using var h = await CreateAsync(removalRule: RepoRemovalRule.After(TimeSpan.MaxValue));
+        await using var h = await CreateAsync(removalRule: DeletedFileRemoval.After(TimeSpan.MaxValue));
         var deleted = h.CreateFile();
 
         await h.CommittedAsync(adds: 0, deleted);
@@ -90,7 +90,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
     [TestMethod]
     public async Task AtCommit_MakesEveryDeletionDue_WithNoComparisonOfTimes_AndTheRunFilesNothing()
     {
-        await using var h = await CreateAsync(removalRule: RepoRemovalRule.AtCommit);
+        await using var h = await CreateAsync(removalRule: DeletedFileRemoval.AtCommit);
         var (waiting, committed) = (h.CreateFile(), h.CreateFile());
 
         // A waiting file of an earlier rule, and a deletion committed just now. Then the clock is stepped back a day.
@@ -113,7 +113,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
     [TestMethod]
     public async Task Manual_RemovesOnlyByTheCutOffACallGives_AndACallWithoutOneOrWithNoneRemovesNothing()
     {
-        await using var h = await CreateAsync(removalRule: RepoRemovalRule.Manual);
+        await using var h = await CreateAsync(removalRule: DeletedFileRemoval.Manual);
         var deleted = h.CreateFile();
 
         await h.CommittedAsync(adds: 0, deleted);
@@ -139,7 +139,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
     [TestMethod]
     public async Task Manual_ACallWithoutACutOffJoinsAWaitingCallWithNone()
     {
-        await using var h = await CreateAsync(removalRule: RepoRemovalRule.Manual);
+        await using var h = await CreateAsync(removalRule: DeletedFileRemoval.Manual);
         var gate = h.HoldAt(RepoHousekeepingStep.CheckedAndFinished);
 
         var first = h.Run.RunAsync(h.Due);
@@ -186,12 +186,12 @@ public sealed class RepoHousekeepingRemovalRuleTests
     [TestMethod]
     public async Task Call_ThatNamesACutOff_WhereTheRuleIsNotManual_ThrowsUnderABackupPolicyToo()
     {
-        await using var h = await CreateUnderPolicyAsync(RepoRemovalRule.After(Hour));
+        await using var h = await CreateUnderPolicyAsync(DeletedFileRemoval.After(Hour));
 
         await Should.ThrowAsync<InvalidOperationException>(h.Run.RunAsync(RepoRunCutOff.None));
 
         // Under the manual rule the same call is made, and the run stops for the policy.
-        await using var manual = await CreateUnderPolicyAsync(RepoRemovalRule.Manual);
+        await using var manual = await CreateUnderPolicyAsync(DeletedFileRemoval.Manual);
 
         (await manual.Run.RunAsync(manual.Due).WaitAsync(Timeout)).Outcome.ShouldBe(RepoRunOutcome.BackupNotConfigured);
     }
@@ -199,7 +199,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
     [TestMethod]
     public async Task ScheduledRun_GoesByTheRuleOfTheInstance()
     {
-        await using var h = await CreateAsync(removalRule: RepoRemovalRule.After(Hour));
+        await using var h = await CreateAsync(removalRule: DeletedFileRemoval.After(Hour));
         var deleted = h.CreateFile();
 
         await h.CommittedAsync(adds: 0, deleted);
@@ -810,18 +810,18 @@ public sealed class RepoHousekeepingRemovalRuleTests
         (result.Outcome, h.WhereIs(deleted)).ShouldBe((RepoRunOutcome.Disposed, "files"));
     }
 
-    private static RepoRemovalRule GetRule(string name) => name switch
+    private static DeletedFileRemoval GetRule(string name) => name switch
     {
-        "After" => RepoRemovalRule.After(Hour),
-        "OnceBackedUp" => RepoRemovalRule.OnceBackedUp(_ => default),
-        "AtCommit" => RepoRemovalRule.AtCommit,
-        _ => RepoRemovalRule.Manual,
+        "After" => DeletedFileRemoval.After(Hour),
+        "OnceBackedUp" => DeletedFileRemoval.OnceBackedUp(_ => default),
+        "AtCommit" => DeletedFileRemoval.AtCommit,
+        _ => DeletedFileRemoval.Manual,
     };
 
     private static Task<RepoRunResult> CallAsync(RepoHousekeepingTestHarness h) => h.Run.RunAsync().WaitAsync(Timeout);
 
     // A repository with a backup policy attached, as far as an owner knows one: the info file says so.
-    private static async Task<RepoHousekeepingTestHarness> CreateUnderPolicyAsync(RepoRemovalRule removalRule)
+    private static async Task<RepoHousekeepingTestHarness> CreateUnderPolicyAsync(DeletedFileRemoval removalRule)
     {
         var owners = new RepoOwnerTestHarness();
         await owners.CreateRepositoryAsync();
@@ -851,7 +851,7 @@ public sealed class RepoHousekeepingRemovalRuleTests
         // The token that the callback was last asked with.
         public CancellationToken Token { get; private set; }
 
-        public RepoRemovalRule Rule(TimeSpan minimumAge = default) => RepoRemovalRule.OnceBackedUp(GetLastStartAsync, minimumAge);
+        public DeletedFileRemoval Rule(TimeSpan minimumAge = default) => DeletedFileRemoval.OnceBackedUp(GetLastStartAsync, minimumAge);
 
         private async ValueTask<DateTimeOffset?> GetLastStartAsync(CancellationToken cancellationToken)
         {

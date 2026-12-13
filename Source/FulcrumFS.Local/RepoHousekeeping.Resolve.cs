@@ -9,6 +9,12 @@ namespace FulcrumFS;
 /// </content>
 internal sealed partial class RepoHousekeeping
 {
+    /// <summary>
+    /// The most files that a run puts to the resolver in one call, whatever the resolver says it accepts (see
+    /// <see cref="IIndeterminateFileResolver.MaxBlockSize"/>): a block is held in memory, with its answers.
+    /// </summary>
+    internal const int MaxResolverBlockSize = 10_000;
+
     // The listing that counts the lost files and keeps none of their names.
     private static readonly HashSet<JournalTransactionId> _noTransactions = [];
 
@@ -61,7 +67,7 @@ internal sealed partial class RepoHousekeeping
     private JournalLine[]? _answerLines;
     private int _answerLineCount;
     private FileId[]? _block;
-    private RepoIndeterminateResolution[]? _blockAnswers;
+    private IndeterminateResolution[]? _blockAnswers;
     private int _blockCount;
     private int _blockSize;
     private ResolutionCounts _counts;
@@ -533,9 +539,9 @@ internal sealed partial class RepoHousekeeping
                 $"The resolver of indeterminate files says that it accepts {size} files at a time. A resolver accepts at least one file in a call."));
         }
 
-        _blockSize = Math.Min(size, RepoIndeterminateFileResolver.MaxBlockSizeInMemory);
+        _blockSize = Math.Min(size, MaxResolverBlockSize);
         _block = ArrayPool<FileId>.Shared.Rent(_blockSize);
-        _blockAnswers = ArrayPool<RepoIndeterminateResolution>.Shared.Rent(_blockSize);
+        _blockAnswers = ArrayPool<IndeterminateResolution>.Shared.Rent(_blockSize);
 
         return true;
     }
@@ -739,17 +745,17 @@ internal sealed partial class RepoHousekeeping
         {
             switch (answered[i])
             {
-                case RepoIndeterminateResolution.Keep:
+                case IndeterminateResolution.Keep:
                     _counts.Kept++;
                     break;
 
-                case RepoIndeterminateResolution.Delete:
+                case IndeterminateResolution.Delete:
                     AddAnswerLine(JournalLine.Delete(_block![i].Guid));
                     _counts.Deleted++;
                     break;
 
                 default:
-                    string what = answered[i] is RepoIndeterminateResolution.Unspecified ? "unspecified" : $"at {(int)answered[i]}, which is no answer";
+                    string what = answered[i] is IndeterminateResolution.Unspecified ? "unspecified" : $"at {(int)answered[i]}, which is no answer";
 
                     return FailResolver(new InvalidOperationException(
                         $"The resolver of indeterminate files left the answer for the file '{_block![i]}' {what}. It answers Keep or Delete for every " +
@@ -1289,7 +1295,7 @@ internal sealed partial class RepoHousekeeping
         if (_blockAnswers is { } answers)
         {
             _blockAnswers = null;
-            ArrayPool<RepoIndeterminateResolution>.Shared.Return(answers);
+            ArrayPool<IndeterminateResolution>.Shared.Return(answers);
         }
 
         _answers = null;

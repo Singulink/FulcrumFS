@@ -6,7 +6,7 @@ namespace FulcrumFS;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The removal rule of the instance gives a run this one thing (the plan's 7.4; see <see cref="RepoRemovalRule"/>), and the steps that release and
+/// The removal rule of the instance gives a run this one thing (the plan's 7.4; see <see cref="DeletedFileRemoval"/>), and the steps that release and
 /// file deletions do not know which rule it came from: a delay gives now less the delay, an external backup gives the start of its last completed
 /// backup, a manual rule gives what the caller passed, and removal at commit gives <see cref="Everything"/>.</para>
 /// <para>
