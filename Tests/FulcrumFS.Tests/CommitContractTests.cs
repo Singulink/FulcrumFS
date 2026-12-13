@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using FulcrumFS.Utilities;
 
@@ -76,16 +77,7 @@ public sealed class CommitContractTests
             failures.ShouldHaveSingleItem();
 
             // The cleaner asks the application about that file only.
-            var asked = new List<FileId>();
-
-            await repo.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return IndeterminateResolution.Keep;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(repo, _ => IndeterminateResolution.Keep);
 
             asked.ShouldBe([indeterminate]);
             ShouldBeCommitted(repoDir, indeterminate);
@@ -149,16 +141,7 @@ public sealed class CommitContractTests
             failures.ShouldHaveSingleItem();
 
             // The application's database has committed the deletion, so its answer to the cleaner is to delete the file.
-            var asked = new List<FileId>();
-
-            await repo.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return IndeterminateResolution.Delete;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(repo, _ => IndeterminateResolution.Delete);
 
             asked.ShouldBe([indeterminate]);
             fileIds.ShouldAllBe(id => FileDir(repoDir, id).State != EntryState.Exists);
@@ -278,16 +261,7 @@ public sealed class CommitContractTests
             }
 
             // The next cleanup pass asks the application about the file, as about any indeterminate file, and removes the marker.
-            var asked = new List<FileId>();
-
-            await repo.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return IndeterminateResolution.Keep;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(repo, _ => IndeterminateResolution.Keep);
 
             asked.ShouldBe([added]);
             ShouldBeCommitted(repoDir, added);
@@ -407,16 +381,7 @@ public sealed class CommitContractTests
             ShouldBeCommitted(repoDir, committed);
             ShouldBeDeleted(repoDir, deleted, deleteMode);
 
-            var asked = new List<FileId>();
-
-            await repo.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return IndeterminateResolution.Keep;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(repo, _ => IndeterminateResolution.Keep);
 
             asked.ShouldBe([indeterminate]);
             ShouldBeCommitted(repoDir, indeterminate);
@@ -621,16 +586,7 @@ public sealed class CommitContractTests
                 (await CollectAsync(repo)).ShouldAllBe(e => e.IsIndeterminate && !e.IsPendingDeletion);
 
                 // The cleaner asks the application, whose database has the rows of the added files and no longer has that of the deleted one.
-                var asked = new List<FileId>();
-
-                await repo.CleanAsync(
-                    TimeSpan.Zero,
-                    id =>
-                    {
-                        asked.Add(id);
-                        return id == deleted ? IndeterminateResolution.Delete : IndeterminateResolution.Keep;
-                    },
-                    TestContext.CancellationToken);
+                var asked = await CleanAnsweringAsync(repo, id => id == deleted ? IndeterminateResolution.Delete : IndeterminateResolution.Keep);
 
                 asked.ShouldBe([added, addedLate, deleted], ignoreOrder: true);
                 ShouldBeCommitted(repoDir, added);
@@ -680,7 +636,7 @@ public sealed class CommitContractTests
             {
                 FileDir(repoDir, fileId).State.ShouldBe(EntryState.Exists);
                 IndeterminateMarker(repoDir, fileId).State.ShouldBe(EntryState.Exists);
-                IsHeld(IndeterminateMarker(repoDir, fileId)).ShouldBeFalse();
+                ShouldNotBeHeld(IndeterminateMarker(repoDir, fileId));
             }
         }
         finally
@@ -693,16 +649,7 @@ public sealed class CommitContractTests
 
         try
         {
-            var asked = new List<FileId>();
-
-            await reopened.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return id == added ? IndeterminateResolution.Keep : IndeterminateResolution.Delete;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(reopened, id => id == added ? IndeterminateResolution.Keep : IndeterminateResolution.Delete);
 
             asked.ShouldBe([added, deleted], ignoreOrder: true);
             ShouldBeCommitted(repoDir, added);
@@ -770,7 +717,7 @@ public sealed class CommitContractTests
 
             // Nothing is reported and no file is deleted. The journal is committed, and nobody holds it.
             failures.ShouldBeEmpty();
-            IsHeld(CleanupDir(repoDir).GetChildFiles("*" + FileRepoPaths.CommittedJournalExtension).ShouldHaveSingleItem()).ShouldBeFalse();
+            ShouldNotBeHeld(CleanupDir(repoDir).GetChildFiles("*" + FileRepoPaths.CommittedJournalExtension).ShouldHaveSingleItem());
             fileIds.ShouldAllBe(id => FileDir(repoDir, id).State == EntryState.Exists);
         }
         finally
@@ -783,16 +730,7 @@ public sealed class CommitContractTests
 
         try
         {
-            var asked = new List<FileId>();
-
-            await reopened.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return IndeterminateResolution.Keep;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(reopened, _ => IndeterminateResolution.Keep);
 
             asked.ShouldBeEmpty();
             fileIds.ShouldAllBe(id => FileDir(repoDir, id).State != EntryState.Exists);
@@ -982,7 +920,7 @@ public sealed class CommitContractTests
                 else
                 {
                     CleanupDir(repoDir).GetChildFiles().ShouldHaveSingleItem().ShouldBe(committedJournal);
-                    IsHeld(committedJournal).ShouldBeFalse();
+                    ShouldNotBeHeld(committedJournal);
                 }
             }
             else
@@ -992,23 +930,14 @@ public sealed class CommitContractTests
                 await txn.DisposeAsync();
 
                 committedJournal.State.ShouldBe(EntryState.Exists);
-                IsHeld(committedJournal).ShouldBeFalse();
+                ShouldNotBeHeld(committedJournal);
                 IndeterminateMarker(repoDir, added).State.ShouldBe(EntryState.Exists);
-                IsHeld(IndeterminateMarker(repoDir, added)).ShouldBeFalse();
+                ShouldNotBeHeld(IndeterminateMarker(repoDir, added));
                 fileIds.ShouldAllBe(id => FileDir(repoDir, id).State == EntryState.Exists);
             }
 
             // The callback is never asked about the deletions, only about the add if its commit was abandoned.
-            var asked = new List<FileId>();
-
-            await repo.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return IndeterminateResolution.Keep;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(repo, _ => IndeterminateResolution.Keep);
 
             FileId[] expectedAsked = commitAgain ? [] : [added];
             asked.ShouldBe(expectedAsked);
@@ -1067,16 +996,7 @@ public sealed class CommitContractTests
             CleanupDir(repoDir).GetChildFiles().ShouldHaveSingleItem().ShouldBe(IndeterminateMarker(repoDir, indeterminate));
             FileDir(repoDir, indeterminate).State.ShouldBe(EntryState.Exists);
 
-            var asked = new List<FileId>();
-
-            await repo.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return IndeterminateResolution.Keep;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(repo, _ => IndeterminateResolution.Keep);
 
             asked.ShouldBe([indeterminate]);
             ShouldBeCommitted(repoDir, indeterminate);
@@ -1127,16 +1047,7 @@ public sealed class CommitContractTests
             FileDir(repoDir, indeterminate).State.ShouldBe(EntryState.Exists);
             IndeterminateMarker(repoDir, indeterminate).State.ShouldBe(EntryState.Exists);
 
-            var asked = new List<FileId>();
-
-            await repo.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return IndeterminateResolution.Delete;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(repo, _ => IndeterminateResolution.Delete);
 
             asked.ShouldBe([indeterminate]);
             fileIds.ShouldAllBe(id => FileDir(repoDir, id).State != EntryState.Exists);
@@ -1226,12 +1137,12 @@ public sealed class CommitContractTests
             failures.ShouldBeEmpty();
 
             var journal = CleanupDir(repoDir).GetChildFiles("*" + FileRepoPaths.CommittedJournalExtension).ShouldHaveSingleItem();
-            IsHeld(journal).ShouldBeFalse();
+            ShouldNotBeHeld(journal);
             fileIds.ShouldAllBe(id => FileDir(repoDir, id).State == EntryState.Exists);
 
             FileDir(repoDir, added).State.ShouldBe(EntryState.Exists);
             IndeterminateMarker(repoDir, added).State.ShouldBe(EntryState.Exists);
-            IsHeld(IndeterminateMarker(repoDir, added)).ShouldBeFalse();
+            ShouldNotBeHeld(IndeterminateMarker(repoDir, added));
         }
         finally
         {
@@ -1243,16 +1154,7 @@ public sealed class CommitContractTests
 
         try
         {
-            var asked = new List<FileId>();
-
-            await reopened.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return IndeterminateResolution.Keep;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(reopened, _ => IndeterminateResolution.Keep);
 
             asked.ShouldBe([added]);
             ShouldBeCommitted(repoDir, added);
@@ -1501,19 +1403,10 @@ public sealed class CommitContractTests
             await txn.DisposeAsync();
 
             stagedJournal.State.ShouldBe(EntryState.Exists);
-            IsHeld(stagedJournal).ShouldBeFalse();
+            ShouldNotBeHeld(stagedJournal);
             fileIds.ShouldAllBe(id => FileDir(repoDir, id).State == EntryState.Exists);
 
-            var asked = new List<FileId>();
-
-            await repo.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return IndeterminateResolution.Delete;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(repo, _ => IndeterminateResolution.Delete);
 
             asked.ShouldBe(fileIds, ignoreOrder: true);
             fileIds.ShouldAllBe(id => FileDir(repoDir, id).State != EntryState.Exists);
@@ -1587,16 +1480,7 @@ public sealed class CommitContractTests
             }
 
             // A pass with one asks the application about each file: its database has a row for one of them and none for the other.
-            var asked = new List<FileId>();
-
-            await repo.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return id == kept ? IndeterminateResolution.Keep : IndeterminateResolution.Delete;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(repo, id => id == kept ? IndeterminateResolution.Keep : IndeterminateResolution.Delete);
 
             asked.ShouldBe(txn.Added, ignoreOrder: true);
 
@@ -1677,16 +1561,7 @@ public sealed class CommitContractTests
             fileIds.ShouldAllBe(id => FileDir(repoDir, id).State == EntryState.Exists);
 
             // A pass with one asks the application about each file: its database still has the row of one of them, and the row of the other is gone.
-            var asked = new List<FileId>();
-
-            await repo.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return id == kept ? IndeterminateResolution.Keep : IndeterminateResolution.Delete;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(repo, id => id == kept ? IndeterminateResolution.Keep : IndeterminateResolution.Delete);
 
             asked.ShouldBe(fileIds, ignoreOrder: true);
 
@@ -1747,16 +1622,7 @@ public sealed class CommitContractTests
             entries.ShouldAllBe(e => e.IsIndeterminate == (e.FileId == added) && !e.IsPendingDeletion);
 
             // The cleaner asks about the added file only. No row references it, since the database did not commit, so the answer is to delete it.
-            var asked = new List<FileId>();
-
-            await repo.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return IndeterminateResolution.Delete;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(repo, _ => IndeterminateResolution.Delete);
 
             asked.ShouldBe([added]);
             FileDir(repoDir, added).State.ShouldNotBe(EntryState.Exists);
@@ -1816,16 +1682,7 @@ public sealed class CommitContractTests
             entries.ShouldAllBe(e => e.IsIndeterminate && !e.IsPendingDeletion);
 
             // The next cleanup pass asks the database, which knows what it committed.
-            var asked = new List<FileId>();
-
-            await repo.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return rows.Contains(id) ? IndeterminateResolution.Keep : IndeterminateResolution.Delete;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(repo, id => rows.Contains(id) ? IndeterminateResolution.Keep : IndeterminateResolution.Delete);
 
             asked.ShouldBe([added, replaced], ignoreOrder: true);
 
@@ -1904,16 +1761,7 @@ public sealed class CommitContractTests
             ShouldBeRolledBack();
 
             // Nothing is indeterminate, so the cleaner has nothing to ask about.
-            var asked = new List<FileId>();
-
-            await repo.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return IndeterminateResolution.Delete;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(repo, _ => IndeterminateResolution.Delete);
 
             asked.ShouldBeEmpty();
             ShouldBeRolledBack();
@@ -1989,16 +1837,7 @@ public sealed class CommitContractTests
             foreach (var fileId in fileIds)
                 ShouldBeCommitted(repoDir, fileId);
 
-            var asked = new List<FileId>();
-
-            await repo.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return IndeterminateResolution.Delete;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(repo, _ => IndeterminateResolution.Delete);
 
             asked.ShouldBe([added, addedLate], ignoreOrder: true);
             FileDir(repoDir, added).State.ShouldNotBe(EntryState.Exists);
@@ -2067,16 +1906,7 @@ public sealed class CommitContractTests
             entries.Select(e => e.FileId).ShouldBe([first, last], ignoreOrder: true);
             entries.ShouldAllBe(e => e.IsIndeterminate && !e.IsPendingDeletion);
 
-            var asked = new List<FileId>();
-
-            await repo.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return IndeterminateResolution.Keep;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(repo, _ => IndeterminateResolution.Keep);
 
             asked.ShouldBe([first, last], ignoreOrder: true);
             ShouldBeCommitted(repoDir, first);
@@ -2150,16 +1980,7 @@ public sealed class CommitContractTests
 
         try
         {
-            var asked = new List<FileId>();
-
-            await reopened.CleanAsync(
-                TimeSpan.Zero,
-                id =>
-                {
-                    asked.Add(id);
-                    return id == added ? IndeterminateResolution.Keep : IndeterminateResolution.Delete;
-                },
-                TestContext.CancellationToken);
+            var asked = await CleanAnsweringAsync(reopened, id => id == added ? IndeterminateResolution.Keep : IndeterminateResolution.Delete);
 
             asked.ShouldBe([added, deleted], ignoreOrder: true);
             ShouldBeCommitted(repoDir, added);
@@ -2182,7 +2003,7 @@ public sealed class CommitContractTests
                 var stagedJournal = CleanupDir(repoDir).GetChildFiles("*" + FileRepoPaths.StagedJournalExtension).ShouldHaveSingleItem();
                 RepoFileSystem.TryReadJournal(stagedJournal, out var listed).ShouldBeTrue();
                 listed.ShouldBe([deleted]);
-                IsHeld(stagedJournal).ShouldBeFalse();
+                ShouldNotBeHeld(stagedJournal);
             }
             else
             {
@@ -2325,7 +2146,7 @@ public sealed class CommitContractTests
         var indeterminate = fileIds.Where(id => IndeterminateMarker(repoDir, id).State is EntryState.Exists).ShouldHaveSingleItem();
 
         FileDir(repoDir, indeterminate).State.ShouldBe(EntryState.Exists);
-        IsHeld(IndeterminateMarker(repoDir, indeterminate)).ShouldBeFalse();
+        ShouldNotBeHeld(IndeterminateMarker(repoDir, indeterminate));
 
         return indeterminate;
     }
@@ -2337,7 +2158,7 @@ public sealed class CommitContractTests
     {
         FileDir(repoDir, fileId).State.ShouldBe(EntryState.Exists);
         IndeterminateMarker(repoDir, fileId).State.ShouldBe(EntryState.Exists);
-        IsHeld(IndeterminateMarker(repoDir, fileId)).ShouldBeFalse();
+        ShouldNotBeHeld(IndeterminateMarker(repoDir, fileId));
         DeleteMarker(repoDir, fileId).State.ShouldNotBe(EntryState.Exists);
     }
 
@@ -2391,6 +2212,22 @@ public sealed class CommitContractTests
     }
 
     /// <summary>
+    /// Asserts that nobody holds a marker or journal. Something outside the process (a virus scanner, say) can hold a file open for a moment after it was
+    /// written (the close of the probe itself can set one off), so the probe is repeated for up to two seconds, and one that finds the file free is enough.
+    /// A handle that the repository did not let go of stays open.
+    /// </summary>
+    private static void ShouldNotBeHeld(IAbsoluteFilePath file)
+    {
+        long start = Stopwatch.GetTimestamp();
+
+        while (IsHeld(file))
+        {
+            Stopwatch.GetElapsedTime(start).ShouldBeLessThan(TimeSpan.FromSeconds(2), $"{file.Name} is held");
+            Thread.Sleep(20);
+        }
+    }
+
+    /// <summary>
     /// Returns <see langword="true"/> if a marker or journal exists and somebody has it open, which is how the cleaner tells that its transaction is active.
     /// </summary>
     private static bool IsHeld(IAbsoluteFilePath file)
@@ -2407,6 +2244,40 @@ public sealed class CommitContractTests
         {
             return true;
         }
+    }
+
+    /// <summary>
+    /// Runs a cleanup pass with no delete delay, whose resolution callback answers as specified, and returns the files it was asked about.
+    /// </summary>
+    /// <remarks>
+    /// A pass skips an indeterminate marker that something outside the process (a virus scanner, say) holds open for a moment after it was written, as it
+    /// skips the marker of an active transaction. So the pass is repeated, a few times at most, for as long as an indeterminate marker is left in the cleanup
+    /// directory. A file that a pass asked about has no marker left, so no file is asked about twice unless the cleaner left its marker behind.
+    /// </remarks>
+    private async Task<List<FileId>> CleanAnsweringAsync(FileRepo repo, Func<FileId, IndeterminateResolution> answer)
+    {
+        var asked = new List<FileId>();
+        var cleanupDir = CleanupDir(repo.BaseDirectory);
+
+        for (int pass = 0; pass < 10; pass++)
+        {
+            if (pass > 0)
+                await Task.Delay(100, TestContext.CancellationToken);
+
+            await repo.CleanAsync(
+                TimeSpan.Zero,
+                id =>
+                {
+                    asked.Add(id);
+                    return answer(id);
+                },
+                TestContext.CancellationToken);
+
+            if (!cleanupDir.GetChildFiles("*" + FileRepoPaths.IndeterminateMarkerExtension).Any())
+                break;
+        }
+
+        return asked;
     }
 
     private async Task<List<RepoFileEntry>> CollectAsync(FileRepo repo)

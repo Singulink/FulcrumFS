@@ -256,8 +256,31 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
     public async Task<Tx> RolledBackAsync(int adds = 1)
     {
         var tx = await OpenAsync(adds);
+        var outcome = (await Journal.RollbackAsync(tx.Transaction)).Outcome;
 
-        (await Journal.RollbackAsync(tx.Transaction)).Outcome.ShouldBe(JournalRollbackOutcome.RolledBack);
+        // Something outside the process (a virus scanner, say) can hold a file of a group open for a moment after it was written. The group's move
+        // then fails, and the rollback comes back unfinished, as specified, for the first step of a run to finish: that step is made until it has.
+        if (outcome is JournalRollbackOutcome.Unfinished)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                attempt.ShouldBeLessThan(10, "the rollback was never finished");
+                await Task.Delay(100);
+
+                Owner.TryEnterRun(out var run).ShouldBe(RepoRunEntry.Entered);
+
+                using (run)
+                {
+                    if ((await Journal.FinishRollbacksAsync(run!.CancellationToken)).Unfinished is 0)
+                        break;
+                }
+            }
+        }
+        else
+        {
+            outcome.ShouldBe(JournalRollbackOutcome.RolledBack);
+        }
+
         return tx;
     }
 

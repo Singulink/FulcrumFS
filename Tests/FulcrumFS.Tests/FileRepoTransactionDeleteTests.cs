@@ -588,7 +588,10 @@ public sealed class FileRepoTransactionDeleteTests
             CleanupDir(repoDir).GetChildFiles().Select(f => f.PathExport).ShouldBe(deleteMarkers, ignoreOrder: true);
             fileIds.ShouldAllBe(id => FileDir(repoDir, id).State == EntryState.Exists);
 
-            await repo.CleanAsync(TimeSpan.Zero, TestContext.CancellationToken);
+            // A pass skips a marker that something outside the process (a virus scanner, say) holds open for a moment after it was written, so the
+            // clean is repeated a few times until none is left.
+            for (int pass = 0; pass < 10 && (pass is 0 || CleanupDir(repoDir).GetChildFiles().Any()); pass++)
+                await repo.CleanAsync(TimeSpan.Zero, TestContext.CancellationToken);
 
             CleanupDir(repoDir).GetChildFiles().ShouldBeEmpty();
             fileIds.ShouldAllBe(id => FileDir(repoDir, id).State != EntryState.Exists);

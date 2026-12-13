@@ -920,7 +920,10 @@ public sealed class RepoTransactionCommitTests
         // Nothing is kept to be written later: once the volume is back, the next session start finds the transaction staged and holds it as
         // lost, and no run writes its commit.
         away!.Dispose();
-        await h.Owner.EnsureLockAsync();
+
+        // The short access wait is for the take that fails. This take succeeds, and on a loaded machine it can take longer than that, so it gets
+        // the usual wait.
+        (await h.Owner.TryEnsureLockAsync(RepoOwnerTestHarness.Timeout)).Status.ShouldBe(RepoLockStatus.Held);
         await h.RunAsync();
 
         h.StateInJournal(journal).ShouldBeNull();

@@ -86,7 +86,7 @@ public sealed class JournalEngineCrashTests
 
                     await y.TakeAsync();
 
-                    Check(new ModelRig(h, y), run, bystanders, before, point);
+                    await CheckAsync(new ModelRig(h, y), run, bystanders, before, point);
                 }
             }
         }
@@ -131,7 +131,7 @@ public sealed class JournalEngineCrashTests
                 await z.TakeAsync();
 
                 // Every step of a start can be repeated: what the second start comes to is what the lines that the crash left say.
-                Check(new ModelRig(h, z), run, bystanders, before, point);
+                await CheckAsync(new ModelRig(h, z), run, bystanders, before, point);
             }
         }
     }
@@ -181,7 +181,7 @@ public sealed class JournalEngineCrashTests
                 }
 
                 (owner.SessionCount, first.IsEnded, owner.IsLockHeld).ShouldBe((2, true, true), point);
-                Check(rig, run, bystanders, tookAgain ? null : before, point);
+                await CheckAsync(rig, run, bystanders, tookAgain ? null : before, point);
 
                 // The transaction of the session that ended is finished, and nothing that is asked of it changes anything: on disk, in the set,
                 // or in what the new session holds.
@@ -343,13 +343,15 @@ public sealed class JournalEngineCrashTests
     }
 
     // Checks what a new session made of the journal against the plan.
-    private static void Check(
+    private static async Task CheckAsync(
         Rig rig,
         Run run,
         (JournalTransaction Committed, Guid CommittedFile, JournalTransaction Open, Guid OpenFile) bystanders,
         JournalReaderTestHarness.Reading? before,
         string point)
     {
+        await FinishHeldRollbacksAsync(rig, run, bystanders, point);
+
         var after = rig.Read();
         var files = rig.Files();
         var id = run.Transaction.TransactionId;
@@ -440,6 +442,43 @@ public sealed class JournalEngineCrashTests
             state.ShouldBe(JournalReadState.Lost, point);
     }
 
+    // Something outside the process (a virus scanner, say) can hold a file of a group open for a moment after it was written. A session start
+    // cannot move such a group, and leaves it as specified: where it is, with its deleted marker, and its transaction rolling back, for a run
+    // to finish. Each group that a rollback left is checked to be left that way, and a run then finishes the rollback, so that what the check
+    // that follows sees is what the plan says.
+    private static async Task FinishHeldRollbacksAsync(
+        Rig rig,
+        Run run,
+        (JournalTransaction Committed, Guid CommittedFile, JournalTransaction Open, Guid OpenFile) bystanders,
+        string point)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            var reading = rig.Read();
+            var held = new List<Guid>();
+
+            AddHeld(bystanders.Open.TransactionId, [bystanders.OpenFile]);
+            AddHeld(run.Transaction.TransactionId, run.Created);
+
+            if (held.Count is 0)
+                return;
+
+            held.ShouldAllBe(f => rig.IsPendingDeletion(f), point);
+            attempt.ShouldBeLessThan(10, $"the rollbacks were never finished: {point}");
+
+            if (attempt > 0)
+                await Task.Delay(100);
+
+            await rig.FinishRollbacksAsync();
+
+            void AddHeld(JournalTransactionId id, IEnumerable<Guid> files)
+            {
+                if (reading.Transactions.TryGetValue(id, out var status) && status.State is JournalReadState.RollingBack)
+                    held.AddRange(files.Where(rig.HasGroup));
+            }
+        }
+    }
+
     private sealed class Run(JournalTransaction transaction)
     {
         public JournalTransaction Transaction { get; } = transaction;
@@ -473,6 +512,12 @@ public sealed class JournalEngineCrashTests
 
         public abstract bool HasGroup(Guid fileGuid);
 
+        // Whether the group is there with its whole-file delete marker, as a removal that could not move it leaves it.
+        public abstract bool IsPendingDeletion(Guid fileGuid);
+
+        // Finishes the rollbacks that are unfinished in memory, as the first step of a run does.
+        public abstract Task FinishRollbacksAsync();
+
         public abstract JournalReaderTestHarness.Reading Read();
 
         public Dictionary<Guid, JournalFileStatus> Files()
@@ -495,6 +540,11 @@ public sealed class JournalEngineCrashTests
 
         public override bool HasGroup(Guid fileGuid) => h.HasGroup(fileGuid);
 
+        // The model's groups are never held by anything outside the process.
+        public override bool IsPendingDeletion(Guid fileGuid) => false;
+
+        public override async Task FinishRollbacksAsync() => await instance.Engine.FinishRollbacksAsync();
+
         public override JournalReaderTestHarness.Reading Read() => h.Read();
     }
 
@@ -512,6 +562,16 @@ public sealed class JournalEngineCrashTests
         public override Guid CreateExistingFile() => h.CreateExistingFile();
 
         public override bool HasGroup(Guid fileGuid) => h.HasGroup(fileGuid);
+
+        public override bool IsPendingDeletion(Guid fileGuid) => owner.Groups.GetState(fileGuid) is RepoGroupState.PendingDeletion;
+
+        public override async Task FinishRollbacksAsync()
+        {
+            owner.TryEnterRun(out var run).ShouldBe(RepoRunEntry.Entered);
+
+            using (run)
+                await owner.Journal.FinishRollbacksAsync(run!.CancellationToken);
+        }
 
         public override JournalReaderTestHarness.Reading Read() => h.ReadJournal();
     }

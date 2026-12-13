@@ -106,6 +106,10 @@ public sealed class RepoTransactionDeleteTests
         transaction.Journal.ShouldBeNull();
         transaction.EndReason.ShouldBeNull();
 
+        // The short access wait is for the take that fails. The take that follows succeeds, and on a loaded machine it can take longer than that, so it
+        // is made first with the usual wait.
+        (await h.Owner.TryEnsureLockAsync(RepoOwnerTestHarness.Timeout)).Status.ShouldBe(RepoLockStatus.Held);
+
         // The transaction has recorded nothing yet, so it had nothing in the session that ended, and enters the journal in the next one.
         (await transaction.TryDeleteAsync(existing)).ShouldBeTrue();
         h.Owner.SessionCount.ShouldBe(2);

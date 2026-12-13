@@ -362,7 +362,11 @@ public sealed class DurabilityTests
                 }
             });
 
-            await repo.CleanAsync(TimeSpan.FromHours(1), id => IndeterminateResolution.Delete, TestContext.CancellationToken);
+            // A pass skips a marker that something outside the process (a virus scanner, say) holds open for a moment after it was written, and flushes
+            // nothing for it, so the clean is repeated a few times until the hint has been flushed.
+            for (int pass = 0; pass < 10 && !hintFlushed; pass++)
+                await repo.CleanAsync(TimeSpan.FromHours(1), id => IndeterminateResolution.Delete, TestContext.CancellationToken);
+
             string[] afterClean = Snapshot(flushed);
 
             int hintFlush = Array.IndexOf(afterClean, deleteHint.PathExport);

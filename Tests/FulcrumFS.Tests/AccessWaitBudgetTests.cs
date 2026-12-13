@@ -657,7 +657,7 @@ public sealed class AccessWaitBudgetTests
     private static void ShouldBeIndeterminate(IAbsoluteDirectoryPath repoDir, FileId fileId)
     {
         FileDir(repoDir, fileId).State.ShouldBe(EntryState.Exists);
-        IsHeld(IndeterminateMarker(repoDir, fileId)).ShouldBeFalse();
+        ShouldNotBeHeld(IndeterminateMarker(repoDir, fileId));
         IndeterminateMarker(repoDir, fileId).State.ShouldBe(EntryState.Exists);
     }
 
@@ -677,7 +677,23 @@ public sealed class AccessWaitBudgetTests
     private static void ShouldBeTheUnheldCommittedJournal(IAbsoluteFilePath entry)
     {
         entry.Extension.ShouldBe(FileRepoPaths.CommittedJournalExtension);
-        IsHeld(entry).ShouldBeFalse();
+        ShouldNotBeHeld(entry);
+    }
+
+    /// <summary>
+    /// Asserts that nobody holds a marker or journal. Something outside the process (a virus scanner, say) can hold a file open for a moment after it was
+    /// written (the close of the probe itself can set one off), so the probe is repeated for up to two seconds, and one that finds the file free is enough.
+    /// A handle that the repository did not let go of stays open.
+    /// </summary>
+    private static void ShouldNotBeHeld(IAbsoluteFilePath file)
+    {
+        long start = Stopwatch.GetTimestamp();
+
+        while (IsHeld(file))
+        {
+            Stopwatch.GetElapsedTime(start).ShouldBeLessThan(TimeSpan.FromSeconds(2), $"{file.Name} is held");
+            Thread.Sleep(20);
+        }
     }
 
     /// <summary>
@@ -709,18 +725,33 @@ public sealed class AccessWaitBudgetTests
     /// <summary>
     /// Runs a cleanup pass with no delete delay, whose resolution callback answers as specified, and returns the files it was asked about.
     /// </summary>
+    /// <remarks>
+    /// A pass skips an indeterminate marker that something outside the process (a virus scanner, say) holds open for a moment after it was written, as it
+    /// skips the marker of an active transaction. So the pass is repeated, a few times at most, for as long as an indeterminate marker is left in the cleanup
+    /// directory. A file that a pass asked about has no marker left, so no file is asked about twice unless the cleaner left its marker behind.
+    /// </remarks>
     private async Task<List<FileId>> CleanAnsweringAsync(FileRepo repo, Func<FileId, IndeterminateResolution> answer)
     {
         var asked = new List<FileId>();
+        var cleanupDir = CleanupDir(repo.BaseDirectory);
 
-        await repo.CleanAsync(
-            TimeSpan.Zero,
-            id =>
-            {
-                asked.Add(id);
-                return answer(id);
-            },
-            TestContext.CancellationToken);
+        for (int pass = 0; pass < 10; pass++)
+        {
+            if (pass > 0)
+                await Task.Delay(100, TestContext.CancellationToken);
+
+            await repo.CleanAsync(
+                TimeSpan.Zero,
+                id =>
+                {
+                    asked.Add(id);
+                    return answer(id);
+                },
+                TestContext.CancellationToken);
+
+            if (!cleanupDir.GetChildFiles("*" + FileRepoPaths.IndeterminateMarkerExtension).Any())
+                break;
+        }
 
         return asked;
     }
