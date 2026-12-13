@@ -95,7 +95,7 @@ public sealed class RepoUpgradeTests
     }
 
     [TestMethod]
-    public async Task Upgrade_CommittedJournalThatFailsValidation_IsReportedAsDamaged_AndItsLinesBecomeALostFile()
+    public async Task Upgrade_CommittedJournalThatFailsValidation_IsReportedAsDamaged_ItsLinesBecomeALostFile_AndItIsSetAsideUnchanged()
     {
         var h = new RepoUpgradeTestHarness();
         string damaged = h.WriteDamagedJournal(files: 2);
@@ -109,9 +109,39 @@ public sealed class RepoUpgradeTests
         upgrade.DamagedJournals.ShouldBe([damaged]);
         (upgrade.LostLines, upgrade.LostFiles, upgrade.WaitingFiles).ShouldBe((2, 1, 0));
 
+        // Where a person can look at it, with the content it had.
+        upgrade.SetAside.ShouldBe([damaged]);
+        upgrade.LeftoversDirectory.ShouldBe(h.LeftoversDirectory);
+
         var report = reports.ShouldHaveSingleItem();
         (report.Kind, report.CleanupEntry).ShouldBe((RepoOwnerNoticeKind.DamagedCleanupJournal, damaged));
 
+        h.ShouldBeUpgraded();
+    }
+
+    [TestMethod]
+    public async Task Upgrade_DamagedJournal_IsConvertedOnce_ThoughTheUpgradeTakesSeveralOpensToComplete()
+    {
+        var h = new RepoUpgradeTestHarness();
+        h.WriteDamagedJournal(files: 2);
+        string held = h.WriteIndeterminateMarker(out _);
+
+        // An entry held open keeps the upgrade under way for two opens. The damaged journal is set aside by the first, and nothing reads it again.
+        using (var handle = EarlierFormatLibrary.HoldPendingDelete(h.GetEntry(held)))
+        {
+            var first = (await h.UpgradeAsync()).ShouldNotBeNull();
+            (first.IsComplete, first.LostLines, first.DamagedJournals.Count, first.SetAside.Count).ShouldBe((false, 2, 1, 1));
+
+            var second = (await h.UpgradeAsync()).ShouldNotBeNull();
+            (second.IsComplete, second.LostLines, second.DamagedJournals.Count, second.SetAside.Count).ShouldBe((false, 0, 0, 0));
+        }
+
+        var last = (await h.UpgradeAsync()).ShouldNotBeNull();
+        ShouldBeComplete(last, fromVersion: 3);
+        (last.LostLines, last.DamagedJournals.Count).ShouldBe((1, 0));
+
+        // Each line once: the two of the journal and the one of the marker.
+        h.LostLineCount().ShouldBe(3);
         h.ShouldBeUpgraded();
     }
 
@@ -156,10 +186,16 @@ public sealed class RepoUpgradeTests
         ShouldBeComplete(upgrade, fromVersion: 2);
 
         foreach (var kind in Enum.GetValues<RepoUpgradeEntryKind>())
-            upgrade.GetCount(kind).ShouldBe(kind is RepoUpgradeEntryKind.IndeterminateMarker or RepoUpgradeEntryKind.VariantHint ? 2 : 1, kind.ToString());
+        {
+            bool isTwice = kind is RepoUpgradeEntryKind.IndeterminateMarker or RepoUpgradeEntryKind.VariantHint or RepoUpgradeEntryKind.Unrecognized;
+            upgrade.GetCount(kind).ShouldBe(isTwice ? 2 : 1, kind.ToString());
+        }
 
         // 2 markers, 3 of the staged journal and 2 of the damaged one; 1 marker and 2 of the committed journal.
         (upgrade.LostLines, upgrade.LostFiles, upgrade.WaitingLines, upgrade.WaitingFiles, upgrade.TouchesCreated).ShouldBe((7, 1, 3, 1, 2));
+
+        // The damaged journal, the file and the directory that are not recognized.
+        upgrade.SetAside.Count.ShouldBe(3);
         h.ShouldBeUpgraded();
     }
 
@@ -267,7 +303,7 @@ public sealed class RepoUpgradeTests
             await owner.OpenAsync(create: false);
 
             var upgrade = RepoUpgradeTestHarness.TakeSessionStart(owner).Start.Upgrade.ShouldNotBeNull();
-            (upgrade.IsComplete, upgrade.IsCleanupDirectoryRemoved, upgrade.Left.Count).ShouldBe((false, false, 0));
+            (upgrade.IsComplete, upgrade.Left.Count).ShouldBe((false, 0));
             h.ReadInfo().IsUpgrading.ShouldBeTrue();
         }
 
@@ -281,32 +317,110 @@ public sealed class RepoUpgradeTests
     }
 
     [TestMethod]
-    public async Task Upgrade_EntriesThatAreNotRecognized_AreLeftInTheCleanupDirectory_AndReported()
+    public async Task Upgrade_EntriesThatAreNotRecognized_AreSetAsideUnchanged_AndReported()
     {
         var h = new RepoUpgradeTestHarness();
         h.WriteIndeterminateMarker(out _);
 
         // A name that a cleaner of format version 2 would not act on: another extension, a file ID in capitals, a journal ID that is not one, a
-        // variant ID that is not normalized, no extension, and a directory.
+        // variant ID that is not normalized, no extension, and directories, one with files in it.
         string[] unrecognized =
         [
-            h.WriteUnrecognized("notes.txt"),
+            h.WriteUnrecognized("notes.txt", "Kept for a person to read."),
             h.WriteUnrecognized(FileId.CreateSequential().ToString().ToUpperInvariant() + CleanupDirectoryFormat.DeleteMarkerExtension),
             h.WriteUnrecognized("not-a-journal" + CleanupDirectoryFormat.CommittedJournalExtension),
             h.WriteUnrecognized(FileId.CreateSequential() + " Thumb" + CleanupDirectoryFormat.DeleteMarkerExtension),
             h.WriteUnrecognized("README"),
             h.CreateUnrecognizedDirectory("old"),
+            h.CreateUnrecognizedDirectory("backup", "a.txt", "b.txt"),
         ];
 
         var upgrade = (await h.UpgradeAsync()).ShouldNotBeNull();
 
-        (upgrade.IsComplete, upgrade.IsCleanupDirectoryRemoved).ShouldBe((true, false));
+        ShouldBeComplete(upgrade, fromVersion: 2);
         upgrade.Unrecognized.ShouldBe(unrecognized, ignoreOrder: true);
-        upgrade.Left.ShouldBeEmpty();
+        upgrade.SetAside.ShouldBe(unrecognized, ignoreOrder: true);
+        upgrade.GetCount(RepoUpgradeEntryKind.Unrecognized).ShouldBe(unrecognized.Length);
         h.ShouldBeUpgraded();
 
-        // Format version 3 does not look in the cleanup directory: the next open finds nothing to do.
+        // A directory is set aside whole.
+        var directory = h.LeftoversDirectory.CombineDirectory("backup", PathOptions.None);
+        directory.GetChildFiles().Select(f => f.Name).ShouldBe(["a.txt", "b.txt"], ignoreOrder: true);
+
+        // Nothing of format version 3 looks in the leftovers directory: the next open finds nothing to do.
         (await h.UpgradeAsync()).ShouldBeNull();
+        h.ShouldBeUpgraded();
+    }
+
+    [TestMethod]
+    public async Task Upgrade_LeftoversDirectoryThatHoldsTheNameAlready_SetsTheEntryAsideUnderANumberedName_AndKeepsWhatWasThere()
+    {
+        var h = new RepoUpgradeTestHarness();
+        string damaged = h.WriteDamagedJournal();
+        h.WriteEntry("notes.txt", "From the cleanup directory."u8.ToArray());
+        h.CleanupDirectory.CombineDirectory("old", PathOptions.None).Create();
+
+        // Put there by a person, or by an earlier upgrade: a file of the same name, the first numbered form of it, and a directory of the same name.
+        h.LeftoversDirectory.Create();
+        File.WriteAllText(h.LeftoversDirectory.CombineFile("notes.txt", PathOptions.None).PathExport, "A person's notes.");
+        File.WriteAllText(h.LeftoversDirectory.CombineFile("notes.txt.1", PathOptions.None).PathExport, "More of them.");
+        h.LeftoversDirectory.CombineDirectory("old", PathOptions.None).Create();
+
+        var upgrade = (await h.UpgradeAsync()).ShouldNotBeNull();
+
+        ShouldBeComplete(upgrade, fromVersion: 2);
+        upgrade.SetAside.ShouldBe([damaged, "notes.txt.2", "old.1"], ignoreOrder: true);
+        h.CleanupEntries().ShouldBeNull();
+
+        h.Leftovers().ShouldBe([damaged, "notes.txt", "notes.txt.1", "notes.txt.2", "old", "old.1"], ignoreOrder: true);
+        File.ReadAllText(h.LeftoversDirectory.CombineFile("notes.txt", PathOptions.None).PathExport).ShouldBe("A person's notes.");
+        File.ReadAllText(h.LeftoversDirectory.CombineFile("notes.txt.1", PathOptions.None).PathExport).ShouldBe("More of them.");
+        File.ReadAllText(h.LeftoversDirectory.CombineFile("notes.txt.2", PathOptions.None).PathExport).ShouldBe("From the cleanup directory.");
+    }
+
+    [TestMethod]
+    public async Task Upgrade_LeftoversDirectoryThatCannotBeCreated_LeavesWhatItWouldSetAside_AndKeepsTheFlag_UntilItCanBe()
+    {
+        var h = new RepoUpgradeTestHarness();
+        string damaged = h.WriteDamagedJournal(files: 2);
+        h.WriteUnrecognized("notes.txt");
+        h.WriteDeleteMarker(out _);
+
+        // A file in the way of the directory.
+        var inTheWay = h.BaseDirectory.CombineFile(RepoUpgrade.LeftoversDirectoryName, PathOptions.None);
+        File.WriteAllText(inTheWay.PathExport, "In the way.");
+
+        var (owner, start, _) = await h.OpenAsync();
+
+        await using (owner)
+        {
+            // The session starts all the same.
+            owner.IsLockHeld.ShouldBeTrue();
+
+            var upgrade = start.Upgrade.ShouldNotBeNull();
+            (upgrade.IsComplete, upgrade.SetAside.Count, upgrade.WaitingLines, upgrade.LostLines).ShouldBe((false, 0, 1, 2));
+
+            var left = upgrade.Left.ShouldHaveSingleItem();
+            (left.Name, left.Kind).ShouldBe(("notes.txt", RepoUpgradeEntryKind.Unrecognized));
+            left.Error.ShouldBeAssignableTo<IOException>();
+
+            // Its lines are in place, and it could not be set aside.
+            var notSetAside = upgrade.ConvertedNotRemoved.ShouldHaveSingleItem();
+            (notSetAside.Name, notSetAside.Kind).ShouldBe((damaged, RepoUpgradeEntryKind.DamagedJournal));
+
+            h.CleanupEntries().ShouldBe([damaged, "notes.txt"], ignoreOrder: true);
+            h.ReadInfo().IsUpgrading.ShouldBeTrue();
+        }
+
+        inTheWay.Delete();
+
+        // The damaged journal is converted again, its lines a second time, and set aside.
+        var carriedOn = (await h.UpgradeAsync()).ShouldNotBeNull();
+
+        ShouldBeComplete(carriedOn, fromVersion: 3);
+        carriedOn.SetAside.ShouldBe([damaged, "notes.txt"], ignoreOrder: true);
+        carriedOn.LostLines.ShouldBe(2);
+        h.ShouldBeUpgraded();
     }
 
     [TestMethod]
@@ -350,7 +464,7 @@ public sealed class RepoUpgradeTests
                 owner.IsLockHeld.ShouldBeTrue();
 
                 var upgrade = start.Upgrade.ShouldNotBeNull();
-                (upgrade.IsComplete, upgrade.IsCleanupDirectoryRemoved).ShouldBe((false, false));
+                upgrade.IsComplete.ShouldBeFalse();
 
                 var left = upgrade.Left.ShouldHaveSingleItem();
                 (left.Name, left.Kind).ShouldBe((held, RepoUpgradeEntryKind.IndeterminateMarker));
@@ -372,7 +486,7 @@ public sealed class RepoUpgradeTests
     }
 
     [TestMethod]
-    public async Task Upgrade_EntryThatCannotBeRemoved_IsReportedAsConvertedAndNotRemoved_AndDoesNotKeepTheFlag()
+    public async Task Upgrade_EntryThatCannotBeRemoved_IsReportedAsConvertedAndNotRemoved_KeepsTheFlag_AndTheNextOpenConvertsItAgainAndRemovesIt()
     {
         RepoOwnerTestHarness.RequireWindows("A file held open without sharing its deletion cannot be removed");
 
@@ -393,28 +507,160 @@ public sealed class RepoUpgradeTests
 
             await owner.OpenAsync(create: false);
 
-            // What it recorded is in place, so the upgrade is complete: the entry keeps the cleanup directory, as one that is not recognized does.
+            // What it recorded is in place, and nothing else can say so: it keeps the cleanup directory, and the flag with it.
             var upgrade = RepoUpgradeTestHarness.TakeSessionStart(owner).Start.Upgrade.ShouldNotBeNull();
-            (upgrade.IsComplete, upgrade.IsCleanupDirectoryRemoved, upgrade.Left.Count).ShouldBe((true, false, 0));
+            (upgrade.IsComplete, upgrade.Left.Count).ShouldBe((false, 0));
             upgrade.ConvertedNotRemoved.ShouldHaveSingleItem().Name.ShouldBe(blocked);
 
             // Converted once: the listing after the first only tries to remove it again.
             upgrade.GetCount(RepoUpgradeEntryKind.DeleteMarker).ShouldBe(1);
             upgrade.WaitingLines.ShouldBe(1);
+
+            h.ReadInfo().IsUpgrading.ShouldBeTrue();
+            h.CleanupEntries().ShouldBe([blocked]);
         }
 
         handle.ShouldNotBeNull().Dispose();
 
-        // No later take converts it again: the flag is cleared, and the entry stays where it is.
-        h.ReadInfo().IsUpgrading.ShouldBeFalse();
-        (await h.UpgradeAsync(allowUpgrade: false)).ShouldBeNull();
+        // The next take converts it again, which writes its line a second time, harmlessly, and removes it.
+        var carriedOn = (await h.UpgradeAsync(allowUpgrade: false)).ShouldNotBeNull();
 
-        h.CleanupEntries().ShouldBe([blocked]);
-        h.WaitingLines().Count.ShouldBe(1);
+        ShouldBeComplete(carriedOn, fromVersion: 3);
+        (carriedOn.GetCount(RepoUpgradeEntryKind.DeleteMarker), carriedOn.WaitingLines).ShouldBe((1, 1));
+        h.WaitingFiles().Count.ShouldBe(2);
+        h.ShouldBeUpgraded();
     }
 
     [TestMethod]
-    public async Task Upgrade_EntryThatComesAfterTheLastListing_WhileAnEntryThatIsNotRecognizedKeepsTheCleanupDirectory_KeepsTheFlag()
+    public async Task Upgrade_ConvertedEntryThatIsReadOnly_IsSetAside_AndTheUpgradeCompletes_HavingConvertedItOnce()
+    {
+        RepoOwnerTestHarness.RequireWindows("A read-only file cannot be deleted");
+
+        var h = new RepoUpgradeTestHarness();
+        string readOnly = h.WriteDeleteMarker(out _);
+        h.WriteIndeterminateMarker(out _);
+
+        File.SetAttributes(h.GetEntry(readOnly).PathExport, FileAttributes.ReadOnly);
+        h.Expected.SetAside.Add(readOnly, File.ReadAllBytes(h.GetEntry(readOnly).PathExport));
+
+        try
+        {
+            // Nothing holds it, and it cannot be removed where it is: left there, every take would convert it again.
+            var upgrade = (await h.UpgradeAsync()).ShouldNotBeNull();
+
+            ShouldBeComplete(upgrade, fromVersion: 2);
+            upgrade.ConvertedNotRemoved.ShouldBeEmpty();
+            upgrade.SetAside.ShouldBe([readOnly]);
+            (upgrade.GetCount(RepoUpgradeEntryKind.DeleteMarker), upgrade.WaitingLines, upgrade.LostLines).ShouldBe((1, 1, 1));
+
+            h.Leftovers().ShouldBe([readOnly]);
+            h.WaitingFiles().Count.ShouldBe(1);
+            h.ShouldBeUpgraded();
+
+            (await h.UpgradeAsync()).ShouldBeNull();
+            h.WaitingFiles().Count.ShouldBe(1);
+        }
+        finally
+        {
+            foreach (var file in new[] { h.GetEntry(readOnly), h.LeftoversDirectory.CombineFile(readOnly, PathOptions.None) })
+            {
+                if (file.Exists)
+                    File.SetAttributes(file.PathExport, FileAttributes.Normal);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task Upgrade_EntryThatEveryListingGivesAndNoMoveFinds_IsLeft_AndKeepsTheFlag_AndIsNotListedWithoutEnd()
+    {
+        var h = new RepoUpgradeTestHarness();
+        h.WriteDeleteMarker(out _);
+
+        const string Name = "notes.txt";
+        int listings = 0;
+
+        await using (var owner = h.NewOwner())
+        {
+            // As an entry whose name cannot be addressed, which a name that is not valid UTF-8 is on Linux: every listing gives it, and it is not there
+            // under the name that the listing gave.
+            owner.UpgradeStepHook = (step, name) =>
+            {
+                if (step is RepoUpgradeStep.Listing)
+                {
+                    (++listings).ShouldBeLessThan(20);
+                    h.WriteEntry(Name);
+                }
+                else if (step is RepoUpgradeStep.EntrySettingAside && name == Name)
+                {
+                    h.GetEntry(Name).Delete();
+                }
+            };
+
+            await owner.OpenAsync(create: false);
+
+            var upgrade = RepoUpgradeTestHarness.TakeSessionStart(owner).Start.Upgrade.ShouldNotBeNull();
+
+            // The first listing took the delete marker out, so a second was made, which took nothing out.
+            listings.ShouldBe(2);
+            (upgrade.IsComplete, upgrade.SetAside.Count, upgrade.WaitingLines).ShouldBe((false, 0, 1));
+            upgrade.GetCount(RepoUpgradeEntryKind.Unrecognized).ShouldBe(0);
+
+            var left = upgrade.Left.ShouldHaveSingleItem();
+            (left.Name, left.Kind).ShouldBe((Name, RepoUpgradeEntryKind.Unrecognized));
+            left.Error.ShouldBeOfType<IOException>().Message.ShouldContain("was not found under its name");
+
+            h.ReadInfo().IsUpgrading.ShouldBeTrue();
+        }
+
+        // It is gone now, and the next take finishes. The leftovers directory was made for it, and holds nothing.
+        (await h.UpgradeAsync()).ShouldNotBeNull().IsComplete.ShouldBeTrue();
+
+        h.CleanupEntries().ShouldBeNull();
+        h.Leftovers().ShouldNotBeNull().ShouldBeEmpty();
+        h.ReadInfo().IsUpgrading.ShouldBeFalse();
+    }
+
+    [TestMethod]
+    public async Task Upgrade_EntryThatIsNotRecognizedAndHeldOpen_IsLeft_AndKeepsTheFlag_AndTheNextOpenSetsItAsideOnceItIsLetGo()
+    {
+        RepoOwnerTestHarness.RequireWindows("A file held open without sharing its deletion, or a directory with a file open in it, cannot be moved");
+
+        var h = new RepoUpgradeTestHarness();
+        string file = h.WriteUnrecognized("notes.txt", "Held.");
+        string directory = h.CreateUnrecognizedDirectory("old", "open.txt");
+        h.WriteDeleteMarker(out _);
+
+        // Without sharing its deletion; and a file in the directory, sharing everything, which keeps the directory from being moved all the same.
+        using (h.GetEntry(file).OpenStream(FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        using (h.CleanupDirectory.CombineDirectory(directory, PathOptions.None).CombineFile("open.txt", PathOptions.None)
+            .OpenStream(FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            var (owner, start, _) = await h.OpenAsync();
+
+            await using (owner)
+            {
+                owner.IsLockHeld.ShouldBeTrue();
+
+                var upgrade = start.Upgrade.ShouldNotBeNull();
+                (upgrade.IsComplete, upgrade.WaitingLines, upgrade.SetAside.Count).ShouldBe((false, 1, 0));
+                upgrade.Unrecognized.ShouldBe([file, directory], ignoreOrder: true);
+                upgrade.Left.Select(e => (e.Name, e.Kind)).ShouldBe(
+                    [(file, RepoUpgradeEntryKind.Unrecognized), (directory, RepoUpgradeEntryKind.Unrecognized)], ignoreOrder: true);
+
+                h.CleanupEntries().ShouldBe([file, directory], ignoreOrder: true);
+                h.ReadInfo().IsUpgrading.ShouldBeTrue();
+            }
+        }
+
+        var carriedOn = (await h.UpgradeAsync(allowUpgrade: false)).ShouldNotBeNull();
+
+        ShouldBeComplete(carriedOn, fromVersion: 3);
+        carriedOn.SetAside.ShouldBe([file, directory], ignoreOrder: true);
+        h.ShouldBeUpgraded();
+    }
+
+    [TestMethod]
+    public async Task Upgrade_EntryThatComesAfterTheLastListing_WhileAnEntryThatIsNotRecognizedIsSetAside_KeepsTheFlag()
     {
         var h = new RepoUpgradeTestHarness();
         h.WriteUnrecognized("desktop.ini");
@@ -673,8 +919,47 @@ public sealed class RepoUpgradeTests
         (dryRun.LostLines, dryRun.LostFiles).ShouldBe((1507, 2));
         dryRun.Unrecognized.ShouldBe(upgrade.Unrecognized, ignoreOrder: true);
         dryRun.DamagedJournals.ShouldBe(upgrade.DamagedJournals, ignoreOrder: true);
-        (dryRun.IsCleanupDirectoryRemoved, upgrade.IsCleanupDirectoryRemoved).ShouldBe((false, false));
+
+        // What it would set aside, and where.
+        dryRun.SetAside.ShouldBe(upgrade.SetAside, ignoreOrder: true);
+        dryRun.SetAside.Count.ShouldBe(4);
+        dryRun.LeftoversDirectory.ShouldBe(h.LeftoversDirectory);
+        upgrade.IsComplete.ShouldBeTrue();
         h.ShouldBeUpgraded();
+    }
+
+    [TestMethod]
+    public async Task DryRun_WithAFileInThePlaceOfTheLeftoversDirectory_ReportsWhatTheUpgradeThenLeaves_AndIsNotComplete()
+    {
+        var h = new RepoUpgradeTestHarness();
+        string damaged = h.WriteDamagedJournal(files: 2);
+        h.WriteUnrecognized("notes.txt");
+        h.WriteDeleteMarker(out _);
+
+        File.WriteAllText(h.BaseDirectory.CombineFile(RepoUpgrade.LeftoversDirectoryName, PathOptions.None).PathExport, "In the way.");
+
+        string before = h.Snapshot();
+        var dryRun = RepoUpgrade.DryRun(h.BaseDirectory);
+        h.Snapshot().ShouldBe(before);
+
+        (dryRun.IsComplete, dryRun.SetAside.Count, dryRun.WaitingLines, dryRun.LostLines).ShouldBe((false, 0, 1, 2));
+        dryRun.Left.Select(e => (e.Name, e.Kind)).ShouldBe([("notes.txt", RepoUpgradeEntryKind.Unrecognized)]);
+        dryRun.ConvertedNotRemoved.Select(e => (e.Name, e.Kind)).ShouldBe([(damaged, RepoUpgradeEntryKind.DamagedJournal)]);
+
+        // As the upgrade itself then reports.
+        var (owner, start, _) = await h.OpenAsync();
+
+        await using (owner)
+        {
+            var upgrade = start.Upgrade.ShouldNotBeNull();
+
+            (upgrade.IsComplete, upgrade.SetAside.Count, upgrade.WaitingLines, upgrade.LostLines).ShouldBe((false, 0, 1, 2));
+            upgrade.Left.Select(e => (e.Name, e.Kind)).ShouldBe(dryRun.Left.Select(e => (e.Name, e.Kind)));
+            upgrade.ConvertedNotRemoved.Select(e => (e.Name, e.Kind)).ShouldBe(dryRun.ConvertedNotRemoved.Select(e => (e.Name, e.Kind)));
+
+            foreach (var kind in Enum.GetValues<RepoUpgradeEntryKind>())
+                dryRun.GetCount(kind).ShouldBe(upgrade.GetCount(kind), kind.ToString());
+        }
     }
 
     [TestMethod]
@@ -783,7 +1068,8 @@ public sealed class RepoUpgradeTests
         raised.ShouldBe([$"{RepoCorruptionKind.DamagedJournalFile} cleanup/{damaged}", "upgraded, complete True"]);
     }
 
-    // One entry of each kind of the table, and a file deleted by an instance of format version 2 among them.
+    // One entry of each kind of the table, and a file deleted by an instance of format version 2 among them. What is not recognized is a file and a
+    // directory with a file in it.
     internal static void WriteEveryKind(RepoUpgradeTestHarness h)
     {
         var files = h.AddFiles(2);
@@ -798,6 +1084,8 @@ public sealed class RepoUpgradeTests
         h.WriteVariantHint("thumb");
         h.WriteVariantHint("large");
         h.WriteCleanupLock();
+        h.WriteUnrecognized("Thumbs.db", "Written by Windows Explorer.");
+        h.CreateUnrecognizedDirectory("old", "notes.txt");
     }
 
     private static void ShouldBeComplete(RepoUpgradeResult upgrade, int fromVersion)

@@ -40,8 +40,10 @@ internal enum RepoOwnerNoticeKind
 
     /// <summary>
     /// An upgrade read a committed journal of format version 2 in the cleanup directory that failed validation. Its well-formed lines were written as
-    /// a lost file, so that its files are indeterminate and not unaccounted for, and the journal was removed. <see cref="RepoOwnerNotice.CleanupEntry"/>
-    /// names it.
+    /// a lost file, so that its files are indeterminate and not unaccounted for, and the journal was set aside, unchanged, in the leftovers directory
+    /// (see <see cref="RepoUpgrade.LeftoversDirectoryName"/>). <see cref="RepoOwnerNotice.CleanupEntry"/> names it by the name it had in the cleanup
+    /// directory; in the leftovers directory it has that name, or that name with a number after it if the name was taken there (see
+    /// <see cref="RepoUpgradeResult.SetAside"/>).
     /// </summary>
     DamagedCleanupJournal,
 
@@ -193,7 +195,9 @@ internal readonly struct RepoOwnerNotice
                 path = $"{CleanupDirectoryFormat.DirectoryName}/{CleanupEntry}";
                 message =
                     $"The committed cleanup journal '{path}' that the upgrade from format version 2 found holds damage. Its well-formed lines were " +
-                    "kept as a lost file, so the files they name are indeterminate until they are resolved, and the journal is removed.";
+                    "kept as a lost file, so the files they name are indeterminate until they are resolved, and the journal is set aside, " +
+                    $"unchanged, in the directory '{RepoUpgrade.LeftoversDirectoryName}', under its name or, if that is taken there, its name with " +
+                    "a number after it.";
                 break;
 
             case RepoOwnerNoticeKind.DamagedGroup:

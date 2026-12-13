@@ -10,7 +10,7 @@ This guide covers upgrading an app from 2.x to 3.0.
 
 ## Upgrading Your Repositories
 
-<!-- TODO(format-v3): how a version 2 repository is converted in place when it is opened with Version3 or Latest, the order for repositories that several processes share, and that a 3.x read-only instance reads a version 2 repository for fetches only; link to Repository Format Versions -->
+<!-- TODO(format-v3): how a version 2 repository is converted in place when it is opened with Version3 or Latest, the order for repositories that several processes share, that a 3.x read-only instance reads a version 2 repository for fetches only, and that what the upgrade does not convert (entries of cleanup/ it does not recognise, and damaged delete journals once their lines are converted) is moved, unchanged, into upgrade-leftovers/ in the base directory for a person to look at, which nothing reads and which may be removed; link to Repository Format Versions -->
 
 ## What You Must Change
 

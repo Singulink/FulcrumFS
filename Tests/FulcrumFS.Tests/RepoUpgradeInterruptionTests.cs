@@ -5,13 +5,15 @@ namespace FulcrumFS;
 // stopped reaches (RepoUpgradeTests), with no line lost and no group removed. Lines that a stop makes the next open write again are harmless, and are
 // not told apart from the first.
 //
-// The repository holds one entry of each kind of the table, a deletion committed by an instance of format version 2 among them, and no entry that is
-// not recognized, so that the cleanup directory is removed.
+// The repository holds one entry of each kind of the table, a deletion committed by an instance of format version 2 among them, and a file and a
+// directory that are not recognized, which are set aside with the damaged journal. A damaged journal that a stop leaves in the cleanup directory once
+// its lines are in place is converted again by the next open, as any entry is: a stop after it is set aside does not (RepoUpgradeTests).
 [PrefixTestClass]
 public sealed class RepoUpgradeInterruptionTests
 {
     // Each step the first time it is met, and the second or third time for the steps that the upgrade of this repository meets more than once: the
-    // waiting file after the lost file, a touch after the first, a removal after the first two, and the listing that finds nothing more.
+    // waiting file after the lost file, a touch after the first, a removal after the first two, an entry set aside after the first two, and the
+    // listing that finds nothing more.
     public static IEnumerable<object[]> Points
     {
         get {
@@ -26,6 +28,8 @@ public sealed class RepoUpgradeInterruptionTests
             yield return [nameof(RepoUpgradeStep.EntryRead), 3];
             yield return [nameof(RepoUpgradeStep.EntryRemoving), 3];
             yield return [nameof(RepoUpgradeStep.EntryRemoved), 3];
+            yield return [nameof(RepoUpgradeStep.EntrySettingAside), 3];
+            yield return [nameof(RepoUpgradeStep.EntrySetAside), 3];
             yield return [nameof(RepoUpgradeStep.Listing), 2];
         }
     }
@@ -93,5 +97,36 @@ public sealed class RepoUpgradeInterruptionTests
 
         // A temporary file that the stop left in the journal directory is gone with the session start.
         h.Layout.Journal.Directory.GetChildFiles("*.tmp").ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    [DataRow(nameof(RepoUpgradeStep.EntrySettingAside), 4)]
+    [DataRow(nameof(RepoUpgradeStep.EntrySetAside), 2)]
+    public async Task Upgrade_StoppedAroundTheSettingAsideOfADamagedJournal_WritesItsLinesAgain_OnlyIfItWasNotSetAside(string point, int lostLines)
+    {
+        var where = Enum.Parse<RepoUpgradeStep>(point);
+        var h = new RepoUpgradeTestHarness();
+        string damaged = h.WriteDamagedJournal(files: 2);
+
+        await using (var owner = h.NewOwner())
+        {
+            owner.UpgradeStepHook = (step, name) =>
+            {
+                if (step == where && name == damaged)
+                    throw new SimulatedCrashException();
+            };
+
+            await Should.ThrowAsync<SimulatedCrashException>(() => owner.OpenAsync(create: false));
+        }
+
+        // Its lines are in a lost file either way.
+        h.LostLineCount().ShouldBe(2);
+
+        var carriedOn = (await h.UpgradeAsync(allowUpgrade: false)).ShouldNotBeNull();
+
+        carriedOn.IsComplete.ShouldBeTrue();
+        carriedOn.DamagedJournals.Count.ShouldBe(lostLines is 2 ? 0 : 1);
+        h.LostLineCount().ShouldBe(lostLines);
+        h.ShouldBeUpgraded();
     }
 }

@@ -1,3 +1,4 @@
+using System.Text;
 using FulcrumFS.Journal;
 
 namespace FulcrumFS;
@@ -32,6 +33,8 @@ internal sealed class RepoUpgradeTestHarness
     public RepoLayout Layout => Owners.Layout;
 
     public IAbsoluteDirectoryPath CleanupDirectory => Writer.CleanupDirectory;
+
+    public IAbsoluteDirectoryPath LeftoversDirectory => BaseDirectory.CombineDirectory(RepoUpgrade.LeftoversDirectoryName, PathOptions.None);
 
     public ExpectedState Expected { get; } = new();
 
@@ -133,22 +136,37 @@ internal sealed class RepoUpgradeTestHarness
     public string WriteTornStagedJournal() => Writer.WriteTornStagedJournal(NewFiles(3, null));
 
     // A committed journal whose checksum does not match its lines: damage. Each of its lines is well formed, and each becomes a line of a lost file.
-    public string WriteDamagedJournal(int files = 2) => Writer.WriteDamagedCommittedJournal(NewFiles(files, Expected.Lost));
+    // The journal is set aside as it is.
+    public string WriteDamagedJournal(int files = 2)
+    {
+        string name = Writer.WriteDamagedCommittedJournal(NewFiles(files, Expected.Lost));
+        Expected.SetAside.Add(name, File.ReadAllBytes(GetEntry(name).PathExport));
+
+        return name;
+    }
 
     // The lock file of a cleaner of format version 2 that a crash left behind, which only a cleaner on Unix can leave.
     public string WriteCleanupLock() => Writer.WriteCleanupLock();
 
-    // An entry that the earlier format would not act on, and that the upgrade leaves where it is.
-    public string WriteUnrecognized(string name)
+    // An entry that the earlier format would not act on, and that the upgrade sets aside as it is.
+    public string WriteUnrecognized(string name, string content = "")
     {
-        Expected.Unrecognized.Add(name);
-        return WriteEntry(name);
+        byte[] bytes = Encoding.UTF8.GetBytes(content);
+        Expected.SetAside.Add(name, bytes);
+
+        return WriteEntry(name, bytes);
     }
 
-    public string CreateUnrecognizedDirectory(string name)
+    // A directory that the earlier format would not act on, which the upgrade sets aside whole, with what it holds.
+    public string CreateUnrecognizedDirectory(string name, params string[] files)
     {
-        Expected.Unrecognized.Add(name);
-        CleanupDirectory.CombineDirectory(name, PathOptions.None).Create();
+        Expected.SetAside.Add(name, null);
+
+        var directory = CleanupDirectory.CombineDirectory(name, PathOptions.None);
+        directory.Create();
+
+        foreach (string file in files)
+            File.WriteAllText(directory.CombineFile(file, PathOptions.None).PathExport, file);
 
         return name;
     }
@@ -190,6 +208,12 @@ internal sealed class RepoUpgradeTestHarness
     // The names of the entries of the cleanup directory, or null if it is gone.
     public List<string>? CleanupEntries() => CleanupDirectory.Exists ? [.. CleanupDirectory.GetChildEntries().Select(e => e.Name)] : null;
 
+    // The names of the entries of the leftovers directory, or null if there is none.
+    public List<string>? Leftovers() => LeftoversDirectory.Exists ? [.. LeftoversDirectory.GetChildEntries().Select(e => e.Name)] : null;
+
+    // The number of lines of the lost files, a file listed twice counted twice.
+    public int LostLineCount() => LostFiles().Sum(f => ReadRecord(f).Count);
+
     public InfoFile ReadInfo() => InfoFile.Read(BaseDirectory).File.ShouldNotBeNull();
 
     // Every file of the repository by its path and its length, and the text of the info file, but for the lock file, which an owner creates when it
@@ -204,17 +228,31 @@ internal sealed class RepoUpgradeTestHarness
         return string.Join("\n", lines) + "\n--\n" + File.ReadAllText(Layout.InfoFilePath.PathExport);
     }
 
-    // The end state of a complete upgrade: what the entries call for, and nothing of the earlier format left but what it would not act on.
+    // The end state of a complete upgrade: what the entries call for, no cleanup directory, and what the upgrade does not convert set aside as it
+    // was.
     public void ShouldBeUpgraded()
     {
         LostLines().ShouldBe(Expected.Lost, ignoreOrder: true);
         WaitingLines().ShouldBe(Expected.Waiting, ignoreOrder: true);
         Touches().ShouldBe(Expected.Touches, ignoreOrder: true);
+        CleanupEntries().ShouldBeNull();
 
-        if (Expected.Unrecognized.Count is 0)
-            CleanupEntries().ShouldBeNull();
+        if (Expected.SetAside.Count is 0)
+        {
+            Leftovers().ShouldBeNull();
+        }
         else
-            CleanupEntries().ShouldBe(Expected.Unrecognized, ignoreOrder: true);
+        {
+            Leftovers().ShouldBe(Expected.SetAside.Keys, ignoreOrder: true);
+
+            foreach (var (name, content) in Expected.SetAside)
+            {
+                if (content is null)
+                    LeftoversDirectory.CombineDirectory(name, PathOptions.None).Exists.ShouldBeTrue(name);
+                else
+                    File.ReadAllBytes(LeftoversDirectory.CombineFile(name, PathOptions.None).PathExport).ShouldBe(content, name);
+            }
+        }
 
         var info = ReadInfo();
         info.Versions.ShouldBe(new InfoFileVersions(3, 3, 3));
@@ -311,8 +349,8 @@ internal sealed class RepoUpgradeTestHarness
         // The names of the touches.
         public HashSet<string> Touches { get; } = new(StringComparer.Ordinal);
 
-        // The names of the entries that the upgrade leaves in the cleanup directory.
-        public HashSet<string> Unrecognized { get; } = new(StringComparer.Ordinal);
+        // The entries that the upgrade sets aside, by their names, with the content of each file and null for a directory.
+        public Dictionary<string, byte[]?> SetAside { get; } = new(StringComparer.Ordinal);
 
         // The groups in the files directory, which stay.
         public HashSet<Guid> Files { get; } = [];

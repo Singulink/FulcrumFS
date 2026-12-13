@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Enumeration;
 using System.Text;
 
@@ -88,12 +89,29 @@ internal enum RepoUpgradeStep
     EntryRemoved,
 
     /// <summary>
+    /// The leftovers directory has been created, or was there already, and the base directory flushed, before the first entry that the upgrade sets
+    /// aside is moved into it. Nothing has been set aside yet.
+    /// </summary>
+    LeftoversDirectoryCreated,
+
+    /// <summary>
+    /// An entry of the cleanup directory is about to be set aside: moved into the leftovers directory. It is one that is not recognized, or a damaged
+    /// journal whose lines are in place.
+    /// </summary>
+    EntrySettingAside,
+
+    /// <summary>
+    /// An entry of the cleanup directory has been set aside, or was gone.
+    /// </summary>
+    EntrySetAside,
+
+    /// <summary>
     /// Every listing is done and nothing is left to convert. The lock file of the cleanup directory is about to be released and removed.
     /// </summary>
     CleanupLockRemoving,
 
     /// <summary>
-    /// The cleanup directory, which holds nothing that is not recognized, is about to be removed.
+    /// The cleanup directory, which should hold nothing now, is about to be removed. What the upgrade set aside has been flushed.
     /// </summary>
     CleanupDirectoryRemoving,
 
@@ -127,16 +145,27 @@ internal enum RepoUpgradeStep
 /// here no library of format version 1 or 2 opens the repository, so a cleanup directory that is half converted is never read by one. The
 /// directories that format version 3 needs and the earlier formats lack are created.</item>
 /// <item>Each entry is converted by the table of the plan (see <see cref="RepoUpgradeEntryKind"/>): what is written is flushed, and moved into place,
-/// before the entry it replaces is removed.</item>
-/// <item>The cleanup directory is listed again, and what is new is converted, until a listing converts nothing more. That is for an instance of
+/// before the entry it replaces is taken out of the cleanup directory. What the upgrade does not convert is set aside, unchanged, in the leftovers
+/// directory (see below).</item>
+/// <item>The cleanup directory is listed again, and what is new is converted, until a listing takes nothing more out of it. That is for an instance of
 /// format version 2 that has lost the lock and is still running: it can write an entry after the first listing, though it can no longer clean, since
-/// its cleaner checks the version once it has the lock file. Then the lock file of the cleanup directory is removed, the directory is removed without
-/// recursion if nothing that is not recognized is left in it, and the flag is cleared.</item>
+/// its cleaner checks the version once it has the lock file. Then the lock file of the cleanup directory is removed, the directory, which holds
+/// nothing now, is removed without recursion, and the flag is cleared. An entry that came after the last listing keeps the directory, and the flag
+/// with it, and the next take converts it.</item>
 /// </list>
 /// <para>
-/// <b>Every step can be repeated.</b> An upgrade that finds the flag carries on from the second step. An entry is removed only once what replaces it is
-/// in place, so an upgrade that stops anywhere leaves the entry, the line that replaces it, or both. A line that is written twice is harmless: a second
-/// <c>D</c> line of a file finds its group gone, and a touch that is there already is not created again.</para>
+/// <b>What is set aside.</b> An entry that is not recognized, and a damaged journal once its well-formed lines are in a lost file, are moved into
+/// the leftovers directory (<see cref="LeftoversDirectoryName"/> in the base directory), unchanged, for a person to look at. Nothing of format version
+/// 3 reads that directory, and nothing removes it: a person may, once they have looked. So an upgraded repository never holds a cleanup directory that
+/// looks as if a library of format version 2 had work in it. The directory is created by the first entry that an upgrade sets aside. A name that is
+/// taken in it, by an earlier upgrade or by a person, gets a number after it (<c>{name}.1</c>, <c>{name}.2</c>, ...). The move of a damaged journal is
+/// what says that it was converted: a later listing or take never sees it again.</para>
+/// <para>
+/// <b>Every step can be repeated.</b> An upgrade that finds the flag carries on from the second step. An entry is taken out of the cleanup directory
+/// only once what replaces it is in place, so an upgrade that stops anywhere leaves the entry, the line that replaces it, or both. A line that is
+/// written twice is harmless: a second <c>D</c> line of a file finds its group gone, or is answered as the first was, and a touch that is there already
+/// is not created again. A damaged journal is no exception: only a stop between the placement of its lost file and its move writes its lines again.
+/// </para>
 /// <para>
 /// <b>What is written.</b> The lost files and the waiting files take the time at which each is written, which is the time of the upgrade. A lost file
 /// therefore waits the longest-commit time before the database is asked, which covers a process of format version 2 that stopped a moment ago with a
@@ -145,11 +174,13 @@ internal enum RepoUpgradeStep
 /// failure of the resolver costs the answers of one file. Lines are packed into the files in the order of the listing, the lines of one journal
 /// across two files where it crosses the limit.</para>
 /// <para>
-/// <b>An entry that something holds open, or that cannot be read or removed,</b> is left where it is for a later take, and the flag stays set (see
-/// <see cref="RepoUpgradeLeftEntry"/>). The repository is not kept from being used: the session starts, and every take carries the upgrade on. An
-/// entry of a transaction of format version 2 that is still running is held open by that transaction, which can still finish it; nothing is read from
-/// it until it is let go. An entry that was converted and could not be removed is only removed again by the same upgrade, not converted again, and
-/// does not keep the flag: what it recorded is in place.</para>
+/// <b>An entry that something holds open, or that cannot be read or set aside,</b> is left where it is for a later take, and the flag stays
+/// set (see <see cref="RepoUpgradeLeftEntry"/>). The repository is not kept from being used: the session starts, and every take carries the upgrade
+/// on. An entry of a transaction of format version 2 that is still running is held open by that transaction, which can still finish it; nothing is
+/// read from it until it is let go. An entry that was converted and could not be taken out is only tried again by the later listings of the same
+/// upgrade, not converted again; if it is still there at the end it keeps the flag, and the next take converts it again, which writes its lines a
+/// second time, and takes it out. Nothing else can say that it was converted, and the cleanup directory that it keeps must not be left in an upgraded
+/// repository.</para>
 /// <para>
 /// <b>Cancellation</b> is looked at before each entry and each listing. An upgrade that is cancelled leaves the flag, and the next take carries it on.
 /// </para>
@@ -165,7 +196,14 @@ internal sealed class RepoUpgrade
     /// </summary>
     public const int MaxLinesPerFile = 1000;
 
-    // How often a name that is taken is given a new random transaction ID before the upgrade gives up. A taken name is not expected at all.
+    /// <summary>
+    /// The name of the leftovers directory in the base directory: what an upgrade did not convert, set aside unchanged. It is a name of format version
+    /// 3, which no earlier format uses, and nothing of format version 3 reads what it holds.
+    /// </summary>
+    public const string LeftoversDirectoryName = "upgrade-leftovers";
+
+    // How often a name that is taken is given a new random transaction ID, or an entry that is set aside a new number, before the upgrade gives up. A
+    // taken name of a lost file or a waiting file is not expected at all.
     private const int MaxNameAttempts = 16;
 
     private static readonly EnumerationOptions _listOptions = new()
@@ -180,6 +218,7 @@ internal sealed class RepoUpgrade
     private readonly TimeProvider _time;
     private readonly IAbsoluteDirectoryPath _cleanupDirectory;
     private readonly IAbsoluteFilePath _cleanupLockFile;
+    private readonly IAbsoluteDirectoryPath _leftoversDirectory;
 
     // The state of one run of the upgrade.
     private RepoUpgradeResult _result = null!;
@@ -187,11 +226,15 @@ internal sealed class RepoUpgrade
     private PendingFile _waiting = null!;
     private readonly List<(string Name, RepoUpgradeEntryKind Kind)> _touchedEntries = [];
 
-    // The entries whose lines this run has put in place and which it could not remove: a later listing only removes them.
+    // The entries whose lines this run has put in place and which it could not take out of the cleanup directory: a later listing only tries that
+    // again.
     private readonly Dictionary<string, RepoUpgradeEntryKind> _converted = new(StringComparer.Ordinal);
 
-    // The number of entries that the listing under way has removed, which says whether another listing is made.
+    // The number of entries that the listing under way has taken out of the cleanup directory, which says whether another listing is made.
     private int _removed;
+
+    // Whether this run has made sure of the leftovers directory, which it does before it sets the first entry aside.
+    private bool _isLeftoversDirectoryReady;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="RepoUpgrade"/> class for the repository of a layout.
@@ -204,12 +247,13 @@ internal sealed class RepoUpgrade
         _time = timeProvider;
         _cleanupDirectory = layout.BaseDirectory.CombineDirectory(CleanupDirectoryFormat.DirectoryName, PathOptions.None);
         _cleanupLockFile = _cleanupDirectory.CombineFile(CleanupDirectoryFormat.LockFileName, PathOptions.None);
+        _leftoversDirectory = layout.BaseDirectory.CombineDirectory(LeftoversDirectoryName, PathOptions.None);
     }
 
     /// <summary>
     /// Gets or sets what is told of a committed journal that failed validation, with its name in the cleanup directory, as soon as it has been read.
-    /// It is told each time the journal is read, and the journal is removed once its lines are in a lost file. It must not throw, do I/O or run
-    /// application code: the owner queues a notice (see <see cref="RepoOwnerNoticeKind.DamagedCleanupJournal"/>).
+    /// It is told each time the journal is read, and the journal is set aside once its lines are in a lost file, after which nothing reads it again.
+    /// It must not throw, do I/O or run application code: the owner queues a notice (see <see cref="RepoOwnerNoticeKind.DamagedCleanupJournal"/>).
     /// </summary>
     public Action<string>? DamagedJournalFound { get; set; }
 
@@ -225,15 +269,16 @@ internal sealed class RepoUpgrade
     public static bool IsNeeded(InfoFile info) => info.Versions.Format < InfoFile.SupportedVersion || info.IsUpgrading;
 
     /// <summary>
-    /// Reports what an upgrade of the repository with the specified base directory would convert, by kind and count, and what it would leave and
-    /// report, and changes nothing.
+    /// Reports what an upgrade of the repository with the specified base directory would convert, by kind and count, what it would set aside in the
+    /// leftovers directory, and what it would leave and report, and changes nothing.
     /// </summary>
     /// <remarks>
     /// <para>
     /// It takes no lock and opens nothing exclusively, so it can be made while an instance of format version 2 uses the repository, which is what a
     /// host does before it stops that instance to upgrade. What it reports is what the cleanup directory held when it was listed. Entries that a
     /// transaction holds open are counted as what they are: the upgrade would leave them until they are let go. An entry that cannot be read is in
-    /// <see cref="RepoUpgradeResult.Left"/>.</para>
+    /// <see cref="RepoUpgradeResult.Left"/>. The entries it would set aside are given by their names in the cleanup directory: one whose name is
+    /// taken in the leftovers directory gets a number after it there.</para>
     /// <para>
     /// The numbers of lost files and waiting files are those of an upgrade that converts everything in one listing: the lines packed into files of
     /// <see cref="MaxLinesPerFile"/>.</para>
@@ -266,7 +311,7 @@ internal sealed class RepoUpgrade
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        StartResult(new RepoUpgradeResult(isDryRun: false, info.Versions.Format, isNeeded: true));
+        StartResult(new RepoUpgradeResult(isDryRun: false, info.Versions.Format, isNeeded: true, _leftoversDirectory));
 
         var result = _result;
         var cleanupLock = TakeCleanupLock();
@@ -290,7 +335,7 @@ internal sealed class RepoUpgrade
             CreateDirectories();
             StepHook?.Invoke(RepoUpgradeStep.DirectoriesCreated, null);
 
-            // 2 and 3. Listed until a listing converts nothing more. A cleanup directory that is not there has nothing to convert.
+            // 2 and 3. Listed until a listing takes nothing more out of the directory. A cleanup directory that is not there has nothing to convert.
             if (cleanupLock is not null)
             {
                 do
@@ -301,8 +346,9 @@ internal sealed class RepoUpgrade
                 while (_removed > 0);
             }
 
-            // What could not be converted keeps the flag, and the next take carries the upgrade on.
-            if (result.Left.Count > 0)
+            // What could not be converted, set aside or taken out keeps the cleanup directory, and the flag with it, and the next take carries the
+            // upgrade on.
+            if (result.Left.Count > 0 || result.ConvertedNotRemoved.Count > 0)
                 return result;
 
             if (cleanupLock is not null)
@@ -321,23 +367,19 @@ internal sealed class RepoUpgrade
             _waiting.DeleteTemporaryFile();
         }
 
-        if (result.Unrecognized.Count is 0 && result.ConvertedNotRemoved.Count is 0)
-        {
-            StepHook?.Invoke(RepoUpgradeStep.CleanupDirectoryRemoving, null);
+        // What was set aside is in place before the directory that it came from is gone. Its moves are not flushed one by one: one that a crash undoes
+        // puts the entry back in the cleanup directory, where the next take finds it. The directory is flushed whenever it is there, and not only when
+        // this take moved something into it: an earlier take that ended before this point may have left moves that nothing has flushed.
+        if (_isLeftoversDirectoryReady || _leftoversDirectory.Exists)
+            DurableIO.FlushDirectory(_leftoversDirectory);
 
-            // Something that came after the last listing keeps it, and the flag with it: the next take converts that.
-            if (!TryRemoveCleanupDirectory())
-                return result;
+        StepHook?.Invoke(RepoUpgradeStep.CleanupDirectoryRemoving, null);
 
-            StepHook?.Invoke(RepoUpgradeStep.CleanupDirectoryRemoved, null);
-            result.IsCleanupDirectoryRemoved = true;
-        }
-        else if (!HoldsOnlyWhatWasReported())
-        {
-            // The cleanup directory stays, so its removal cannot be what finds an entry that came after the last listing: one more listing does, made
-            // after the lock of the cleanup directory was given back. Such an entry keeps the flag, and the next take converts it.
+        // Something that came after the last listing keeps it, and the flag with it: the next take converts that, or sets it aside.
+        if (!TryRemoveCleanupDirectory())
             return result;
-        }
+
+        StepHook?.Invoke(RepoUpgradeStep.CleanupDirectoryRemoved, null);
 
         StepHook?.Invoke(RepoUpgradeStep.InfoFileClearing, null);
         info.WithUpgrading(false).Write(_layout.BaseDirectory);
@@ -354,19 +396,24 @@ internal sealed class RepoUpgrade
         _waiting = new PendingFile(this, isLost: false);
         _touchedEntries.Clear();
         _converted.Clear();
+        _isLeftoversDirectoryReady = false;
     }
 
     private RepoUpgradeResult Inspect(InfoFile info)
     {
-        var result = new RepoUpgradeResult(isDryRun: true, info.Versions.Format, IsNeeded(info));
+        var result = new RepoUpgradeResult(isDryRun: true, info.Versions.Format, IsNeeded(info), _leftoversDirectory);
 
         if (!result.IsNeeded)
         {
             result.IsComplete = true;
-            result.IsCleanupDirectoryRemoved = !_cleanupDirectory.Exists;
-
             return result;
         }
+
+        // A file in the place of the leftovers directory: an upgrade could set nothing aside, and what a dry run would list as set aside is listed as
+        // an upgrade would leave it.
+        var blocked = _layout.BaseDirectory.CombineFile(LeftoversDirectoryName, PathOptions.None).Exists
+            ? new IOException($"A file is in the place of the leftovers directory '{LeftoversDirectoryName}', so nothing can be set aside.")
+            : null;
 
         try
         {
@@ -381,6 +428,15 @@ internal sealed class RepoUpgrade
                 if (isDirectory || !TryClassify(name, out var kind, out _, out _))
                 {
                     result.AddUnrecognized(name);
+
+                    if (blocked is not null)
+                    {
+                        result.SetLeft(name, RepoUpgradeEntryKind.Unrecognized, blocked);
+                        continue;
+                    }
+
+                    result.Count(RepoUpgradeEntryKind.Unrecognized);
+                    result.AddSetAside(name);
                     continue;
                 }
 
@@ -399,7 +455,7 @@ internal sealed class RepoUpgrade
                         break;
 
                     case RepoUpgradeEntryKind.StagedJournal or RepoUpgradeEntryKind.CommittedJournal:
-                        if (!TryInspectJournal(name, ref kind, result))
+                        if (!TryInspectJournal(name, ref kind, result, blocked))
                             continue;
 
                         break;
@@ -415,15 +471,15 @@ internal sealed class RepoUpgrade
 
         result.LostFiles = (int)((result.LostLines + MaxLinesPerFile - 1) / MaxLinesPerFile);
         result.WaitingFiles = (int)((result.WaitingLines + MaxLinesPerFile - 1) / MaxLinesPerFile);
-        result.IsCleanupDirectoryRemoved = result.Unrecognized.Count is 0;
-        result.IsComplete = result.Left.Count is 0;
+        result.IsComplete = result.Left.Count is 0 && result.ConvertedNotRemoved.Count is 0;
 
         return result;
     }
 
     // Reads a journal for a dry run, sharing everything, and counts its lines where an upgrade would write them. Returns false, with the journal left,
-    // if it could not be read.
-    private bool TryInspectJournal(string name, ref RepoUpgradeEntryKind kind, RepoUpgradeResult result)
+    // if it could not be read. A damaged journal that an upgrade could not set aside, since something blocks the leftovers directory, is listed as
+    // converted and not removed, as an upgrade would list it.
+    private bool TryInspectJournal(string name, ref RepoUpgradeEntryKind kind, RepoUpgradeResult result, IOException? blocked)
     {
         byte[] content;
 
@@ -461,6 +517,11 @@ internal sealed class RepoUpgrade
         {
             kind = RepoUpgradeEntryKind.DamagedJournal;
             result.AddDamagedJournal(name);
+
+            if (blocked is null)
+                result.AddSetAside(name);
+            else
+                result.SetNotRemoved(name, kind, blocked);
 
             foreach (var _ in new SalvagedLines(content))
                 result.LostLines++;
@@ -506,9 +567,9 @@ internal sealed class RepoUpgrade
         DurableIO.FlushDirectory(_layout.BaseDirectory);
     }
 
-    // One listing of the cleanup directory: each entry that is recognized is converted, and what replaces it is in place and its entry removed by the
-    // end of the listing. The entries are removed as the listing goes, which a listing allows: an entry is either seen or not, and one that is seen
-    // after it was removed is gone when it is read.
+    // One listing of the cleanup directory: each entry that is recognized is converted, and what replaces it is in place and its entry taken out by the
+    // end of the listing; each entry that is not is set aside. The entries are taken out as the listing goes, which a listing allows: an entry is
+    // either seen or not, and one that is seen after it was taken out is gone when it is read.
     private void ConvertListing(CancellationToken cancellationToken)
     {
         _removed = 0;
@@ -521,7 +582,7 @@ internal sealed class RepoUpgrade
 
             if (isDirectory)
             {
-                _result.AddUnrecognized(name);
+                SetAsideUnrecognized(name, isDirectory: true);
                 continue;
             }
 
@@ -531,13 +592,13 @@ internal sealed class RepoUpgrade
 
             if (_converted.TryGetValue(name, out var convertedKind))
             {
-                RemoveEntry(name, convertedKind);
+                TakeOut(name, convertedKind);
                 continue;
             }
 
             if (!TryClassify(name, out var kind, out var fileGuid, out string? variantId))
             {
-                _result.AddUnrecognized(name);
+                SetAsideUnrecognized(name, isDirectory: false);
                 continue;
             }
 
@@ -584,7 +645,8 @@ internal sealed class RepoUpgrade
     }
 
     // A staged journal that is valid becomes lines of a lost file and one that is torn becomes nothing; a committed journal that is valid becomes lines
-    // of a waiting file, and one that failed validation is reported as damaged and its well-formed lines become lines of a lost file.
+    // of a waiting file, and one that failed validation is reported as damaged, its well-formed lines become lines of a lost file, and it is set aside
+    // once they are in place.
     private void ConvertJournal(string name, RepoUpgradeEntryKind kind, byte[] content)
     {
         bool isValid = CleanupJournalFormat.TryParse(content, out var fileIds);
@@ -628,7 +690,7 @@ internal sealed class RepoUpgrade
 
             default:
                 // Torn: never staged, and nothing replaces it.
-                RemoveEntry(name, kind);
+                TakeOut(name, kind);
                 break;
         }
     }
@@ -702,30 +764,30 @@ internal sealed class RepoUpgrade
         StepHook?.Invoke(RepoUpgradeStep.TouchesFlushed, null);
 
         foreach (var (name, kind) in _touchedEntries)
-            RemoveEntry(name, kind);
+            TakeOut(name, kind);
 
         _touchedEntries.Clear();
     }
 
-    // Removes an entry whose replacement is in place, or which has none. One that cannot be removed is tried again by each later listing of this
-    // upgrade, and reported as converted and not removed if it is still there at the end.
-    private void RemoveEntry(string name, RepoUpgradeEntryKind kind)
+    // Takes an entry whose replacement is in place, or which has none, out of the cleanup directory: a damaged journal is set aside, and any other
+    // entry removed. An entry that cannot be removed where it is though nothing holds it, as a read-only file on Windows, is set aside as well: left
+    // there it would be converted again by every take, each of which would write its lines once more, and nothing reads the leftovers directory. One
+    // that something holds is not: it goes once it is let go. One that can be neither removed nor set aside is tried again by each later listing of
+    // this upgrade, and reported as converted and not removed if it is still there at the end, which keeps the flag.
+    private void TakeOut(string name, RepoUpgradeEntryKind kind)
     {
-        StepHook?.Invoke(RepoUpgradeStep.EntryRemoving, name);
-
         Exception? error;
 
-        try
+        if (kind is RepoUpgradeEntryKind.DamagedJournal)
         {
-            var status = _cleanupDirectory.CombineFile(name, PathOptions.None).TryDelete().Status;
-
-            error = status is FileDeleteStatus.Deleted or FileDeleteStatus.NotFound or FileDeleteStatus.DeletePending
-                ? null
-                : new IOException($"The entry could not be removed: {status}.");
+            error = TrySetAside(name, isDirectory: false, out _);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        else
         {
-            error = ex;
+            error = TryRemove(name, out bool isHeld);
+
+            if (error is not null && !isHeld && TrySetAside(name, isDirectory: false, out _) is null)
+                error = null;
         }
 
         if (error is not null)
@@ -739,12 +801,159 @@ internal sealed class RepoUpgrade
         _converted.Remove(name);
         _result.RemoveNotRemoved(name);
         _removed++;
-
-        StepHook?.Invoke(RepoUpgradeStep.EntryRemoved, name);
     }
 
-    // Removes the cleanup directory, which holds nothing that is recognized and nothing that is not, without recursion. Returns false if it cannot be
-    // removed: something came into it after the last listing, or something holds it.
+    // Sets aside an entry that is not recognized, unconverted. One that cannot be is left, which keeps the flag, and the next take tries again.
+    //
+    // An entry that the listing gave and the move did not find is left too, and is not counted as taken out. It is one that went between the two, which
+    // the next listing or the next take no longer finds, or one whose name cannot be addressed: a name that is not valid UTF-8, on Linux, is listed
+    // with replacement characters, under which no entry exists. Counted as taken out, that one would be listed and tried again without end.
+    private void SetAsideUnrecognized(string name, bool isDirectory)
+    {
+        _result.AddUnrecognized(name);
+
+        if (TrySetAside(name, isDirectory, out bool isGone) is { } error)
+        {
+            _result.SetLeft(name, RepoUpgradeEntryKind.Unrecognized, error);
+            return;
+        }
+
+        if (isGone)
+        {
+            _result.SetLeft(name, RepoUpgradeEntryKind.Unrecognized, new IOException(
+                "The entry was listed and was not found under its name when it was to be set aside. If it is still there, its name is one that " +
+                "cannot be addressed, as a name that is not valid UTF-8: rename or remove it."));
+
+            return;
+        }
+
+        _result.Count(RepoUpgradeEntryKind.Unrecognized);
+        _removed++;
+    }
+
+    // Removes an entry. Returns null if it was removed or was gone, and the failure if it is still there; isHeld says whether that is because
+    // something holds it open.
+    private Exception? TryRemove(string name, out bool isHeld)
+    {
+        isHeld = false;
+        StepHook?.Invoke(RepoUpgradeStep.EntryRemoving, name);
+
+        try
+        {
+            var status = _cleanupDirectory.CombineFile(name, PathOptions.None).TryDelete().Status;
+
+            if (status is not (FileDeleteStatus.Deleted or FileDeleteStatus.NotFound or FileDeleteStatus.DeletePending))
+            {
+                isHeld = status is FileDeleteStatus.InUse;
+                return new IOException($"The entry could not be removed: {status}.");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ex;
+        }
+
+        StepHook?.Invoke(RepoUpgradeStep.EntryRemoved, name);
+        return null;
+    }
+
+    // Moves an entry into the leftovers directory, unchanged, under its own name or, if that is taken there, with a number after it. The directory is
+    // created, if it is not there, and the base directory flushed, before the first entry of a run is moved into it. Returns null if the entry was set
+    // aside or was not found under its name, which isGone says, and the failure if it is still in the cleanup directory: something holds it, or the
+    // leftovers directory cannot be made or moved into.
+    //
+    // ACTS BY PATH: covered by the repository lock, as every write of the upgrade is (see PendingFile.Place).
+    private Exception? TrySetAside(string name, bool isDirectory, out bool isGone)
+    {
+        isGone = false;
+
+        if (!_isLeftoversDirectoryReady)
+        {
+            try
+            {
+                _leftoversDirectory.Create();
+                DurableIO.FlushDirectory(_layout.BaseDirectory);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return ex;
+            }
+
+            _isLeftoversDirectoryReady = true;
+            StepHook?.Invoke(RepoUpgradeStep.LeftoversDirectoryCreated, null);
+        }
+
+        StepHook?.Invoke(RepoUpgradeStep.EntrySettingAside, name);
+
+        var status = MoveStatus.NameTaken;
+        string asideName = name;
+
+        try
+        {
+            for (int attempt = 0; status is MoveStatus.NameTaken && attempt < MaxNameAttempts; attempt++)
+            {
+                asideName = attempt is 0 ? name : string.Create(CultureInfo.InvariantCulture, $"{name}.{attempt}");
+                status = isDirectory ? TryMoveDirectory(name, asideName) : TryMoveFile(name, asideName);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ex;
+        }
+
+        if (status is MoveStatus.NameTaken)
+        {
+            return new IOException(
+                $"The entry could not be set aside: its name, and the first {MaxNameAttempts - 1} numbered forms of it, are all taken in the " +
+                "leftovers directory.");
+        }
+
+        if (status is MoveStatus.Moved)
+            _result.AddSetAside(asideName);
+        else
+            isGone = true;
+
+        StepHook?.Invoke(RepoUpgradeStep.EntrySetAside, name);
+        return null;
+    }
+
+    // Moves a file of the cleanup directory into the leftovers directory without replacing anything. A move that fails for another reason throws.
+    private MoveStatus TryMoveFile(string name, string asideName)
+    {
+        var move = _cleanupDirectory.CombineFile(name, PathOptions.None)
+            .TryMoveToExclusive(_leftoversDirectory.CombineFile(asideName, PathOptions.None));
+
+        if (move.Status is not (FileMoveStatus.Moved or FileMoveStatus.SourceNotFound or FileMoveStatus.DestinationExists))
+            move.ThrowIfFailed();
+
+        return move.Status switch
+        {
+            FileMoveStatus.Moved => MoveStatus.Moved,
+            FileMoveStatus.SourceNotFound => MoveStatus.Gone,
+            _ => MoveStatus.NameTaken,
+        };
+    }
+
+    // Moves a directory of the cleanup directory into the leftovers directory, whole and without replacing anything. A move that fails for another
+    // reason throws: on Windows a directory is not moved while anything in it is open.
+    private MoveStatus TryMoveDirectory(string name, string asideName)
+    {
+        var move = _cleanupDirectory.CombineDirectory(name, PathOptions.None)
+            .TryMoveToExclusive(_leftoversDirectory.CombineDirectory(asideName, PathOptions.None));
+
+        if (move.Status is not (DirectoryMoveStatus.Moved or DirectoryMoveStatus.SourceNotFound or DirectoryMoveStatus.DestinationExists))
+            move.ThrowIfFailed();
+
+        return move.Status switch
+        {
+            DirectoryMoveStatus.Moved => MoveStatus.Moved,
+            DirectoryMoveStatus.SourceNotFound => MoveStatus.Gone,
+            _ => MoveStatus.NameTaken,
+        };
+    }
+
+    // Removes the cleanup directory, which should hold nothing now, without recursion. Returns false if it cannot be removed: something came into it
+    // after the last listing, or something holds it.
     private bool TryRemoveCleanupDirectory()
     {
         try
@@ -761,32 +970,6 @@ internal sealed class RepoUpgrade
         }
 
         DurableIO.FlushDirectory(_layout.BaseDirectory);
-        return true;
-    }
-
-    // Whether the cleanup directory, which stays, holds nothing but what the upgrade reported: the entries that are not recognized, and those that
-    // were converted and could not be removed. The lock file of the cleanup directory counts as something else: a cleaner of format version 2 that
-    // has it now refuses the repository and removes it, and the next take looks again.
-    private bool HoldsOnlyWhatWasReported()
-    {
-        var reported = new HashSet<string>(_result.Unrecognized, StringComparer.Ordinal);
-
-        foreach (var entry in _result.ConvertedNotRemoved)
-            reported.Add(entry.Name);
-
-        try
-        {
-            foreach (var (name, _) in ListCleanupDirectory())
-            {
-                if (!reported.Contains(name))
-                    return false;
-            }
-        }
-        catch (DirectoryNotFoundException) when (_layout.BaseDirectory.Exists)
-        {
-            // Removed by someone since: nothing is in it.
-        }
-
         return true;
     }
 
@@ -855,8 +1038,16 @@ internal sealed class RepoUpgrade
         return false;
     }
 
+    // What the move of an entry into the leftovers directory came to, but for a failure, which throws.
+    private enum MoveStatus
+    {
+        Moved,
+        Gone,
+        NameTaken,
+    }
+
     // The lost or the waiting files of an upgrade: the lines that have not been placed yet, at most a file's worth, and the entries whose last line
-    // is among them. A file is placed when it is full and at the end of each listing, and the entries it completes are removed once it is in place.
+    // is among them. A file is placed when it is full and at the end of each listing, and the entries it completes are taken out once it is in place.
     private sealed class PendingFile(RepoUpgrade upgrade, bool isLost)
     {
         private readonly JournalLine[] _lines = new JournalLine[MaxLinesPerFile];
@@ -874,11 +1065,11 @@ internal sealed class RepoUpgrade
                 Place();
         }
 
-        // Every line of the entry has been added. It is removed once the file that holds its last line is in place, at once if that is already so.
+        // Every line of the entry has been added. It is taken out once the file that holds its last line is in place, at once if that is already so.
         public void EndEntry(string name, RepoUpgradeEntryKind kind)
         {
             if (_count is 0)
-                upgrade.RemoveEntry(name, kind);
+                upgrade.TakeOut(name, kind);
             else
                 _entries.Add((name, kind));
         }
@@ -932,7 +1123,7 @@ internal sealed class RepoUpgrade
             _count = 0;
 
             foreach (var (entryName, kind) in _entries)
-                upgrade.RemoveEntry(entryName, kind);
+                upgrade.TakeOut(entryName, kind);
 
             _entries.Clear();
         }

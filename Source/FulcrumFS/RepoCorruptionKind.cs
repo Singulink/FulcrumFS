@@ -53,7 +53,8 @@ public enum RepoCorruptionKind
     /// A file of the repository's journal holds damage: content that a write cut short by a crash cannot explain. The journal is where the
     /// repository records its transactions and the files that are deleted. <see cref="RepoCorruptionInfo.JournalFilePath"/> names the file,
     /// <see cref="RepoCorruptionInfo.FileId"/> is <see langword="null"/>, and <see cref="RepoCorruptionInfo.Message"/> says what the repository did
-    /// about it.
+    /// about it. A journal of an earlier format version that an upgrade found damaged is named by the path it was found at, and the message says
+    /// where the upgrade then put it.
     /// </summary>
     /// <remarks>
     /// The repository does not act on the damaged part of the file. Where the damage leaves the outcome of a transaction unknown, or keeps a

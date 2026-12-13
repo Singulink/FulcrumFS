@@ -23,7 +23,7 @@ internal sealed partial class RepoOwner
     // section 12). Returns null if the repository needs no upgrade, or if the base directory holds none: the take finds out what it is by itself.
     //
     // A committed journal of format version 2 that the upgrade finds damaged is queued as a notice the moment it is read, which never throws: the
-    // journal is removed once its lines are in a lost file, and nothing would report it again.
+    // journal is set aside in the leftovers directory once its lines are in a lost file, and nothing reads it there to report it again.
     //
     // ACTS BY PATH: covered by the repository lock, whose file the take has open and which no other instance can have, though no session ID is
     // written yet and nothing has confirmed ownership. The upgrade writes no session ID and does not touch the segments or the carry of the

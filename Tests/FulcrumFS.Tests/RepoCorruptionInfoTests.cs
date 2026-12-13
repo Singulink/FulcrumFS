@@ -97,11 +97,12 @@ public sealed class RepoCorruptionInfoTests
     }
 
     [TestMethod]
-    public void Notice_OfADamagedCleanupJournal_NamesTheFileInTheCleanupFolder()
+    public void Notice_OfADamagedCleanupJournal_NamesTheFileInTheCleanupFolder_AndSaysWhereItIsSetAside()
     {
         var info = RepoOwnerNotice.ForDamagedCleanupJournal("0f1e2d3c.journal").ToCorruptionInfo();
 
         ShouldBeJournalFile(info, "cleanup/0f1e2d3c.journal");
+        info.Message.ShouldContain("set aside, unchanged, in the directory 'upgrade-leftovers'");
     }
 
     [TestMethod]

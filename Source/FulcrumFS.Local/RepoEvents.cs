@@ -147,9 +147,10 @@ internal sealed class RepoEvents
     /// upgraded or carried an upgrade on, before the events of that session start, the first session's included.
     /// </summary>
     /// <remarks>
-    /// SEAM (the change-over of the public types): what the public repository surfaces of it, which is at least whether the upgrade is complete and
-    /// the entries it left, so that a host can see that something keeps the cleanup directory, the unrecognized entries among them. The damaged
-    /// committed journals are reported through <see cref="CorruptionDetected"/> as well, as their own notices.
+    /// SEAM (the change-over of the public types): what the public repository surfaces of it, which is at least whether the upgrade is complete,
+    /// the entries it left or converted and could not take out, which keep the upgrade unfinished, and the leftovers directory with what was set
+    /// aside in it (see <see cref="RepoUpgradeResult.LeftoversDirectory"/> and <see cref="RepoUpgradeResult.SetAside"/>). The damaged committed
+    /// journals are reported through <see cref="CorruptionDetected"/> as well, as their own notices.
     /// </remarks>
     public Action<RepoUpgradeResult>? RepositoryUpgraded { get; set; }
 

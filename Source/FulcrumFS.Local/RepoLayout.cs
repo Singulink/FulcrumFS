@@ -20,6 +20,7 @@ namespace FulcrumFS;
 /// touched/            *  the touches (TouchedDirectory)
 /// retained/           *  groups removed from files/ that are not yet destroyed
 /// backup/                only with a backup policy
+/// upgrade-leftovers/     only after an upgrade from format version 1 or 2 set something aside, which nothing reads (RepoUpgrade)
 /// </code>
 /// <para>
 /// This type does the file system work only and takes no lock. The owner creates and verifies a layout while it holds the repository lock (see

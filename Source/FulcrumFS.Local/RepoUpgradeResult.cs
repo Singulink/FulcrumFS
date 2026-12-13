@@ -35,7 +35,7 @@ internal enum RepoUpgradeEntryKind
     /// <summary>
     /// <c>{journalId}.journal</c> that fails validation. A committed journal is complete and flushed before it is committed, so this is damage and not
     /// a crash: its well-formed lines become <c>D</c> lines in a lost file, so that its files are indeterminate and not unaccounted for, and it is
-    /// reported as damaged and removed.
+    /// reported as damaged and then set aside, unchanged, in the leftovers directory (see <see cref="RepoUpgrade.LeftoversDirectoryName"/>).
     /// </summary>
     DamagedJournal,
 
@@ -48,6 +48,12 @@ internal enum RepoUpgradeEntryKind
     /// <c>cleanup.lock</c>, the lock file of a format version 2 cleaner. The upgrade holds it while it works, and removes it.
     /// </summary>
     CleanupLock,
+
+    /// <summary>
+    /// Anything else: a name that a cleaner of format version 2 would not act on, or a directory. Becomes nothing, and is set aside, unchanged, in
+    /// the leftovers directory (see <see cref="RepoUpgrade.LeftoversDirectoryName"/>).
+    /// </summary>
+    Unrecognized,
 }
 
 /// <summary>
@@ -68,14 +74,16 @@ internal sealed class RepoUpgradeResult
     private readonly int[] _counts = new int[Enum.GetValues<RepoUpgradeEntryKind>().Length];
     private readonly List<string> _unrecognized = [];
     private readonly List<string> _damagedJournals = [];
+    private readonly List<string> _setAside = [];
     private readonly List<RepoUpgradeLeftEntry> _left = [];
     private readonly List<RepoUpgradeLeftEntry> _notRemoved = [];
 
-    internal RepoUpgradeResult(bool isDryRun, int fromFormatVersion, bool isNeeded)
+    internal RepoUpgradeResult(bool isDryRun, int fromFormatVersion, bool isNeeded, IAbsoluteDirectoryPath leftoversDirectory)
     {
         IsDryRun = isDryRun;
         FromFormatVersion = fromFormatVersion;
         IsNeeded = isNeeded;
+        LeftoversDirectory = leftoversDirectory;
     }
 
     /// <summary>
@@ -101,20 +109,30 @@ internal sealed class RepoUpgradeResult
     public bool IsNeeded { get; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether the upgrade is complete: nothing was left that could not be converted, the cleanup directory was removed
-    /// unless an entry that is not recognized or one that was converted and could not be removed keeps it, and the flag that says an upgrade is under
-    /// way was cleared. For a dry run: whether an upgrade would be complete, as far as a listing that probes nothing can tell.
+    /// Gets or sets a value indicating whether the upgrade is complete: every entry of the cleanup directory was converted and taken out of it or set
+    /// aside, the cleanup directory was removed, and the flag that says an upgrade is under way was cleared. For a dry run: whether an upgrade would be
+    /// complete, as far as a listing that probes nothing can tell.
     /// </summary>
     /// <remarks>
-    /// An upgrade that is not complete keeps the flag. The session starts all the same, and every later take carries the upgrade on.
+    /// An upgrade that is not complete keeps the flag, and the cleanup directory with what it could not take out (see <see cref="Left"/> and
+    /// <see cref="ConvertedNotRemoved"/>), or what came into it after its last listing. The session starts all the same, and every later take carries
+    /// the upgrade on.
     /// </remarks>
     public bool IsComplete { get; internal set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether the cleanup directory is gone: removed by the upgrade, or not there to begin with. For a dry run:
-    /// whether it would be.
+    /// Gets the leftovers directory: where the upgrade sets aside, unchanged, what it does not convert (see <see cref="SetAside"/>). Nothing reads
+    /// what it holds, which a person may look at and remove. An upgrade creates it when it first sets something aside.
     /// </summary>
-    public bool IsCleanupDirectoryRemoved { get; internal set; }
+    public IAbsoluteDirectoryPath LeftoversDirectory { get; }
+
+    /// <summary>
+    /// Gets the names in the leftovers directory of the entries that the upgrade set aside: those in <see cref="Unrecognized"/> and in
+    /// <see cref="DamagedJournals"/>, and an entry that it converted and could not remove where it was, as a read-only file on Windows. An entry has
+    /// the name it had in the cleanup directory, or that name with a number after it (<c>{name}.1</c>, <c>{name}.2</c>, ...) if it was taken there.
+    /// For a dry run: the names in the cleanup directory of the entries that it would set aside.
+    /// </summary>
+    public IReadOnlyList<string> SetAside => _setAside;
 
     /// <summary>
     /// Gets or sets the number of <c>D</c> lines that the upgrade wrote into lost files, or would write.
@@ -143,27 +161,31 @@ internal sealed class RepoUpgradeResult
     public int TouchesCreated { get; internal set; }
 
     /// <summary>
-    /// Gets the names of the entries of the cleanup directory that are not recognized, which the upgrade left where they are. They keep the cleanup
-    /// directory from being removed, and nothing else.
+    /// Gets the names in the cleanup directory of the entries that are not recognized (see <see cref="RepoUpgradeEntryKind.Unrecognized"/>), which the
+    /// upgrade set aside, unconverted, or left where they are if it could not (see <see cref="Left"/>).
     /// </summary>
     public IReadOnlyList<string> Unrecognized => _unrecognized;
 
     /// <summary>
-    /// Gets the names of the committed journals that failed validation, whose well-formed lines the upgrade wrote as a lost file and which it then
-    /// removed (see <see cref="RepoUpgradeEntryKind.DamagedJournal"/>).
+    /// Gets the names in the cleanup directory of the committed journals that failed validation, whose well-formed lines the upgrade wrote as a lost
+    /// file and which it then set aside (see <see cref="RepoUpgradeEntryKind.DamagedJournal"/>).
     /// </summary>
     public IReadOnlyList<string> DamagedJournals => _damagedJournals;
 
     /// <summary>
-    /// Gets the entries that the upgrade could not convert now, which it left for a later take (see <see cref="RepoUpgradeLeftEntry"/>): those that
-    /// its last listing found held open or could not read. For a dry run, which opens nothing exclusively: the journals that it could not read.
+    /// Gets the entries that the upgrade could not convert or set aside now, which it left for a later take (see <see cref="RepoUpgradeLeftEntry"/>):
+    /// those that its last listing found held open, could not read, or could not move into the leftovers directory, and an entry that it listed and
+    /// did not find under its name, as one whose name is not valid UTF-8 on Linux, which keeps the upgrade unfinished until a person renames or
+    /// removes it. For a dry run, which opens nothing exclusively: the journals that it could not read, and what it could not set aside for a file in
+    /// the place of the leftovers directory.
     /// </summary>
     public IReadOnlyList<RepoUpgradeLeftEntry> Left => _left;
 
     /// <summary>
-    /// Gets the entries that the upgrade converted and could not remove. What they recorded is in place, so they do not keep the upgrade from being
-    /// complete: like an entry that is not recognized, they keep the cleanup directory from being removed, and nothing else. Nothing reads them
-    /// again.
+    /// Gets the entries that the upgrade converted and could not take out of the cleanup directory: neither remove nor set aside. What they recorded
+    /// is in place, but nothing else can say so: they keep the cleanup directory, and the flag with it, and the next take converts them again, which
+    /// writes their lines a second time, harmlessly, and takes them out. One that no take can take out, as in a cleanup directory that the process may
+    /// not write to, is converted again at every take: the process needs the right to remove entries of the cleanup directory.
     /// </summary>
     public IReadOnlyList<RepoUpgradeLeftEntry> ConvertedNotRemoved => _notRemoved;
 
@@ -179,11 +201,12 @@ internal sealed class RepoUpgradeResult
 
         return $"{(IsDryRun ? "Dry run" : "Upgrade")} from {FromFormatVersion}: {counts}; lost {LostLines} lines in {LostFiles} files, waiting " +
             $"{WaitingLines} lines in {WaitingFiles} files, {TouchesCreated} touches; {_unrecognized.Count} unrecognized, {_damagedJournals.Count} " +
-            $"damaged, {_left.Count} left, {_notRemoved.Count} not removed; complete {IsComplete}, cleanup directory removed " +
-            $"{IsCleanupDirectoryRemoved}";
+            $"damaged, {_setAside.Count} set aside, {_left.Count} left, {_notRemoved.Count} not removed; complete {IsComplete}";
     }
 
     internal void Count(RepoUpgradeEntryKind kind) => _counts[(int)kind]++;
+
+    internal void AddSetAside(string name) => _setAside.Add(name);
 
     internal void AddUnrecognized(string name)
     {
@@ -225,8 +248,8 @@ internal sealed class RepoUpgradeResult
 }
 
 /// <summary>
-/// An entry of the cleanup directory that an upgrade could not convert now and left for a later take: something held it open, or it could not be
-/// read or removed. What it records is not lost, and the repository is not kept from being used.
+/// An entry of the cleanup directory that an upgrade could not convert or set aside now and left for a later take: something held it open, or it
+/// could not be read, removed or moved. What it records is not lost, and the repository is not kept from being used.
 /// </summary>
 /// <param name="Name">The name of the entry in the cleanup directory.</param>
 /// <param name="Kind">The kind of the entry.</param>
@@ -234,7 +257,7 @@ internal sealed class RepoUpgradeResult
 /// <remarks>
 /// A live transaction of format version 2 holds its indeterminate markers and its staged journal open, and that is what an upgrade that meets a
 /// version 2 process which is still running finds. Nothing is converted from an entry that something holds: it belongs to that transaction, which
-/// can still finish it. An entry whose lines were written and which could not be removed is not left in this sense (see
-/// <see cref="RepoUpgradeResult.ConvertedNotRemoved"/>, which uses this type for it): it needs no later take.
+/// can still finish it. An entry whose lines were written and which could not be taken out is listed apart (see
+/// <see cref="RepoUpgradeResult.ConvertedNotRemoved"/>, which uses this type for it): the next take converts it again.
 /// </remarks>
 internal sealed record RepoUpgradeLeftEntry(string Name, RepoUpgradeEntryKind Kind, Exception Error);
