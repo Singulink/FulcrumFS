@@ -5,9 +5,6 @@ namespace FulcrumFS;
 
 #pragma warning disable SA1513 // Closing brace should be followed by blank line
 
-// SEAM (slice A4.10): the docs of this class name the read-only entry points in prose. They refer to FileRepo.OpenReadOnly and the read-only
-// registration with a service container by cref once those exist, here and at ReadOnly below.
-
 /// <summary>
 /// Represents configuration options for a <see cref="FileRepo"/>.
 /// </summary>
@@ -19,7 +16,8 @@ namespace FulcrumFS;
 /// <see cref="BaseDirectory"/>, <see cref="MinimumFormatVersion"/> and <see cref="DeletedFileRemoval"/> are <see langword="required"/> and have no default.
 /// The compiler requires them when the options are created in code, but not when they are bound from a configuration, so they read as not set until they
 /// are set, in any order, and the repository's constructor throws, with a message that names them, if one is still not set then. A repository that is
-/// opened <see cref="ReadOnly"/> needs only <see cref="BaseDirectory"/>.</para>
+/// opened <see cref="ReadOnly"/> needs only <see cref="BaseDirectory"/>, which is all that <see cref="FileRepo.OpenReadOnly"/> and
+/// <see cref="FileRepoServiceCollectionExtensions.AddReadOnlyFileRepo"/> take.</para>
 /// <para>
 /// <b>Configuration.</b> <see cref="BaseDirectory"/>, <see cref="MinimumFormatVersion"/>, <see cref="ReadOnly"/>, <see cref="FileIdMode"/>,
 /// <see cref="HealthCheckInterval"/>, <see cref="MaxAccessWaitOrRetryTime"/>, <see cref="MaxDatabaseCommitTime"/> and <see cref="MinimumFreeSpace"/> can be
@@ -78,6 +76,19 @@ public sealed class FileRepoOptions
         MinimumFormatVersion = minimumFormatVersion;
         DeletedFileRemoval = deletedFileRemoval;
     }
+
+    // The options of FileRepo.OpenReadOnly: the base directory and ReadOnly, which are all that a read-only instance requires. The other required
+    // options read as not set, as after the parameterless constructor, which the compiler takes for a removal of deleted files left null.
+#pragma warning disable CS9264 // Non-nullable property must contain a non-null value when exiting constructor
+    [SetsRequiredMembers]
+    private FileRepoOptions(IAbsoluteDirectoryPath baseDirectory)
+    {
+        CheckBaseDirectory(baseDirectory, nameof(baseDirectory));
+
+        BaseDirectory = baseDirectory;
+        ReadOnly = true;
+    }
+#pragma warning restore CS9264
 
     /// <summary>
     /// Gets or sets the base directory for the file repository, or <see langword="null"/> while it is not set.
@@ -151,11 +162,6 @@ public sealed class FileRepoOptions
         }
     }
 
-    // SEAM (slice A4.10): the read-only entry points, FileRepo.OpenReadOnly and the read-only registration with a service container, are named here by
-    // cref once they exist. What the remarks say of a read-only instance is the specification of the slice that builds it, which checks each sentence
-    // against what it built: above all that enumerating a repository of format version 2 throws a NotSupportedException. Until then the repository's
-    // constructor refuses this option with a NotSupportedException.
-
     /// <summary>
     /// Gets or sets a value indicating whether the repository is opened read-only. Default is <see langword="false"/>.
     /// </summary>
@@ -163,7 +169,9 @@ public sealed class FileRepoOptions
     /// <para>
     /// A read-only instance reads a repository that another process may own at the same time, such as a service that serves the files of an
     /// application's repository. It takes no lock, writes nothing to the repository, runs no health checks and no housekeeping, and never upgrades the
-    /// repository. Members that would write throw an <see cref="InvalidOperationException"/>.</para>
+    /// repository. Members that would write throw an <see cref="InvalidOperationException"/>. <see cref="FileRepo.OpenReadOnly"/> and
+    /// <see cref="FileRepoServiceCollectionExtensions.AddReadOnlyFileRepo"/> create a read-only instance whatever this option was set to; it remains
+    /// for a host that decides from its configuration.</para>
     /// <para>
     /// It uses only <see cref="BaseDirectory"/>. <see cref="MinimumFormatVersion"/> and <see cref="DeletedFileRemoval"/> are not required, and every
     /// other option does nothing. A value that is set is still checked when it is set: a <c>MinimumFormatVersion</c> key of
@@ -171,10 +179,11 @@ public sealed class FileRepoOptions
     /// instance too, makes binding fail and is removed from the configuration.</para>
     /// <para>
     /// <b>The default takes the lock.</b> Only one instance at a time owns a repository, and an instance that is not read-only competes for it, so a
-    /// process that only reads files must set this option.</para>
+    /// process that only reads files must set this option, or use one of the two entry points above, which cannot take the lock.</para>
     /// <para>
-    /// A read-only instance also reads a repository of format version 2 that has not been upgraded yet: it fetches and opens its files, and enumerating
-    /// them throws a <see cref="NotSupportedException"/>.</para>
+    /// A read-only instance also reads a repository of format version 2 that has not been upgraded yet, and one whose upgrade is under way: it fetches
+    /// and opens its files, and enumerating them throws a <see cref="NotSupportedException"/>. It refuses a repository of format version 1, which has to
+    /// be upgraded first.</para>
     /// </remarks>
     public bool ReadOnly {
         get;
@@ -473,6 +482,14 @@ public sealed class FileRepoOptions
         if (problems.Count > 0 || BaseDirectory is null)
             throw new InvalidOperationException(string.Join(" ", problems));
     }
+
+    /// <summary>
+    /// Creates the options of a read-only instance of the repository with the specified base directory, which <see cref="FileRepo.OpenReadOnly"/>
+    /// opens: <see cref="BaseDirectory"/> and <see cref="ReadOnly"/> are set, and nothing else.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="baseDirectory"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="baseDirectory"/> has a name that is not friendly (see <see cref="BaseDirectory"/>).</exception>
+    internal static FileRepoOptions CreateReadOnly(IAbsoluteDirectoryPath baseDirectory) => new(baseDirectory);
 
     /// <summary>
     /// Gets the problems of the options, which <see cref="Validate"/> reports.

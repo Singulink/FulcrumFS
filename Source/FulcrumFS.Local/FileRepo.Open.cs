@@ -23,16 +23,24 @@ public sealed partial class FileRepo
     /// A repository of format version 1 or 2 is upgraded in place, which cannot be undone (see <see cref="FileRepoOptions.MinimumFormatVersion"/>). The
     /// open waits for the upgrade, however long it takes, and <see cref="RepositoryUpgraded"/> reports it at the end of the open, or, if the open is
     /// cancelled while the upgrade goes on, at the end of the next operation that finishes.</para>
+    /// <para>
+    /// A read-only instance creates nothing: the call fails with an <see cref="InvalidOperationException"/> (see <see cref="OpenReadOnly"/>).</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The base directory contains content that does not belong to a repository; or the call is made from
-    /// inside a callback of a housekeeping run and the instance's session has ended.</exception>
+    /// inside a callback of a housekeeping run and the instance's session has ended; or the instance is read-only.</exception>
     /// <exception cref="IOException">Another instance held the repository's lock, or another I/O error occurred, at the last attempt.</exception>
     /// <exception cref="TimeoutException">No attempt to take the repository's lock finished in time.</exception>
     /// <exception cref="NotSupportedException">The repository has a format that this library cannot own.</exception>
     /// <exception cref="InvalidDataException">The repository's info file is malformed.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
-    public Task EnsureCreatedAsync(CancellationToken cancellationToken = default) => OpenRepositoryAsync(create: true, cancellationToken);
+    public Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
+    {
+        if (RefuseIfReadOnly() is { } refusal)
+            return Task.FromException(refusal);
+
+        return OpenRepositoryAsync(create: true, cancellationToken);
+    }
 
     /// <summary>
     /// Opens the repository, which must exist.
@@ -49,6 +57,12 @@ public sealed partial class FileRepo
     /// A repository of format version 1 or 2 is upgraded in place, which cannot be undone (see <see cref="FileRepoOptions.MinimumFormatVersion"/>). The
     /// open waits for the upgrade, however long it takes, and <see cref="RepositoryUpgraded"/> reports it at the end of the open, or, if the open is
     /// cancelled while the upgrade goes on, at the end of the next operation that finishes.</para>
+    /// <para>
+    /// <b>A read-only instance</b> (see <see cref="OpenReadOnly"/>) reads the repository's info file and looks for its files directory, at once and
+    /// without waiting, and upgrades nothing. It refuses a repository of format version 1, and accepts one of format version 2 and one whose upgrade is
+    /// under way. Its operations read the info file only until one open has succeeded; each call of this method reads it again, and what it finds
+    /// takes the place of what the instance knew. That is how an instance that opened a repository of format version 2 comes to know the
+    /// <see cref="RepositoryId"/> that the upgrade gave it.</para>
     /// </remarks>
     /// <exception cref="DirectoryNotFoundException">The base directory does not hold a repository, or the repository is missing a directory, at the last
     /// attempt.</exception>
@@ -56,7 +70,8 @@ public sealed partial class FileRepo
     /// </exception>
     /// <exception cref="IOException">Another instance held the repository's lock, or another I/O error occurred, at the last attempt.</exception>
     /// <exception cref="TimeoutException">No attempt to take the repository's lock finished in time.</exception>
-    /// <exception cref="NotSupportedException">The repository has a format that this library cannot own.</exception>
+    /// <exception cref="NotSupportedException">The repository has a format that this library cannot own, or that a read-only instance does not read,
+    /// such as format version 1.</exception>
     /// <exception cref="InvalidDataException">The repository's info file is malformed.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
@@ -67,9 +82,16 @@ public sealed partial class FileRepo
     {
         ThrowIfDisposed();
 
+        if (_readOnly is not null)
+        {
+            // An open that the application asks for reads the repository again, where an operation's own open reads it once.
+            _readOnly.Reopen(cancellationToken);
+            return;
+        }
+
         try
         {
-            await _owner.OpenAsync(create, cancellationToken).ConfigureAwait(false);
+            await Owner.OpenAsync(create, cancellationToken).ConfigureAwait(false);
         }
         finally
         {

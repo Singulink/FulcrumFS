@@ -285,6 +285,96 @@ public sealed class JournalFileFlagsReaderTests
         Should.Throw<OperationCanceledException>(() => reader.Read([], new CancellationToken(canceled: true)));
     }
 
+    // A listing made before, as a read-only instance reads it
+
+    [TestMethod]
+    public void ReadingOfAListing_GivesTheFlagsThatTheOwnersReadingGives()
+    {
+        var j = new Journal();
+        var files = NewFiles(4);
+
+        j.Input.WriteCarry(1, ReleasedDeletion(files[0]));
+        j.Input.WriteSegment(2, Delete(Tx(1), files[1]), Staged(Tx(1)), Committed(Tx(1), T));
+        j.WriteLost(Tx(2), isReported: false, JournalLine.Add(files[2]));
+        j.WriteWaiting(JournalWaitingFileName.ForRun(T.AddDays(1), 4), JournalLine.Delete(files[3]));
+
+        var listing = new JournalFilesListing();
+        listing.Read(j.Directory);
+
+        j.ReadListing(listing, TestContext.CancellationToken).ShouldBe(j.Read(TestContext.CancellationToken), ignoreOrder: true);
+        Get(j.Read(TestContext.CancellationToken), files).ShouldBe([Pending, Pending, Indeterminate, Pending]);
+    }
+
+    [TestMethod]
+    public void ReadingOfAListing_ReadsOnlyWhatItListed_PassesOverALostOrWaitingFileThatIsGone_AndFailsForAnInputFileThatIsGone()
+    {
+        var j = new Journal();
+        var (lost, waiting, later) = (NewFile(), NewFile(), NewFile());
+        var waitingName = JournalWaitingFileName.ForRun(T, 4);
+
+        j.Input.WriteSegment(1);
+        j.WriteLost(Tx(1), isReported: false, JournalLine.Add(lost));
+        j.WriteWaiting(waitingName, JournalLine.Delete(waiting));
+
+        var listing = new JournalFilesListing();
+        listing.Read(j.Directory);
+
+        // What is created after the listing is not read, and what is gone since is passed over.
+        j.WriteLost(Tx(2), isReported: false, JournalLine.Add(later));
+        new JournalLostFileName(Tx(1), T).GetFile(j.Directory.LostDirectory).Delete();
+        j.Directory.GetWaitingDayFolder(T).Delete(recursive: true);
+
+        j.ReadListing(listing, TestContext.CancellationToken).ShouldBeEmpty();
+
+        // A file of the input that is gone fails the reading, as a run that consumed it makes it.
+        JournalFileName.Segment(1).GetFile(j.Input.Directory).Delete();
+        Should.Throw<IOException>(() => j.ReadListing(listing, TestContext.CancellationToken));
+    }
+
+    [TestMethod]
+    public void Listing_IsTheSame_UntilAFileThatIsReadIsCreatedRenamedOrDeleted_AndAnAppendIsNotAChange()
+    {
+        var j = new Journal();
+
+        j.Input.WriteSegment(1, Add(Tx(1), NewFile()));
+        j.WriteLost(Tx(1), isReported: false, JournalLine.Add(NewFile()));
+        j.WriteWaiting(JournalWaitingFileName.ForRun(T, 4), JournalLine.Delete(NewFile()));
+
+        var first = Listing(j);
+
+        // An append to a segment, and a file that is not read, change nothing that is compared.
+        File.AppendAllText(JournalFileName.Segment(1).GetFile(j.Input.Directory).PathExport, "x");
+        File.WriteAllText(j.Directory.LostDirectory.CombineFile("notes.txt", PathOptions.None).PathExport, "not a lost file");
+        Listing(j).IsSameAs(first).ShouldBeTrue();
+
+        // A new segment, a lost file renamed as reported, and a waiting file in another day folder each do.
+        j.Input.WriteSegment(2);
+        Listing(j).IsSameAs(first).ShouldBeFalse();
+
+        first = Listing(j);
+        var lostFile = new JournalLostFileName(Tx(1), T).GetFile(j.Directory.LostDirectory);
+        lostFile.MoveTo(new JournalLostFileName(Tx(1), T, isReported: true).GetFile(j.Directory.LostDirectory));
+        Listing(j).IsSameAs(first).ShouldBeFalse();
+
+        first = Listing(j);
+        j.WriteWaiting(JournalWaitingFileName.ForRun(T.AddDays(1), 4), JournalLine.Delete(NewFile()));
+        Listing(j).IsSameAs(first).ShouldBeFalse();
+
+        first = Listing(j);
+        j.Directory.GetWaitingDayFolder(T).Delete(recursive: true);
+        Listing(j).IsSameAs(first).ShouldBeFalse();
+
+        Should.Throw<InvalidOperationException>(() => new JournalFilesListing().IsSameAs(first));
+    }
+
+    private static JournalFilesListing Listing(Journal j)
+    {
+        var listing = new JournalFilesListing();
+        listing.Read(j.Directory);
+
+        return listing;
+    }
+
     // A record that holds a deletion of each file with damage between them.
     private static byte[] Damaged(Guid first, Guid second)
     {
@@ -347,6 +437,15 @@ public sealed class JournalFileFlagsReaderTests
             reader.DamagedLostFiles.ShouldBeEmpty();
             reader.DamagedWaitingFiles.ShouldBeEmpty();
 
+            return flags;
+        }
+
+        public Dictionary<Guid, JournalFileFlags> ReadListing(JournalFilesListing listing, CancellationToken cancellationToken)
+        {
+            using var reader = new JournalFileFlagsReader(Directory);
+            var flags = new Dictionary<Guid, JournalFileFlags>();
+
+            reader.Read(flags, listing, cancellationToken);
             return flags;
         }
     }

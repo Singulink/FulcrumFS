@@ -21,6 +21,31 @@ public sealed class FileRepoVariantTests
 
     public required TestContext TestContext { get; set; }
 
+    // A file exists from the moment its add returns, so a variant can be added to it before its transaction commits. The variant is stored at once,
+    // and a rollback of the transaction removes it with the file.
+    [TestMethod]
+    public async Task Add_ToAFileWhoseTransactionIsStillOpen_StoresTheVariant_WhichARollbackRemovesWithTheFile()
+    {
+        var owners = new RepoOwnerTestHarness();
+        await using var repo = await FileRepoTestHarness.CreateAsync(owners);
+        FileId fileId;
+
+        await using (var transaction = await repo.BeginTransactionAsync())
+        {
+            await using (var source = new MemoryStream("main"u8.ToArray()))
+                fileId = (await transaction.AddAsync(source, ".txt", leaveOpen: true, FileProcessingPipeline.Empty, TestContext.CancellationToken)).FileId;
+
+            (await repo.AddVariantAsync(fileId, "thumb", Data("thumb"), TestContext.CancellationToken)).ShouldHaveSingleItem();
+            (await ReadTextAsync(await repo.GetVariantAsync(fileId, "thumb", TestContext.CancellationToken), TestContext.CancellationToken))
+                .ShouldBe("thumb");
+
+            await transaction.RollbackAsync(TestContext.CancellationToken);
+        }
+
+        Group(repo, fileId).Exists.ShouldBeFalse();
+        await Should.ThrowAsync<RepoFileNotFoundException>(async () => await repo.GetVariantAsync(fileId, "thumb", TestContext.CancellationToken));
+    }
+
     // Every form
 
     [TestMethod]

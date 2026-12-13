@@ -21,7 +21,7 @@ public sealed partial class FileRepo
     /// operation comes out. An operation that is not an <see langword="async"/> method therefore calls this inside the asynchronous part of its work,
     /// and an enumeration reports it at its first move.</para>
     /// </remarks>
-    internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_owner.IsDisposed, this);
+    internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_owner?.IsDisposed ?? _readOnly!.IsDisposed, this);
 
     /// <summary>
     /// The implicit open: makes sure that the instance holds the repository's lock and has a session, as every operation that needs the lock does
@@ -37,17 +37,26 @@ public sealed partial class FileRepo
     /// operations (<see cref="RepoVariants"/>) make sure of the lock, and raise what is queued, on their own. An operation that hands its work to one of
     /// them calls neither this nor <see cref="EndOperation"/>. It must never be called from inside a run's steps (see
     /// <see cref="RepoOwner.EnsureLockAsync"/>).</para>
+    /// <para>
+    /// <b>A read-only instance</b> takes no lock: it opens the repository once, by reading its info file without waiting (see
+    /// <see cref="RepoReadOnlyAccess.EnsureOpen"/>), and an open that failed is made again by the next operation.</para>
     /// </remarks>
     /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
     /// <exception cref="TimeoutException">The lock could not be had within the access wait. Its inner exception says why, where an attempt failed.
     /// </exception>
-    /// <exception cref="NotSupportedException">The repository has a format that this library cannot own.</exception>
+    /// <exception cref="NotSupportedException">The repository has a format that this library cannot own, or that a read-only instance does not read.
+    /// </exception>
     /// <exception cref="InvalidDataException">The repository's info file is malformed.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     internal ValueTask EnsureOpenAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        return _owner.EnsureLockAsync(cancellationToken);
+
+        if (_readOnly is null)
+            return Owner.EnsureLockAsync(cancellationToken);
+
+        _readOnly.EnsureOpen(cancellationToken);
+        return ValueTask.CompletedTask;
     }
 
     /// <summary>
@@ -63,6 +72,9 @@ public sealed partial class FileRepo
     /// <see cref="AggregateException"/>, unless <paramref name="isFailing"/> is set: then the operation's own exception is the one that comes out, and
     /// theirs are listed in the next run's result. Inside a callback of a run nothing is raised: it is queued for the run (see
     /// <see cref="RepoEvents.RaiseOwnCorruption"/>).</para>
+    /// <para>
+    /// A read-only instance has nothing queued, and no run to list an exception in: what the handlers of its own events throw comes out of an operation
+    /// that succeeded, and is dropped for one that fails.</para>
     /// <para>
     /// An operation calls it once, in a <see langword="catch"/> with <paramref name="isFailing"/> set and after its work otherwise, as a fetch does:
     /// </para>
@@ -88,6 +100,14 @@ public sealed partial class FileRepo
     /// </remarks>
     internal void EndOperation(IReadOnlyList<RepoGroupDamage>? found = null, bool isFailing = false)
     {
+        if (_owner is null)
+        {
+            if (found is not null)
+                RaiseOwnCorruptionReadOnly(found, isFailing);
+
+            return;
+        }
+
         _owner.Events.RaiseQueued();
 
         if (found is not null)

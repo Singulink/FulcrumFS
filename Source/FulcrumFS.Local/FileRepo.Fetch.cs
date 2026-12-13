@@ -22,9 +22,10 @@ public sealed partial class FileRepo
             await EnsureOpenAsync(cancellationToken).ConfigureAwait(false);
             file = RepoFileFetch.GetMain(_reader, fileId, found);
         }
-        catch
+        catch (Exception ex)
         {
             EndOperation(found, isFailing: true);
+            ThrowIfReadOnlyRepositoryGone(ex);
             throw;
         }
 
@@ -44,9 +45,10 @@ public sealed partial class FileRepo
             await EnsureOpenAsync(cancellationToken).ConfigureAwait(false);
             group = RepoFileFetch.GetGroup(_reader, fileId, found);
         }
-        catch
+        catch (Exception ex)
         {
             EndOperation(found, isFailing: true);
+            ThrowIfReadOnlyRepositoryGone(ex);
             throw;
         }
 
@@ -68,9 +70,10 @@ public sealed partial class FileRepo
             await EnsureOpenAsync(cancellationToken).ConfigureAwait(false);
             file = RepoFileFetch.GetVariant(_reader, fileId, variantId, found);
         }
-        catch
+        catch (Exception ex)
         {
             EndOperation(found, isFailing: true);
+            ThrowIfReadOnlyRepositoryGone(ex);
             throw;
         }
 
@@ -90,9 +93,10 @@ public sealed partial class FileRepo
             await EnsureOpenAsync(cancellationToken).ConfigureAwait(false);
             stream = RepoFileFetch.OpenMain(_reader, fileId, accessPattern, found);
         }
-        catch
+        catch (Exception ex)
         {
             EndOperation(found, isFailing: true);
+            ThrowIfReadOnlyRepositoryGone(ex);
             throw;
         }
 
@@ -115,9 +119,10 @@ public sealed partial class FileRepo
             await EnsureOpenAsync(cancellationToken).ConfigureAwait(false);
             stream = RepoFileFetch.OpenVariant(_reader, fileId, variantId, accessPattern, found);
         }
-        catch
+        catch (Exception ex)
         {
             EndOperation(found, isFailing: true);
+            ThrowIfReadOnlyRepositoryGone(ex);
             throw;
         }
 

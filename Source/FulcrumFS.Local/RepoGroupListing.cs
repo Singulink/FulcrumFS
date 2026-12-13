@@ -219,7 +219,8 @@ internal readonly record struct RepoVariantSlot(
 /// alias before it moves the new entry into that slot, so a listing can read the old entry before its removal and the new one after its move. The
 /// next listing starts after both were read, and shows the data file, or the new entry alone. With no promotion in format version 3 nothing renames
 /// or removes the data file of an alias that is not retired, so otherwise only damage, or another instance's change across a change of owner, makes
-/// two listings differ.</para>
+/// two listings differ. A read-only instance also reads a repository of format version 2 beside the 2.x library that owns it, whose promotion does
+/// rename and remove such files; the steady read settles that as it settles an add.</para>
 /// <para>
 /// <b>Nothing here throws for damage or raises anything:</b> a slot says what it holds, and the caller decides what to make of it and reports it (see
 /// <see cref="RepoGroupDamage"/>).</para>

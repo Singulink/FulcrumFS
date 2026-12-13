@@ -141,7 +141,7 @@ public interface IReadOnlyFileRepo
     /// <para>
     /// The order of the results is unspecified, and files added or deleted while the enumeration is in progress may or may not appear. Each entry
     /// says whether the file was pending deletion or indeterminate when it was found; <see cref="RepoFileEntry"/> says what an application may do
-    /// with an entry of each kind.</para>
+    /// with an entry of each kind, and what it may not do with the entries of a read-only instance, whose flags are only its best reading.</para>
     /// </remarks>
     IAsyncEnumerable<RepoFileEntry> EnumerateFilesAsync(CancellationToken cancellationToken = default);
 }

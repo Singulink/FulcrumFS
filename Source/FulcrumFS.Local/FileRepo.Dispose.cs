@@ -28,8 +28,21 @@ public sealed partial class FileRepo
     /// It never throws an exception of an event handler. What the instance has to report when its work is done is raised at the end of the dispose,
     /// and the exceptions of those handlers, and those that were waiting for the next housekeeping run's result, are dropped, since no run follows.
     /// </para>
+    /// <para>
+    /// A read-only instance holds nothing: its dispose marks it disposed, and every operation of the instance after it throws an
+    /// <see cref="ObjectDisposedException"/>, except one that it refuses for being read-only, which goes on throwing an
+    /// <see cref="InvalidOperationException"/>. A stream that it opened stays open until it is disposed.</para>
     /// </remarks>
-    public ValueTask DisposeAsync() => _owner.DisposeAsync();
+    public ValueTask DisposeAsync()
+    {
+        if (_readOnly is not null)
+        {
+            _readOnly.Dispose();
+            return ValueTask.CompletedTask;
+        }
+
+        return Owner.DisposeAsync();
+    }
 
     /// <summary>
     /// Disposes the instance as <see cref="DisposeAsync"/> does, blocking the calling thread until it is done.
@@ -38,5 +51,14 @@ public sealed partial class FileRepo
     /// The dispose runs on the thread pool, so blocking a thread that has a synchronization context, such as the thread of a user interface, does not
     /// deadlock it. Prefer <see cref="DisposeAsync"/>, which waits without blocking a thread.
     /// </remarks>
-    public void Dispose() => Task.Run(() => _owner.DisposeAsync().AsTask()).GetAwaiter().GetResult();
+    public void Dispose()
+    {
+        if (_readOnly is not null)
+        {
+            _readOnly.Dispose();
+            return;
+        }
+
+        Task.Run(() => Owner.DisposeAsync().AsTask()).GetAwaiter().GetResult();
+    }
 }

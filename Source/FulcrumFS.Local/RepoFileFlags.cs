@@ -15,14 +15,18 @@ namespace FulcrumFS;
 /// this instance alone. Once that session has ended, another instance may own the repository, and a file that it adds would be listed with no flag,
 /// which an application takes for a file that nothing is adding: the enumeration looks before it gives each entry, and stops.</para>
 /// <para>
+/// <b>Of a read-only instance</b> (<see cref="RepoFileFlags(Dictionary{Guid, JournalFileFlags})"/>) it is what the journal said when it was read
+/// without the lock, and no more: there is no session and no watch, so a file that a transaction of the owner adds afterwards has no flag, and
+/// <see cref="ThrowIfSessionEnded"/> and <see cref="Dispose"/> do nothing.</para>
+/// <para>
 /// The whole-file delete marker is not here: it is in the group, and the enumeration looks for it there.</para>
 /// </remarks>
 internal sealed class RepoFileFlags : IDisposable
 {
-    private readonly JournalEngine _journal;
-    private readonly JournalSession _session;
+    private readonly JournalEngine? _journal;
+    private readonly JournalSession? _session;
     private readonly Dictionary<Guid, JournalFileFlags> _flags;
-    private readonly JournalAddWatch _addWatch;
+    private readonly JournalAddWatch? _addWatch;
 
     internal RepoFileFlags(JournalEngine journal, JournalSession session, Dictionary<Guid, JournalFileFlags> flags, JournalAddWatch addWatch)
     {
@@ -30,6 +34,14 @@ internal sealed class RepoFileFlags : IDisposable
         _session = session;
         _flags = flags;
         _addWatch = addWatch;
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="RepoFileFlags"/> class with what a read-only instance read of the journal without the lock.
+    /// </summary>
+    internal RepoFileFlags(Dictionary<Guid, JournalFileFlags> flags)
+    {
+        _flags = flags;
     }
 
     /// <summary>
@@ -46,7 +58,7 @@ internal sealed class RepoFileFlags : IDisposable
     {
         _flags.TryGetValue(fileGuid, out var flags);
 
-        if ((flags & JournalFileFlags.Indeterminate) is 0 && _addWatch.Contains(fileGuid))
+        if ((flags & JournalFileFlags.Indeterminate) is 0 && _addWatch?.Contains(fileGuid) is true)
             flags |= JournalFileFlags.Indeterminate;
 
         return flags;
@@ -59,7 +71,7 @@ internal sealed class RepoFileFlags : IDisposable
     /// <exception cref="IOException">The session has ended.</exception>
     public void ThrowIfSessionEnded()
     {
-        if (_session.IsEnded)
+        if (_session?.IsEnded is true)
         {
             throw new IOException(
                 "The repository's session ended while its files were being enumerated, so what the enumeration read of their state may no longer " +
@@ -70,5 +82,9 @@ internal sealed class RepoFileFlags : IDisposable
     /// <summary>
     /// Stops the watch of added files.
     /// </summary>
-    public void Dispose() => _journal.StopWatchingAdds(_addWatch);
+    public void Dispose()
+    {
+        if (_addWatch is not null)
+            _journal!.StopWatchingAdds(_addWatch);
+    }
 }

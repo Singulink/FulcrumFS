@@ -18,6 +18,12 @@ namespace FulcrumFS;
 /// </list>
 /// <para>
 /// An entry with both flags is treated as indeterminate.</para>
+/// <para>
+/// <b>An entry of a read-only instance</b> of the local <c>FileRepo</c> carries flags that are only its best reading of the records of the instance
+/// that owns the repository, which it reads without the repository's lock while the owner may be changing them. What is said above of a file that is
+/// added does not hold there: a file that the owner is adding can have neither flag. So an entry of a read-only instance is never grounds for
+/// deleting a file, and never makes a file an orphan. Reconciling the repository with the database is the work of the instance that owns the
+/// repository, through its own enumeration.</para>
 /// </remarks>
 public sealed class RepoFileEntry
 {

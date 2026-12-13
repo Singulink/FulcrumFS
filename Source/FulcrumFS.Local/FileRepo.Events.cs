@@ -19,6 +19,10 @@ public sealed partial class FileRepo
     /// <para>
     /// Every subscriber is called, one by one, whatever the others throw. Several exceptions come out as one <see cref="AggregateException"/>, and a single
     /// one as itself.</para>
+    /// <para>
+    /// It is the one event that a read-only instance raises (see <see cref="OpenReadOnly"/>): for damage that a fetch or an open of a file found, at the
+    /// end of that call. What a handler throws comes out of the call, and is dropped when the call fails, since a read-only instance has no housekeeping
+    /// run to list it in. Damage in the repository's records is the owner's to report, and the enumeration of a read-only instance reports none.</para>
     /// </remarks>
     public event RepoEventHandler<IReadOnlyFileRepo, RepoCorruptionInfo>? CorruptionDetected;
 

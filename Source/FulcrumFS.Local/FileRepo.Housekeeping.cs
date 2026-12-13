@@ -12,9 +12,10 @@ public sealed partial class FileRepo
     /// </summary>
     /// <remarks>
     /// It is set as the run ends, before <see cref="HousekeepingRunCompleted"/> is raised. Its <see cref="FileRepoRunResult.EventHandlerExceptions"/> is
-    /// filled a moment later, once the events that the run found have been raised, and does not change after that.
+    /// filled a moment later, once the events that the run found have been raised, and does not change after that. A read-only instance makes no run,
+    /// and this is always <see langword="null"/> there.
     /// </remarks>
-    public FileRepoRunResult? LastRun => _housekeeping.LastRun;
+    public FileRepoRunResult? LastRun => _housekeeping?.LastRun;
 
     /// <summary>
     /// Runs the housekeeping of the repository by the settings of the instance, as a scheduled run does.
@@ -39,12 +40,20 @@ public sealed partial class FileRepo
     /// The run raises no event while it runs. Once it is over it raises what it found, and then <see cref="HousekeepingRunCompleted"/>, and the call
     /// returns after that. What the handlers throw is listed in the run's result (see <see cref="FileRepoRunResult.EventHandlerExceptions"/>), and never
     /// comes out of the call.</para>
+    /// <para>
+    /// A read-only instance runs no housekeeping: the call fails with an <see cref="InvalidOperationException"/>.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The call is made from inside a callback of a housekeeping run, such as the callback of the removal
-    /// rule or the resolver: the run waits for the callback, so the call would wait for itself.</exception>
+    /// rule or the resolver: the run waits for the callback, so the call would wait for itself. Or the instance is read-only.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed, also when it was disposed before the run started.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
-    public Task<FileRepoRunResult> RunHousekeepingAsync(CancellationToken cancellationToken = default) => _housekeeping.RunAsync(cancellationToken);
+    public Task<FileRepoRunResult> RunHousekeepingAsync(CancellationToken cancellationToken = default)
+    {
+        if (RefuseIfReadOnly() is { } refusal)
+            return Task.FromException<FileRepoRunResult>(refusal);
+
+        return Housekeeping.RunAsync(cancellationToken);
+    }
 
     /// <summary>
     /// Runs the housekeeping of a repository whose removal of deleted files is <see cref="DeletedFileRemoval.Manual"/>, and removes the files whose
@@ -64,12 +73,15 @@ public sealed partial class FileRepo
     /// with the same instant waits for its turn joins it.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException"><see cref="FileRepoOptions.DeletedFileRemoval"/> is not <see cref="DeletedFileRemoval.Manual"/>; or
-    /// the call is made from inside a callback of a housekeeping run.</exception>
+    /// the call is made from inside a callback of a housekeeping run; or the instance is read-only.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed, also when it was disposed before the run started.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     public Task<FileRepoRunResult> RunHousekeepingAsync(DateTimeOffset? removeDeletedBefore, CancellationToken cancellationToken = default)
     {
+        if (RefuseIfReadOnly() is { } refusal)
+            return Task.FromException<FileRepoRunResult>(refusal);
+
         var cutOff = removeDeletedBefore is { } instant ? RepoRunCutOff.At(instant.UtcDateTime) : RepoRunCutOff.None;
-        return _housekeeping.RunAsync(cutOff, cancellationToken);
+        return Housekeeping.RunAsync(cutOff, cancellationToken);
     }
 }

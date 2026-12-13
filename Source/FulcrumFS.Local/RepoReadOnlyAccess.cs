@@ -1,0 +1,297 @@
+using System.Runtime.ExceptionServices;
+
+namespace FulcrumFS;
+
+/// <summary>
+/// What a read-only instance has in the place of an owner (see <see cref="FileRepoOptions.ReadOnly"/>; the plan's decisions 79, 132 and 139): the open,
+/// which reads the info file without the lock, and the reading of the flags of an enumeration without the lock. It takes no lock, writes nothing,
+/// creates nothing and raises nothing.
+/// </summary>
+/// <remarks>
+/// <para>
+/// <b>The open</b> (<see cref="EnsureOpen"/>) reads the info file and looks for the files directory. It accepts format version 3, under the
+/// <c>upgrading</c> flag as well, and format version 2, whose groups format version 3 reads as they stand (the plan's section 12). It refuses format
+/// version 1 with a message that says to upgrade it, and a newer format version unless its <c>read-compat-version</c> says that this library reads its
+/// files. What an open found is kept, and a failure is not: the next operation opens again, so a repository that its owner upgrades from format version
+/// 1 meanwhile is opened then. What is kept is replaced when the application asks for the open itself (<see cref="Reopen"/>), and dropped when a
+/// fetch finds the files directory gone (<see cref="ThrowIfGone"/>): nothing else tells a read-only instance, which makes no health checks, that
+/// its repository was upgraded, moved or deleted, or that its volume is away.</para>
+/// <para>
+/// <b>The flags</b> (<see cref="ReadFileFlagsAsync"/>) are read as well as they can be without the lock (decision 132). The info file is read again
+/// first, and a repository of format version 2, one under the <c>upgrading</c> flag and one of a newer format version are refused, since their journal
+/// is not one this reading understands (decision 139). The files of the journal are listed, read and listed again, by
+/// <see cref="JournalFileFlagsReader"/>, and the reading is made again from the second listing while the two differ: two listings that are equal show
+/// that the owner's housekeeping moved no line from one file to another while they were read (see <see cref="JournalFilesListing"/>). A short pause
+/// comes before each further reading, since a step of a run that changes the listing usually changes it many times in a row. A file that is
+/// gone, cut short or damaged while it is read is passed over or read as the owner reads it, and a failure to read one counts only when the listings
+/// agree. The damage that the reading finds is not reported: the owner reports it, and what a read-only instance sees of a file that the owner is
+/// changing can look like damage.</para>
+/// <para>
+/// What the flags cannot say is what the owner has in memory: the files of the transactions it has not written a line for, and those it adds after the
+/// reading. A file of those has no flag. The enumeration says so.</para>
+/// <para>
+/// The type is safe for concurrent use.</para>
+/// </remarks>
+internal sealed class RepoReadOnlyAccess
+{
+    // How many readings of the flags are made, from a new listing each, before an enumeration gives up because the journal changed during each.
+    private const int MaxFlagsReadings = 3;
+
+    // The pause before each further reading: a run that resolves lost files or removes waiting files changes the listing once for each.
+    private static readonly TimeSpan FlagsReadingPause = TimeSpan.FromMilliseconds(250);
+
+    private volatile OpenedRepository? _opened;
+    private volatile bool _isDisposed;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="RepoReadOnlyAccess"/> class for the repository with the specified base directory. Nothing is read.
+    /// </summary>
+    public RepoReadOnlyAccess(IAbsoluteDirectoryPath baseDirectory)
+    {
+        Layout = new RepoLayout(baseDirectory);
+    }
+
+    /// <summary>
+    /// Gets the layout of the repository.
+    /// </summary>
+    public RepoLayout Layout { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether the instance has been disposed: a volatile read.
+    /// </summary>
+    public bool IsDisposed => _isDisposed;
+
+    /// <summary>
+    /// Gets a value indicating whether an open has succeeded.
+    /// </summary>
+    public bool IsOpen => _opened is not null;
+
+    /// <summary>
+    /// Gets the format version of the repository when it was opened, or zero if it has not been opened.
+    /// </summary>
+    public int FormatVersion => _opened?.FormatVersion ?? 0;
+
+    /// <summary>
+    /// Gets the ID of the repository when it was opened, or <see langword="null"/> if it has not been opened or had none then: format version 2 has
+    /// none, and the info file of a newer format version is not read beyond its versions.
+    /// </summary>
+    public Guid? RepositoryId => _opened?.RepositoryId;
+
+    /// <summary>
+    /// Gets or sets an action that the tests run before each reading of the flags, with the number of the reading from 1, once the listing that it
+    /// reads has been made.
+    /// </summary>
+    internal Action<int>? FlagsReadingHook { get; set; }
+
+    /// <summary>
+    /// Marks the instance disposed. Nothing is held, so nothing is given up.
+    /// </summary>
+    public void Dispose() => _isDisposed = true;
+
+    /// <summary>
+    /// Opens the repository if no open has succeeded yet: reads its info file, refuses what a read-only instance does not read, and makes sure that its
+    /// files directory is there. Nothing is written.
+    /// </summary>
+    /// <exception cref="DirectoryNotFoundException">The base directory does not exist, is not a repository, or has no files directory.</exception>
+    /// <exception cref="InvalidDataException">The info file is malformed.</exception>
+    /// <exception cref="NotSupportedException">The repository has format version 1, or a newer format version whose files this library does not
+    /// read.</exception>
+    /// <exception cref="IOException">The info file could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">The info file could not be read for want of access.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
+    public void EnsureOpen(CancellationToken cancellationToken)
+    {
+        if (_opened is not null)
+            return;
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // Two opens at the same moment read the same file and keep the same values, so neither waits for the other.
+        _opened = Open();
+    }
+
+    /// <summary>
+    /// Opens the repository again, as <see cref="EnsureOpen"/> opens it the first time, and keeps what this open found in the place of what an
+    /// earlier one did: the format version and the ID of a repository that was upgraded since. An open that fails changes nothing.
+    /// </summary>
+    /// <exception cref="DirectoryNotFoundException">The base directory does not exist, is not a repository, or has no files directory.</exception>
+    /// <exception cref="InvalidDataException">The info file is malformed.</exception>
+    /// <exception cref="NotSupportedException">The repository has format version 1, or a newer format version whose files this library does not
+    /// read.</exception>
+    /// <exception cref="IOException">The info file could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">The info file could not be read for want of access.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
+    public void Reopen(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        _opened = Open();
+    }
+
+    /// <summary>
+    /// Throws if the files directory of the repository is no longer there, and forgets the open, so that the next operation opens again. A fetch
+    /// that found no file calls it: with the directory gone every file reads as not found, which is an answer about the repository and not about
+    /// the file.
+    /// </summary>
+    /// <param name="notFound">The failure of the fetch, which becomes the inner exception.</param>
+    /// <exception cref="DirectoryNotFoundException">The files directory is not there.</exception>
+    public void ThrowIfGone(Exception notFound)
+    {
+        if (Layout.FilesDirectory.Exists)
+            return;
+
+        _opened = null;
+
+        throw new DirectoryNotFoundException(
+            $"The files directory of the FulcrumFS repository at '{Layout.BaseDirectory.PathDisplay}' is no longer there: the repository was moved " +
+            "or deleted after this read-only instance opened it, or its volume is away. No file can be read until it is back.",
+            notFound);
+    }
+
+    /// <summary>
+    /// Reads the flags of an enumeration without the lock (see the remarks of the type), on a thread of the thread pool.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The repository has format version 2, is being upgraded, or has a newer format version.</exception>
+    /// <exception cref="DirectoryNotFoundException">The base directory or a directory of the journal is missing.</exception>
+    /// <exception cref="InvalidDataException">The info file is malformed.</exception>
+    /// <exception cref="IOException">A file or a directory of the journal could not be read, or the journal changed during each reading.</exception>
+    /// <exception cref="UnauthorizedAccessException">A file or a directory of the journal could not be read for want of access.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
+    public async ValueTask<RepoFileFlags> ReadFileFlagsAsync(CancellationToken cancellationToken)
+    {
+        // The reading is synchronous I/O over the whole journal. ForceYielding without ContinueOnCapturedContext is Task.Yield without capturing the
+        // caller's synchronization context.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+
+        ThrowIfNotEnumerable(Layout.ReadInfoFileOfAnyVersion());
+
+        var journal = Layout.Journal;
+        var listing = new JournalFilesListing();
+        var next = new JournalFilesListing();
+
+        listing.Read(journal);
+
+        for (int reading = 1; ; reading++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            FlagsReadingHook?.Invoke(reading);
+
+            var flags = new Dictionary<Guid, JournalFileFlags>();
+            IOException? failure = null;
+
+            // The damage that the reader lists is left: see the remarks of the type.
+            using (var reader = new JournalFileFlagsReader(journal))
+            {
+                try
+                {
+                    reader.Read(flags, listing, cancellationToken);
+                }
+                catch (IOException ex)
+                {
+                    // A file of the input that a run consumed meanwhile, or one that changed while it was read: the next listing tells.
+                    failure = ex;
+                }
+            }
+
+            next.Read(journal);
+
+            if (next.IsSameAs(listing))
+            {
+                if (failure is not null)
+                    ExceptionDispatchInfo.Throw(failure);
+
+                return new RepoFileFlags(flags);
+            }
+
+            if (reading is MaxFlagsReadings)
+            {
+                throw new IOException(
+                    $"The records of the FulcrumFS repository at '{Layout.BaseDirectory.PathDisplay}' changed during each of {MaxFlagsReadings} " +
+                    "readings, as the housekeeping of the instance that owns the repository changes them, so the enumeration could not read the state " +
+                    "of its files. Nothing was enumerated. Enumerate again.",
+                    failure);
+            }
+
+            (listing, next) = (next, listing);
+            await Task.Delay(FlagsReadingPause, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private OpenedRepository Open()
+    {
+        var result = Layout.ReadInfoFileOfAnyVersion();
+        var versions = result.Versions;
+        OpenedRepository opened;
+
+        if (result.Status is InfoFileReadStatus.NewerFormat)
+        {
+            if (versions.ReadCompat > InfoFile.SupportedVersion)
+            {
+                throw new NotSupportedException(
+                    $"The FulcrumFS repository at '{Layout.BaseDirectory.PathDisplay}' has format version {versions.Format}, whose files only a " +
+                    $"library that supports format version {versions.ReadCompat} reads. This version of FulcrumFS supports format version " +
+                    $"{InfoFile.SupportedVersion}.");
+            }
+
+            opened = new OpenedRepository(versions.Format, RepositoryId: null);
+        }
+        else if (versions.Format is (int)RepoFormatVersion.Version1)
+        {
+            throw new NotSupportedException(
+                $"The FulcrumFS repository at '{Layout.BaseDirectory.PathDisplay}' has format version 1, which a read-only instance does not read. " +
+                $"Upgrade it first: an instance that is not read-only, with {nameof(FileRepoOptions)}." +
+                $"{nameof(FileRepoOptions.MinimumFormatVersion)} set to {nameof(RepoFormatVersion.Version3)} or {nameof(RepoFormatVersion.Latest)}, " +
+                $"upgrades it to format version {InfoFile.SupportedVersion} in place when it opens it, which cannot be undone; " +
+                $"{nameof(FileRepo)}.{nameof(FileRepo.DryRunUpgrade)} reports what the upgrade would do without changing anything. To keep the " +
+                "repository as it is, read it with FulcrumFS 2.x.");
+        }
+        else
+        {
+            // SEAM (the plan's phase 3): the detaching flag is not looked at. A read-only instance reads the groups, which a detach does not change.
+            // SEAM (the plan's phase 4, 10.7): a directory whose info file marks a backup chain is refused here, since a chain is opened through
+            // its own entry point.
+            opened = new OpenedRepository(versions.Format, result.File!.RepositoryId);
+        }
+
+        if (!Layout.FilesDirectory.Exists)
+        {
+            throw new DirectoryNotFoundException(
+                $"The FulcrumFS repository at '{Layout.BaseDirectory.PathDisplay}' is in an incomplete state: its files directory is missing. An " +
+                "instance that is not read-only repairs it when it opens it with creation allowed.");
+        }
+
+        return opened;
+    }
+
+    private void ThrowIfNotEnumerable(InfoFileReadResult result)
+    {
+        string path = Layout.BaseDirectory.PathDisplay;
+
+        if (result.Status is InfoFileReadStatus.NewerFormat)
+        {
+            throw new NotSupportedException(
+                $"The FulcrumFS repository at '{path}' has format version {result.Versions.Format}, which is newer than this version of FulcrumFS " +
+                $"supports ({InfoFile.SupportedVersion}): a read-only instance fetches and opens its files, and does not enumerate them.");
+        }
+
+        var info = result.File!;
+
+        if (info.Versions.Format is not InfoFile.SupportedVersion)
+        {
+            throw new NotSupportedException(
+                $"The FulcrumFS repository at '{path}' has format version {info.Versions.Format}: a read-only instance fetches and opens its files, " +
+                "and does not enumerate them, because that format keeps what the flags of an enumeration say in its cleanup directory. Enumerate " +
+                $"it once it has been upgraded to format version {InfoFile.SupportedVersion}.");
+        }
+
+        if (info.IsUpgrading)
+        {
+            throw new NotSupportedException(
+                $"The FulcrumFS repository at '{path}' is being upgraded to format version {InfoFile.SupportedVersion}: a read-only instance " +
+                "fetches and opens its files meanwhile, and does not enumerate them until the upgrade is done. The instance that owns the " +
+                "repository finishes the upgrade when it opens it.");
+        }
+    }
+
+    // What an open found: the format version, and the repository ID, which format version 2 does not have.
+    private sealed record OpenedRepository(int FormatVersion, Guid? RepositoryId);
+}

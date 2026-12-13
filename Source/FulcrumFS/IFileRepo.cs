@@ -57,10 +57,11 @@ public interface IFileRepo : IReadOnlyFileRepo
     /// Gets a value indicating whether the repository is read-only.
     /// </summary>
     /// <remarks>
-    /// A read-only repository can be fetched from and enumerated, and its events are raised, but every member that would write to it throws an
-    /// <see cref="InvalidOperationException"/>: <see cref="BeginTransactionAsync"/>, the methods that add variants
-    /// (<see cref="GetOrAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/> only when a variant does not exist
-    /// yet) and <see cref="DeleteVariantsAsync(FileId, ReadOnlySpan{string}, CancellationToken)"/>.
+    /// A read-only repository can be fetched from and enumerated, and it raises <see cref="IReadOnlyFileRepo.CorruptionDetected"/> for damage that its
+    /// own calls find, but every member that would write to it throws an <see cref="InvalidOperationException"/>, which an asynchronous member reports
+    /// through the task that it returns: <see cref="BeginTransactionAsync"/>, the methods that add variants,
+    /// <see cref="GetOrAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/> included even where every variant
+    /// exists, and <see cref="DeleteVariantsAsync(FileId, ReadOnlySpan{string}, CancellationToken)"/>.
     /// </remarks>
     bool IsReadOnly { get; }
 
@@ -95,6 +96,9 @@ public interface IFileRepo : IReadOnlyFileRepo
     /// an alias when it leaves its source unchanged (see <see cref="FileProcessingPipeline.AliasWhenVariantSourceUnchanged"/>) is stored as an alias then,
     /// is included, and resolves to the content of its source.</returns>
     /// <remarks>
+    /// <para>
+    /// The file can be one whose transaction has not committed yet: a file exists from the moment its add returns. Its variant is stored at once all
+    /// the same, and is removed with the file if that transaction is rolled back.</para>
     /// <para>
     /// The returned variants know their sizes without storage access or a network round trip (see
     /// <see cref="IRepoFile.GetLengthAsync(CancellationToken)"/>).</para>

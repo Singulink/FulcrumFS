@@ -178,15 +178,14 @@ internal static class RepoInfoFile
         if (version is not (int)RepoFormatVersion.Version3)
             return null;
 
-        string options = isReadOnly
-            ? $"{nameof(FileRepoOptions)}.{nameof(FileRepoOptions.ReadOnly)} set"
-            : $"{nameof(FileRepoOptions)}.{nameof(FileRepoOptions.MinimumFormatVersion)} set to {nameof(RepoFormatVersion.Version3)} or " +
-                $"{nameof(RepoFormatVersion.Latest)}";
+        string whatToDo = isReadOnly
+            ? $"Use {nameof(FileRepo)}.{nameof(FileRepo.OpenReadOnly)} in its place."
+            : $"Use {nameof(FileRepo)} in its place, with {nameof(FileRepoOptions)}.{nameof(FileRepoOptions.MinimumFormatVersion)} set to " +
+                $"{nameof(RepoFormatVersion.Version3)} or {nameof(RepoFormatVersion.Latest)}.";
 
         return
             $"The FulcrumFS repository at '{infoFile.ParentDirectory.PathDisplay}' has format version 3, which only {nameof(FileRepo)} opens: " +
-            $"{nameof(FileRepo)} created it, or upgraded it from an earlier format version, which cannot be undone. {refusal}. Use {nameof(FileRepo)} " +
-            $"in its place, with {options}.";
+            $"{nameof(FileRepo)} created it, or upgraded it from an earlier format version, which cannot be undone. {refusal}. {whatToDo}";
     }
 
     private static void WriteContent(FileStream stream, int version, string? created)

@@ -48,15 +48,28 @@ public sealed partial class FileRepo
     /// <para>
     /// The enumeration cannot be made from inside the removal rule's callback for an external backup or the resolver, which a housekeeping run waits
     /// for.</para>
+    /// <para>
+    /// <b>On a read-only instance</b> (see <see cref="OpenReadOnly"/>) <b>the flags are its best reading, and nothing more.</b> It reads the owner's
+    /// records without the lock, while the owner's housekeeping may be changing them, and reads them again, up to three times in all, until they stayed
+    /// as they were during a reading; if they changed during each, it throws an <see cref="IOException"/>. Housekeeping does not wait for it. A record
+    /// that is cut short or looks damaged while it is read is read as the owner reads it, and is not reported. What the owner has not written down yet
+    /// is not in the records, so <b>the promise about files that are added does not hold:</b> a file that a transaction of the owner adds may appear
+    /// with neither flag, before it is committed or rolled back. So an entry of a read-only instance with neither flag is never grounds for deleting
+    /// a file, and never makes a file an orphan: reconciling the repository with the database is the owner's work, through an enumeration of the
+    /// instance that owns the repository. A read-only instance enumerates only a repository of format version 3 whose upgrade is done, and throws a
+    /// <see cref="NotSupportedException"/> for any other at the first move. A session does not concern it.</para>
     /// </remarks>
     /// <exception cref="ObjectDisposedException">The instance has been disposed: at the first move, or at the next move if it is disposed while the
     /// enumeration is under way.</exception>
     /// <exception cref="InvalidOperationException">The enumeration is made from inside a callback of a housekeeping run.</exception>
     /// <exception cref="TimeoutException">The repository's lock could not be had within
     /// <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/>.</exception>
+    /// <exception cref="NotSupportedException">The instance is read-only, and the repository is of format version 1 or 2, is being upgraded, or has a
+    /// newer format version.</exception>
     /// <exception cref="DirectoryNotFoundException">The files directory of the repository is missing.</exception>
+    /// <exception cref="InvalidDataException">The repository's info file is malformed.</exception>
     /// <exception cref="IOException">A file of the repository's records or a directory of the repository could not be read; or the instance's session
-    /// ended while the enumeration was under way.</exception>
+    /// ended while the enumeration was under way; or, on a read-only instance, the repository's records changed during each reading.</exception>
     /// <exception cref="UnauthorizedAccessException">A file of the journal or a directory of the repository could not be read for want of access.
     /// </exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
@@ -71,7 +84,7 @@ public sealed partial class FileRepo
 
             // A missing files directory throws rather than yielding nothing: a recovery tool would otherwise conclude that every file is gone. Each
             // listing is materialized before anything is yielded, so that no directory handle stays open while the caller processes entries.
-            var firstLevelShards = _owner.Layout.FilesDirectory.GetChildDirectories().Where(d => IsShardName(d.Name)).ToList();
+            var firstLevelShards = _layout.FilesDirectory.GetChildDirectories().Where(d => IsShardName(d.Name)).ToList();
             var groups = new List<(FileId FileId, DateTime CreationTimeUtc, IAbsoluteDirectoryPath Path)>();
 
             foreach (var shard1 in firstLevelShards)
@@ -167,18 +180,23 @@ public sealed partial class FileRepo
         }
     }
 
-    // SEAM (slice A4.10): a read-only instance reads the flags as well as it can without the lock (decision 132): with JournalFileFlagsReader alone,
-    // which holds nothing and passes over a lost file or a waiting file that a run of the owner removed meanwhile, and again from a new listing when an
-    // input file that the owner's run consumed is gone. It has no memory of transactions and no watch of the files added while it lists, so a file
-    // that the owner adds after the reading shows no flag. It refuses the enumeration of a repository under the upgrading flag (decision 139).
-
     // The start of an enumeration: the implicit open, made before runs are held off and never inside, and the reading of the flags. A session start or a
     // failed ownership check that stops the reading sends it back to the open, which takes the lock again, once: a session that ends in the second
-    // reading too is a fault that the caller hears of, as the caller of any other operation whose session ends does.
+    // reading too is a fault that the caller hears of, as the caller of any other operation whose session ends does. A read-only instance opens and
+    // reads the flags as well as it can without the lock (decision 132; see RepoReadOnlyAccess), and refuses a repository of format version 2 and
+    // one whose upgrade is under way (decision 139).
     private async ValueTask<RepoFileFlags> ReadFileFlagsAsync(CancellationToken cancellationToken)
     {
+        if (_readOnly is not null)
+        {
+            await EnsureOpenAsync(cancellationToken).ConfigureAwait(false);
+            return await _readOnly.ReadFileFlagsAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        var owner = Owner;
+
         // Looked at before the open: from inside a callback of a run, a take that starts a session would wait for the run, which waits for the callback.
-        if (_owner.IsInsideRunCallback)
+        if (owner.IsInsideRunCallback)
         {
             throw new InvalidOperationException(
                 "The repository cannot be enumerated from inside a callback of a housekeeping run, such as the callback of the removal rule or the " +
@@ -189,7 +207,7 @@ public sealed partial class FileRepo
         {
             await EnsureOpenAsync(cancellationToken).ConfigureAwait(false);
 
-            if (await _owner.TryReadFileFlagsAsync(cancellationToken).ConfigureAwait(false) is { } flags)
+            if (await owner.TryReadFileFlagsAsync(cancellationToken).ConfigureAwait(false) is { } flags)
                 return flags;
 
             if (reading is 2)

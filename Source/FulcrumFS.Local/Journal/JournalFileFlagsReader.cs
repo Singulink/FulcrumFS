@@ -39,8 +39,11 @@ namespace FulcrumFS.Journal;
 /// read.</para>
 /// <para>
 /// <b>Without the lock.</b> Nothing here takes a lock or makes an ownership check. The owner reads while runs are held off, which keeps every file it
-/// reads where it is. A reader that holds no lock can read the same way and get what a run left in place: a lost file or a waiting file that a run
-/// removes in the middle of it is passed over, and an input file that a run deletes fails the reading of the input, which can be made again.</para>
+/// reads where it is, and lists each directory as it gets to it (<see cref="Read(Dictionary{Guid, JournalFileFlags}, CancellationToken)"/>). A reader
+/// that holds no lock reads the files of a listing that it made first (<see cref="Read(Dictionary{Guid, JournalFileFlags}, JournalFilesListing,
+/// CancellationToken)"/>), so that it can list again afterwards and tell whether a run moved a line from one file to another while it read (see
+/// <see cref="JournalFilesListing"/>): a lost file or a waiting file that a run removes in the middle of it is passed over, and an input file that a run
+/// deletes fails the reading of the input, and either is seen in the next listing.</para>
 /// <para>
 /// Each file is read through a buffer of a fixed size. The flags are the one thing that grows: one entry for each file that the journal names. The type
 /// is not thread-safe.</para>
@@ -105,9 +108,48 @@ internal sealed class JournalFileFlagsReader : IDisposable
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     public void Read(Dictionary<Guid, JournalFileFlags> flags, CancellationToken cancellationToken)
     {
-        ReadInput(flags, cancellationToken);
-        ReadLostFiles(flags, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        ReadInput(flags, JournalListing.Read(_directory.Directory), cancellationToken);
+
+        var names = new List<JournalLostFileName>();
+        _directory.ListLostFiles(names);
+
+        foreach (var name in names)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ReadLostFile(flags, name);
+        }
+
         ReadWaitingFiles(flags, cancellationToken);
+    }
+
+    /// <summary>
+    /// Reads the input, the lost files and the waiting files of a listing made before, and adds the flags they give to a dictionary: a file that is
+    /// gone is passed over as <see cref="Read(Dictionary{Guid, JournalFileFlags}, CancellationToken)"/> passes it over, and nothing is listed.
+    /// </summary>
+    /// <param name="flags">The flags to add to.</param>
+    /// <param name="listing">The listing whose files are read.</param>
+    /// <param name="cancellationToken">A token that stops the reading between two files, and every few thousand lines of the input. The first pass
+    /// over the input and the reading of one lost file or waiting file are not stopped.</param>
+    /// <exception cref="IOException">A file of the input is gone, or a file could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">A file of the journal could not be read for want of access.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
+    public void Read(Dictionary<Guid, JournalFileFlags> flags, JournalFilesListing listing, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ReadInput(flags, listing.Journal, cancellationToken);
+
+        foreach (var name in listing.LostFiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ReadLostFile(flags, name);
+        }
+
+        foreach (var name in listing.WaitingFiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ReadWaitingFile(flags, name, _directory.GetWaitingDayFolder(name.Time));
+        }
     }
 
     /// <summary>
@@ -160,11 +202,9 @@ internal sealed class JournalFileFlagsReader : IDisposable
         return ex is FileDeletePendingException || (ex is FileNotFoundException or DirectoryNotFoundException && directory.Exists);
     }
 
-    private void ReadInput(Dictionary<Guid, JournalFileFlags> flags, CancellationToken cancellationToken)
+    private void ReadInput(Dictionary<Guid, JournalFileFlags> flags, JournalListing listing, CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        using var reader = new JournalReader(JournalListing.Read(_directory.Directory));
+        using var reader = new JournalReader(listing);
         reader.ReadStates();
 
         bool isDamaged = reader.IsDamaged;
@@ -195,38 +235,30 @@ internal sealed class JournalFileFlagsReader : IDisposable
         }
     }
 
-    private void ReadLostFiles(Dictionary<Guid, JournalFileFlags> flags, CancellationToken cancellationToken)
+    private void ReadLostFile(Dictionary<Guid, JournalFileFlags> flags, JournalLostFileName name)
     {
-        var names = new List<JournalLostFileName>();
-        _directory.ListLostFiles(names);
+        if (!TryOpen(name.GetFile(_directory.LostDirectory), _directory.LostDirectory, out var reader))
+            return;
 
-        foreach (var name in names)
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            // No line of a damaged lost file is read as committed: a resolution puts each of its well-formed lines to the database.
+            bool isCommitted = !reader.IsDamaged && _committed.Contains(name.Transaction);
 
-            if (!TryOpen(name.GetFile(_directory.LostDirectory), _directory.LostDirectory, out var reader))
-                continue;
+            if (reader.IsDamaged)
+                DamagedLostFiles.Add(name);
 
-            try
+            while (reader.TryRead(out var line))
             {
-                // No line of a damaged lost file is read as committed: a resolution puts each of its well-formed lines to the database.
-                bool isCommitted = !reader.IsDamaged && _committed.Contains(name.Transaction);
-
-                if (reader.IsDamaged)
-                    DamagedLostFiles.Add(name);
-
-                while (reader.TryRead(out var line))
-                {
-                    if (!isCommitted)
-                        Add(flags, line.FileGuid, JournalFileFlags.Indeterminate);
-                    else if (line.Kind is JournalLineKind.Delete)
-                        Add(flags, line.FileGuid, JournalFileFlags.PendingDeletion);
-                }
+                if (!isCommitted)
+                    Add(flags, line.FileGuid, JournalFileFlags.Indeterminate);
+                else if (line.Kind is JournalLineKind.Delete)
+                    Add(flags, line.FileGuid, JournalFileFlags.PendingDeletion);
             }
-            finally
-            {
-                reader.Close();
-            }
+        }
+        finally
+        {
+            reader.Close();
         }
     }
 
@@ -249,31 +281,35 @@ internal sealed class JournalFileFlagsReader : IDisposable
             foreach (var name in names)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-
-                if (!TryOpen(name.GetFile(folder), _directory.WaitingDirectory, out var reader))
-                    continue;
-
-                try
-                {
-                    // A run writes every line of a damaged waiting file into a lost file.
-                    bool isDamaged = reader.IsDamaged;
-
-                    if (isDamaged)
-                        DamagedWaitingFiles.Add(name);
-
-                    while (reader.TryRead(out var line))
-                    {
-                        if (isDamaged)
-                            Add(flags, line.FileGuid, JournalFileFlags.Indeterminate);
-                        else if (line.Kind is JournalLineKind.Delete or JournalLineKind.Stuck)
-                            Add(flags, line.FileGuid, JournalFileFlags.PendingDeletion);
-                    }
-                }
-                finally
-                {
-                    reader.Close();
-                }
+                ReadWaitingFile(flags, name, folder);
             }
+        }
+    }
+
+    private void ReadWaitingFile(Dictionary<Guid, JournalFileFlags> flags, JournalWaitingFileName name, IAbsoluteDirectoryPath folder)
+    {
+        if (!TryOpen(name.GetFile(folder), _directory.WaitingDirectory, out var reader))
+            return;
+
+        try
+        {
+            // A run writes every line of a damaged waiting file into a lost file.
+            bool isDamaged = reader.IsDamaged;
+
+            if (isDamaged)
+                DamagedWaitingFiles.Add(name);
+
+            while (reader.TryRead(out var line))
+            {
+                if (isDamaged)
+                    Add(flags, line.FileGuid, JournalFileFlags.Indeterminate);
+                else if (line.Kind is JournalLineKind.Delete or JournalLineKind.Stuck)
+                    Add(flags, line.FileGuid, JournalFileFlags.PendingDeletion);
+            }
+        }
+        finally
+        {
+            reader.Close();
         }
     }
 

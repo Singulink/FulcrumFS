@@ -565,7 +565,7 @@ public sealed class FileRepoUpgradeTests
             "upgraded it from an earlier format version, which cannot be undone. ";
 
         const string WhatToDo = "Use FileRepo in its place, with FileRepoOptions.MinimumFormatVersion set to Version3 or Latest.";
-        const string WhatToDoReadOnly = "Use FileRepo in its place, with FileRepoOptions.ReadOnly set.";
+        const string WhatToDoReadOnly = "Use FileRepo.OpenReadOnly in its place.";
 
         foreach (bool readOnly in new[] { false, true })
         {

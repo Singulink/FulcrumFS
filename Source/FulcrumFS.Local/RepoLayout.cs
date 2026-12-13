@@ -254,6 +254,27 @@ internal sealed class RepoLayout
     /// <exception cref="NotSupportedException">The repository has a format version newer than this library supports.</exception>
     public InfoFile ReadAnyInfoFile()
     {
+        var result = ReadInfoFileOfAnyVersion();
+
+        if (result.Status is InfoFileReadStatus.NewerFormat)
+        {
+            throw new NotSupportedException(
+                $"The FulcrumFS repository at '{BaseDirectory.PathDisplay}' has format version {result.Versions.Format}, which is newer than this " +
+                $"version of FulcrumFS supports ({InfoFile.SupportedVersion}).");
+        }
+
+        return result.File!;
+    }
+
+    /// <summary>
+    /// Reads the info file of a repository of any format version, a newer one than this library supports included, with no look at its flags: what a
+    /// read-only instance reads (see <see cref="RepoReadOnlyAccess"/>). The result is <see cref="InfoFileReadStatus.Valid"/>, or
+    /// <see cref="InfoFileReadStatus.NewerFormat"/> with the versions alone.
+    /// </summary>
+    /// <exception cref="DirectoryNotFoundException">The base directory does not exist or is not a repository.</exception>
+    /// <exception cref="InvalidDataException">The info file is malformed.</exception>
+    public InfoFileReadResult ReadInfoFileOfAnyVersion()
+    {
         InfoFileReadResult result;
 
         try
@@ -268,18 +289,10 @@ internal sealed class RepoLayout
             throw new DirectoryNotFoundException($"The directory '{BaseDirectory.PathDisplay}' is not a FulcrumFS repository.", ex);
         }
 
-        switch (result.Status)
-        {
-            case InfoFileReadStatus.NewerFormat:
-                throw new NotSupportedException(
-                    $"The FulcrumFS repository at '{BaseDirectory.PathDisplay}' has format version {result.Versions.Format}, which is newer than this " +
-                    $"version of FulcrumFS supports ({InfoFile.SupportedVersion}).");
+        if (result.Status is InfoFileReadStatus.NotAnInfoFile or InfoFileReadStatus.Malformed)
+            throw new InvalidDataException($"The info file of the FulcrumFS repository at '{BaseDirectory.PathDisplay}' cannot be read: {result.Problem}");
 
-            case InfoFileReadStatus.NotAnInfoFile or InfoFileReadStatus.Malformed:
-                throw new InvalidDataException($"The info file of the FulcrumFS repository at '{BaseDirectory.PathDisplay}' cannot be read: {result.Problem}");
-        }
-
-        return result.File!;
+        return result;
     }
 
     /// <summary>

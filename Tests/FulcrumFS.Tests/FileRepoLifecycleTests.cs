@@ -64,13 +64,25 @@ public sealed class FileRepoLifecycleTests
     }
 
     [TestMethod]
-    public void Constructor_OfAReadOnlyInstance_IsNotSupportedYet_AndLeavesTheOptionsUnfrozen()
+    public void Constructor_WithReadOnlySet_CreatesAReadOnlyInstance_FromTheBaseDirectoryAlone_AndFreezesTheOptions()
     {
-        var options = FileRepoTestHarness.NewOptions(new RepoOwnerTestHarness(createDirectory: false));
+        var owners = new RepoOwnerTestHarness(createDirectory: false);
+        var options = Activator.CreateInstance<FileRepoOptions>();
+
+        options.BaseDirectory = owners.BaseDirectory;
         options.ReadOnly = true;
 
-        Should.Throw<NotSupportedException>(() => new FileRepo(options)).Message.ShouldContain("FileRepoOptions.ReadOnly");
-        options.IsFrozen.ShouldBeFalse();
+        using var fromOptions = new FileRepo(options);
+
+        (fromOptions.IsReadOnly, fromOptions.Options.IsFrozen, fromOptions.BaseDirectory).ShouldBe((true, true, owners.BaseDirectory));
+        Should.Throw<InvalidOperationException>(() => fromOptions.Owner).Message.ShouldBe("A read-only FileRepo has no owner.");
+
+        // The constructor that takes the required options gives a read-only instance too when its action sets the option.
+        using var configured = new FileRepo(owners.BaseDirectory, RepoFormatVersion.Version3, DeletedFileRemoval.Manual, o => o.ReadOnly = true);
+        configured.IsReadOnly.ShouldBeTrue();
+
+        // Nothing was read or created.
+        owners.BaseDirectory.Exists.ShouldBeFalse();
     }
 
     // Opening

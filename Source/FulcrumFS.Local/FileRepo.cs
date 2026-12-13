@@ -36,17 +36,29 @@ namespace FulcrumFS;
 /// <b>Disposing</b> the instance cancels a housekeeping run that is under way, waits for its steps, and gives the lock up. Dispose it with
 /// <see cref="DisposeAsync"/> where possible: <see cref="Dispose"/> blocks for the same wait.</para>
 /// <para>
+/// <b>Read-only.</b> An instance that <see cref="OpenReadOnly"/> creates, or that is created with <see cref="FileRepoOptions.ReadOnly"/> set, reads a
+/// repository that another process may own at the same time. It takes no lock, writes nothing, runs no health checks and no housekeeping, and never
+/// upgrades the repository. Its first operation, or <see cref="EnsureInitializedAsync(CancellationToken)"/>, reads the repository's info file, and
+/// nothing waits for access. It fetches and opens files of format version 3, also while an upgrade is under way, and of format version 2, and refuses
+/// format version 1. It enumerates only format version 3, with flags that are its best reading (see <see cref="EnumerateFilesAsync"/>). Every member
+/// that writes, or that is the owner's, throws an <see cref="InvalidOperationException"/>, or returns a task that fails with one, whatever else is
+/// true of the instance. <see cref="CorruptionDetected"/> is the one event it raises, for damage that a fetch or an open found, and what a handler
+/// throws is dropped when the call fails.</para>
+/// <para>
 /// The instance is safe for concurrent use, so that one instance can serve a whole application.</para>
 /// </remarks>
 public sealed partial class FileRepo : IFileRepo, IDisposable, IAsyncDisposable
 {
-    private readonly RepoOwner _owner;
-    private readonly RepoTransactionFactory _transactions;
+    // The owner and what works under it, all null on a read-only instance, whose access is _readOnly instead.
+    private readonly RepoOwner? _owner;
+    private readonly RepoTransactionFactory? _transactions;
 
     // Held strongly: the scheduler of the housekeeping holds it only weakly, so that an instance that is dropped without a dispose is collected.
-    private readonly RepoHousekeeping _housekeeping;
+    private readonly RepoHousekeeping? _housekeeping;
 
-    private readonly RepoVariants _variants;
+    private readonly RepoVariants? _variants;
+    private readonly RepoReadOnlyAccess? _readOnly;
+    private readonly RepoLayout _layout;
     private readonly RepoGroupReader _reader;
 
     /// <summary>
@@ -56,12 +68,12 @@ public sealed partial class FileRepo : IFileRepo, IDisposable, IAsyncDisposable
     /// <remarks>
     /// <para>
     /// The options are checked (see <see cref="FileRepoOptions.Validate"/>) and frozen (see <see cref="FileRepoOptions.IsFrozen"/>), after which they can't
-    /// be changed. Nothing is read or opened: the first operation, or an open, takes the repository's lock.</para>
+    /// be changed. Nothing is read or opened: the first operation, or an open, takes the repository's lock. With <see cref="FileRepoOptions.ReadOnly"/>
+    /// set the instance is read-only (see <see cref="OpenReadOnly"/>), and takes no lock.</para>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">The options are not valid, such as when a required option is not set. The message lists every problem.
     /// </exception>
-    /// <exception cref="NotSupportedException"><see cref="FileRepoOptions.ReadOnly"/> is set.</exception>
     public FileRepo(FileRepoOptions options) : this(options, TimeProvider.System, scheduler: null)
     {
     }
@@ -75,14 +87,14 @@ public sealed partial class FileRepo : IFileRepo, IDisposable, IAsyncDisposable
     /// <see cref="FileRepoOptions.MinimumFormatVersion"/>).</param>
     /// <param name="deletedFileRemoval">What removes a file from the repository once its deletion has committed (see
     /// <see cref="FileRepoOptions.DeletedFileRemoval"/>).</param>
-    /// <param name="configure">An optional action that configures additional options.</param>
+    /// <param name="configure">An optional action that configures additional options. If it sets <see cref="FileRepoOptions.ReadOnly"/>, the
+    /// instance is read-only (see <see cref="OpenReadOnly"/>).</param>
     /// <exception cref="ArgumentNullException"><paramref name="baseDirectory"/> or <paramref name="deletedFileRemoval"/> is <see langword="null"/>.
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="minimumFormatVersion"/> is not <see cref="RepoFormatVersion.Version3"/> or
     /// <see cref="RepoFormatVersion.Latest"/>, or an option that <paramref name="configure"/> sets is out of range.</exception>
     /// <exception cref="ArgumentException"><paramref name="baseDirectory"/>, or a base directory that <paramref name="configure"/> sets, has a name that is
     /// not friendly (see <see cref="FileRepoOptions.BaseDirectory"/>).</exception>
-    /// <exception cref="NotSupportedException"><paramref name="configure"/> sets <see cref="FileRepoOptions.ReadOnly"/>.</exception>
     public FileRepo(
         IAbsoluteDirectoryPath baseDirectory,
         RepoFormatVersion minimumFormatVersion,
@@ -99,23 +111,24 @@ public sealed partial class FileRepo : IFileRepo, IDisposable, IAsyncDisposable
     /// <param name="timeProvider">The clock of the instance: the system time of the journal and of the removal rule, and the monotonic time of its
     /// waits. <see cref="TimeProvider.System"/> outside the tests.</param>
     /// <param name="scheduler">The scheduler of the housekeeping, which must be on <paramref name="timeProvider"/>, or <see langword="null"/> for the
-    /// one of the process on the system clock. A test on another clock passes one unless the schedule is manual.</param>
+    /// one of the process on the system clock. A test on another clock passes one unless the schedule is manual. A read-only instance uses
+    /// neither.</param>
     internal FileRepo(FileRepoOptions options, TimeProvider timeProvider, RepoHousekeepingScheduler? scheduler)
     {
         ArgumentNullException.ThrowIfNull(options);
-
-        // SEAM (slice A4.10): a read-only instance has no owner and is built by the read-only entry points, which handle this option. Until then it is
-        // refused here, before the options are frozen, so that the options can still be changed and used elsewhere.
-        if (options.ReadOnly)
-        {
-            throw new NotSupportedException(
-                $"A {nameof(FileRepo)} with {nameof(FileRepoOptions)}.{nameof(FileRepoOptions.ReadOnly)} set is not supported yet.");
-        }
-
         options.Freeze(nameof(options));
 
         Options = options;
         BaseDirectory = options.BaseDirectory;
+
+        if (options.ReadOnly)
+        {
+            _readOnly = new RepoReadOnlyAccess(options.BaseDirectory);
+            _layout = _readOnly.Layout;
+            _reader = new RepoGroupReader(_layout);
+
+            return;
+        }
 
         _owner = new RepoOwner(options.BaseDirectory, timeProvider, options.ToRepoOwnerOptions());
 
@@ -125,7 +138,8 @@ public sealed partial class FileRepo : IFileRepo, IDisposable, IAsyncDisposable
         _transactions = new RepoTransactionFactory(_owner, options.ToRepoTransactionOptions());
         _housekeeping = new RepoHousekeeping(_owner, timeProvider, transactions: _transactions, scheduler: scheduler);
         _variants = new RepoVariants(_owner);
-        _reader = new RepoGroupReader(_owner.Layout);
+        _layout = _owner.Layout;
+        _reader = new RepoGroupReader(_layout);
     }
 
     /// <summary>
@@ -145,7 +159,7 @@ public sealed partial class FileRepo : IFileRepo, IDisposable, IAsyncDisposable
     /// The repository's tree is not meant to be served or read directly: a path that the repository returns is valid when it is returned, and the names
     /// of the files inside a group are not something to build.
     /// </remarks>
-    public IAbsoluteDirectoryPath FilesDirectory => _owner.Layout.FilesDirectory;
+    public IAbsoluteDirectoryPath FilesDirectory => _layout.FilesDirectory;
 
     /// <summary>
     /// Gets the algorithm the repository uses to generate file IDs, as configured by <see cref="FileRepoOptions.FileIdMode"/>.
@@ -153,49 +167,66 @@ public sealed partial class FileRepo : IFileRepo, IDisposable, IAsyncDisposable
     public FileIdMode FileIdMode => Options.FileIdMode;
 
     /// <summary>
-    /// Gets a value indicating whether the repository was opened read-only, as configured by <see cref="FileRepoOptions.ReadOnly"/>.
+    /// Gets a value indicating whether the repository was opened read-only, by <see cref="OpenReadOnly"/> or as configured by
+    /// <see cref="FileRepoOptions.ReadOnly"/>.
     /// </summary>
     public bool IsReadOnly => Options.ReadOnly;
 
     /// <summary>
     /// Gets the ID of the repository, which it was given when it was created.
     /// </summary>
-    /// <exception cref="InvalidOperationException">The repository has not been opened yet: no open has returned and no operation has run.</exception>
+    /// <remarks>
+    /// A read-only instance gives the ID that the repository had when the instance opened it. A repository of format version 2 has none until it is
+    /// upgraded; an instance that opened it before reads the ID at its next call of <see cref="EnsureInitializedAsync(CancellationToken)"/>.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The repository has not been opened yet: no open has returned and no operation has run. Or the
+    /// instance is read-only, and the repository had no ID that it reads when the instance opened it: it was of format version 2, or of a newer format
+    /// version.</exception>
     public Guid RepositoryId
     {
         get {
-            var id = _owner.RepositoryId;
+            if (_readOnly is not null)
+                return GetReadOnlyRepositoryId(_readOnly);
+
+            var id = Owner.RepositoryId;
 
             if (id == Guid.Empty)
-            {
-                throw new InvalidOperationException(
-                    $"The ID of the repository is not known until the repository has been opened. Call '{nameof(EnsureCreatedAsync)}' or " +
-                    $"'{nameof(EnsureInitializedAsync)}' first.");
-            }
+                throw RepositoryNotOpenedYet();
 
             return id;
         }
     }
 
     /// <summary>
-    /// Gets the owner of the repository, for the tests.
+    /// Gets the owner of the repository, for the tests and for the operations of an instance that is not read-only.
     /// </summary>
-    internal RepoOwner Owner => _owner;
+    /// <exception cref="InvalidOperationException">The instance is read-only, and has no owner.</exception>
+    internal RepoOwner Owner => _owner ?? throw ReadOnlyHasNo("owner");
 
     /// <summary>
-    /// Gets the housekeeping of the repository, for the tests.
+    /// Gets the housekeeping of the repository, for the tests and for the operations of an instance that is not read-only.
     /// </summary>
-    internal RepoHousekeeping Housekeeping => _housekeeping;
+    /// <exception cref="InvalidOperationException">The instance is read-only, and has no housekeeping.</exception>
+    internal RepoHousekeeping Housekeeping => _housekeeping ?? throw ReadOnlyHasNo("housekeeping");
 
     /// <summary>
-    /// Gets what begins the transactions of the repository, for the tests.
+    /// Gets what begins the transactions of the repository, for the tests and for the operations of an instance that is not read-only.
     /// </summary>
-    internal RepoTransactionFactory Transactions => _transactions;
+    /// <exception cref="InvalidOperationException">The instance is read-only, and has no transactions.</exception>
+    internal RepoTransactionFactory Transactions => _transactions ?? throw ReadOnlyHasNo("transactions");
 
     /// <summary>
-    /// Gets the variant operations of the repository, for the tests.
+    /// Gets the variant operations of the repository, for the tests and for the operations of an instance that is not read-only.
     /// </summary>
-    internal RepoVariants Variants => _variants;
+    /// <exception cref="InvalidOperationException">The instance is read-only, and has no variant operations.</exception>
+    internal RepoVariants Variants => _variants ?? throw ReadOnlyHasNo("variant operations");
+
+    /// <summary>
+    /// Gets the access of a read-only instance, for the tests.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The instance is not read-only.</exception>
+    internal RepoReadOnlyAccess ReadOnlyAccess =>
+        _readOnly ?? throw new InvalidOperationException("An instance that is not read-only has no read-only access.");
 
     /// <summary>
     /// Gets the reader of the groups of the repository, for the tests.
