@@ -534,4 +534,9 @@ internal sealed class RepoRunStepsResult
     /// number: it is never read again, and whoever lists the journal directory next deletes it.
     /// </summary>
     public int InputFilesLeft { get; internal set; }
+
+    /// <summary>
+    /// Gets what the run did with the touches and the touched groups (step 7, the plan's 7.5).
+    /// </summary>
+    public RepoTouchedGroupsResult TouchedGroups { get; } = new();
 }

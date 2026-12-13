@@ -98,10 +98,11 @@ public sealed class RepoHousekeepingCrashTests
 
             w.Describe(h, exactTimes: true).ShouldBe(
                 """
-                files: adding.add=files, ahead.del=files, ahead2.del=files, committed.add=files, committed.del=gone, filed.del=files, late.add=files, late.del=gone, lost.add=files, lost.del=files, reported.add=gone, reported.kept=files, rolledBack.add=gone, rollingBack.add=files+marked, staged.add=files, staleNotStaged.add=gone, staleStaged.add=files, stuck.del=files+marked, waits.del=gone, wasLost.add=files, wasLost.del=gone
+                files: adding.add=files, ahead.del=files, ahead2.del=files, committed.add=files, committed.del=gone, filed.del=files, late.add=files, late.del=gone, lost.add=files, lost.del=files, reported.add=gone, reported.kept=files, rolledBack.add=gone, rollingBack.add=files+marked, staged.add=files, staleNotStaged.add=gone, staleStaged.add=files, stuck.del=files+marked, touched.var=files, waits.del=gone, wasLost.add=files, wasLost.del=gone
                 lost: lost@6s [A lost.add, D lost.del]; staleStaged@86411s [A staleStaged.add]
                 waiting: 20261112: D ahead.del@86411s; D ahead2.del@86411s; D filed.del@86406s
                 journal: A adding adding.add; A rollingBack rollingBack.add; A staged staged.add; P adding.add; P stuck.del; S staged; U rollingBack
+                touched: touched.var=[$main.txt]
                 """.ReplaceLineEndings("\n"));
         }
         finally
@@ -236,6 +237,7 @@ public sealed class RepoHousekeepingCrashTests
         private readonly Dictionary<JournalTransactionId, string> _transactions = [];
         private readonly HashSet<Guid> _held = [];
         private readonly DateTime _start;
+        private Guid _touched;
         private DateTime _runTime;
         private bool _isReleased;
 
@@ -272,6 +274,14 @@ public sealed class RepoHousekeepingCrashTests
 
             // Everything below waits for the second run.
             await h.CommitLateAsync(late);
+
+            // A retirement of a variant that a crash stopped after its delete marker: its touch, and what it left, which step 7 removes.
+            var touched = w._touched = w.File("touched.var");
+            var group = h.Layout.GetGroupDirectory(touched);
+
+            System.IO.File.WriteAllText(group.CombineFile("thumb.txt", PathOptions.None).PathExport, "thumb");
+            System.IO.File.WriteAllText(group.CombineFile("thumb.del", PathOptions.None).PathExport, string.Empty);
+            h.Layout.Touched.TryCreate(TouchMarker.ForVariant(touched, "thumb")).ShouldBeTrue();
 
             // Committed, with an add and two deletions that the cut-off releases, of which one finds its group held.
             var stuck = w.File("stuck.del");
@@ -374,12 +384,17 @@ public sealed class RepoHousekeepingCrashTests
 
             var journal = h.Read().Lines.Select(Line).Distinct().Order(StringComparer.Ordinal);
 
+            // The touches, and what the touched group holds.
+            var touches = h.Layout.Touched.Directory.GetChildEntries().Select(e => TouchLabel(e.Name)).Order(StringComparer.Ordinal);
+            var touchedGroup = h.Layout.GetGroupDirectory(_touched).GetChildFiles().Select(f => f.Name).Order(StringComparer.Ordinal);
+
             return string.Join(
                 '\n',
                 "files: " + string.Join(", ", files),
                 "lost: " + string.Join("; ", lost.Distinct().Order(StringComparer.Ordinal)),
                 "waiting: " + string.Join(" | ", waiting),
-                "journal: " + string.Join("; ", journal));
+                "journal: " + string.Join("; ", journal),
+                "touched: " + string.Join(", ", touches.Append($"{Label(_touched)}=[{string.Join(", ", touchedGroup)}]")));
 
             IEnumerable<string> WaitingLines(string file)
             {
@@ -415,6 +430,13 @@ public sealed class RepoHousekeepingCrashTests
         private string Label(Guid file) => _files.GetValueOrDefault(file, "?");
 
         private string Label(JournalTransactionId transaction) => _transactions.GetValueOrDefault(transaction, "?");
+
+        // A touch, "{file-id} {variant-id}", with the file under its name.
+        private string TouchLabel(string name)
+        {
+            int space = name.IndexOf(' ', StringComparison.Ordinal);
+            return space < 0 ? Label(Guid.Parse(name)) : Label(Guid.Parse(name.AsSpan(0, space))) + name[space..];
+        }
 
         private string Line(JournalLine line) => $"{(char)line.Kind} {Label(line.FileGuid)}";
 

@@ -920,7 +920,10 @@ public sealed class RepoHousekeepingTests
             result = await h.RunAsync(h.Due);
 
         (result.Outcome, result.HasCut, result.CarryNumber, result.InputLines).ShouldBe((RepoRunStepsOutcome.Completed, false, null, 0));
-        steps.ShouldBe([RepoHousekeepingStep.CheckedAndFinished, RepoHousekeepingStep.TempCleared, RepoHousekeepingStep.NothingToConsume]);
+        steps.ShouldBe([
+            RepoHousekeepingStep.CheckedAndFinished, RepoHousekeepingStep.TempCleared, RepoHousekeepingStep.NothingToConsume,
+            RepoHousekeepingStep.TouchesListed, RepoHousekeepingStep.TouchedGroupsTidied,
+        ]);
         h.JournalFiles().ShouldBe(["0000000001.log"]);
 
         // The session goes on: the next transaction appends to the segment that was there.

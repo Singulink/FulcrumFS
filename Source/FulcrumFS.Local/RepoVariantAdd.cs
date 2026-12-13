@@ -1,0 +1,393 @@
+using System.Diagnostics;
+
+namespace FulcrumFS;
+
+/// <summary>
+/// The files of one variant add: the variant and the variants that its pipeline declares, made in working directories of their own from a file of the
+/// group and then moved into the group (see <see cref="RepoVariants"/>).
+/// </summary>
+/// <remarks>
+/// <para>
+/// <see cref="RunAsync"/> runs the pipelines in the working directory, under the operation's variant locks and no file lock. A variant that exists
+/// already, which only a get-or-add keeps, is not run again: its variants run against the data file it resolves to.
+/// <see cref="MoveIn"/> moves the new files into the group, which the operation calls under the file's lock once it has written its touches.</para>
+/// <para>
+/// <b>Each working directory is reserved</b> (see <see cref="RepoTempDirectory.Reserve"/>) from before it is created until its processing context has
+/// been disposed, so that no clearing of the working directory touches it.</para>
+/// <para>
+/// <b>ACTS BY PATH, WITH NO OWNERSHIP CHECK: the working directories are created, written and deleted.</b> None is needed, for the reason that an add of
+/// a transaction gives (see <see cref="RepoFileAdd"/>): the names are never used twice and nothing reads them back. What gives the files a meaning is
+/// the move into the group, which has its cover (see <see cref="MoveIn"/>).</para>
+/// <para>
+/// <b>What is written into the group</b> is what format version 2 writes, which are the generation 0 names of format version 3: a data file
+/// <c>{variant}{ext}</c> for each variant, and an alias <c>{variant}.{source}.{sourceExt}.alias</c> for a variant whose pipeline left its source
+/// unchanged and asks for an alias. An alias names the data file its source resolves to, never another alias.</para>
+/// <para>
+/// Not thread-safe: one add uses one instance.</para>
+/// </remarks>
+internal sealed class RepoVariantAdd : IAsyncDisposable
+{
+    private readonly RepoOwner _owner;
+    private readonly FileId _fileId;
+    private readonly Func<ProgressValue, ValueTask>? _progressCallback;
+    private readonly CancellationToken _cancellationToken;
+    private readonly IAbsoluteDirectoryPath _group;
+
+    // Every node, in the order the pipelines ran, which is pre-order: the variant first, then each variant it declares with the variants those declare.
+    private readonly List<Node> _nodes = [];
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="RepoVariantAdd"/> class.
+    /// </summary>
+    public RepoVariantAdd(RepoOwner owner, FileId fileId, Func<ProgressValue, ValueTask>? progressCallback, CancellationToken cancellationToken)
+    {
+        _owner = owner;
+        _fileId = fileId;
+        _progressCallback = progressCallback;
+        _cancellationToken = cancellationToken;
+        _group = owner.Layout.GetGroupDirectory(fileId.Guid);
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether the add made a file: a variant that did not exist.
+    /// </summary>
+    public bool HasNewFiles
+    {
+        get
+        {
+            foreach (var node in _nodes)
+            {
+                if (!node.IsExisting)
+                    return true;
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Runs the pipeline of a variant and of each variant it declares, each in a working directory of its own.
+    /// </summary>
+    /// <param name="source">The data file of the source in the group.</param>
+    /// <param name="sourceRootVariantId">The variant whose data file the source is, or <c>$main</c>: what an alias of the variant names.</param>
+    /// <param name="sourceRootExtension">The extension of that data file, with its dot, or empty.</param>
+    /// <param name="variantId">The normalized ID of the variant.</param>
+    /// <param name="pipeline">The pipeline of the variant.</param>
+    /// <param name="existing">The slots of the variants that exist and are kept, for a get-or-add; <see langword="null"/> otherwise.</param>
+    public Task RunAsync(
+        IAbsoluteFilePath source,
+        string sourceRootVariantId,
+        string sourceRootExtension,
+        string variantId,
+        FileProcessingPipeline pipeline,
+        Dictionary<string, RepoVariantSlot>? existing)
+    {
+        return RunNodeAsync(source, sourceRootVariantId, sourceRootExtension, variantId, pipeline, existing);
+    }
+
+    /// <summary>
+    /// Flushes each new data file in its working directory, before the move: once it is in the group, a reader's handle, which shares reading and
+    /// deletion only, would refuse the write access that a flush needs on Windows. The flush gives the length, which the result keeps.
+    /// </summary>
+    public void FlushNewDataFiles()
+    {
+        foreach (var node in _nodes)
+        {
+            if (!node.IsExisting && !node.IsAlias)
+            {
+                _cancellationToken.ThrowIfCancellationRequested();
+                node.Length = DurableIO.FlushFile(node.Path!);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns, for each new node, its variant ID and the name it gets in the group, with the name of the data file it resolves to: for an alias the
+    /// data file it names, which the operation checks under the file's lock.
+    /// </summary>
+    public IEnumerable<(string VariantId, string Name, bool IsAlias, string Target)> GetNewEntries()
+    {
+        foreach (var node in _nodes)
+        {
+            if (!node.IsExisting)
+                yield return (node.VariantId, GetGroupEntryName(node), node.IsAlias, node.RootVariantId + node.RootExtension);
+        }
+    }
+
+    /// <summary>
+    /// Returns the variants that exist already and are kept, with the names of their data files or aliases as they were read.
+    /// </summary>
+    public IEnumerable<(string VariantId, string Name)> GetExistingEntries()
+    {
+        foreach (var node in _nodes)
+        {
+            if (node.IsExisting)
+                yield return (node.VariantId, node.ExistingName!);
+        }
+    }
+
+    /// <summary>
+    /// MUST BE CALLED WITH THE FILE'S LOCK HELD, once the touches of the new variants are written. Moves the new files into the group in the order the
+    /// pipelines ran, so that a data file is in place before an alias that names it, and flushes the group's directory. The move of the last file is
+    /// the commit point of the add.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>ACTS BY PATH: files are moved into the group.</b> The check that the operation made before it took the file's lock covers it.</para>
+    /// <para>
+    /// A move that fails throws, and the files moved before it stay: each is a variant that its touch covers, and an alias is never moved before the
+    /// data file it names. A name that is taken throws too: the slot was read again under the lock and found empty, so only something outside the
+    /// repository can have put it there.</para>
+    /// </remarks>
+    /// <exception cref="IOException">A file could not be moved, or the group's directory could not be flushed.</exception>
+    public void MoveIn()
+    {
+        bool isMoved = false;
+
+        foreach (var node in _nodes)
+        {
+            if (node.IsExisting)
+                continue;
+
+            // No cancellation from here on: an add that has moved one file in moves them all, and does not report as cancelled what it half made.
+            var destination = _group.CombineFile(GetGroupEntryName(node), PathOptions.None);
+            var result = node.Path!.TryMoveToExclusive(destination);
+
+            if (result.Status is FileMoveStatus.DestinationExists)
+            {
+                throw new IOException(
+                    $"File ID '{_fileId}' has an entry named '{destination.Name}' that the repository did not write, so variant '{node.VariantId}' could " +
+                    $"not be added.");
+            }
+
+            result.ThrowIfFailed();
+
+            node.Path = destination;
+            isMoved = true;
+        }
+
+        // The entries in the group's directory are made durable before the add returns: the Unix half, since NTFS records them in its log.
+        if (isMoved)
+            DurableIO.FlushDirectory(_group);
+    }
+
+    /// <summary>
+    /// Returns the result of the add: each variant in the order the pipelines ran, by the data file it resolves to.
+    /// </summary>
+    public List<RepoFileInfo> CreateInfos()
+    {
+        var infos = new List<RepoFileInfo>(_nodes.Count);
+
+        foreach (var node in _nodes)
+        {
+            if (node.IsExisting || (node.IsAlias && FindDataNode(node.RootVariantId) is null))
+            {
+                // A variant that existed, or an alias of a data file that was there before the add: the size is read when it is first needed.
+                var path = node.IsAlias ? _group.CombineFile(node.RootVariantId + node.RootExtension, PathOptions.None) : node.Path!;
+                infos.Add(new RepoFileInfo(_fileId, node.VariantId, path));
+            }
+            else
+            {
+                var data = node.IsAlias ? FindDataNode(node.RootVariantId)! : node;
+                infos.Add(new RepoFileInfo(_fileId, node.VariantId, data.Path!, data.Length));
+            }
+        }
+
+        return infos;
+    }
+
+    /// <summary>
+    /// Disposes the processing contexts, which deletes their working directories, and releases the reservations of those directories.
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var node in _nodes)
+        {
+            try
+            {
+                if (node.Context is { } context)
+                    await context.DisposeAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // A source that cannot be closed must not replace what the add came to. What is left of the working directory is removed by the next
+                // clearing, once its reservation is released.
+            }
+            finally
+            {
+                node.Reservation.Dispose();
+            }
+        }
+
+        _nodes.Clear();
+    }
+
+    // The name of a new node in the group: "{variant}{ext}" for a data file, and "{variant}.{source}.{sourceExt}.alias" for an alias, as a new file's
+    // add names them (see RepoFileAdd).
+    private static string GetGroupEntryName(Node node)
+    {
+        if (!node.IsAlias)
+            return node.VariantId + node.Extension;
+
+        string sourceExtension = node.RootExtension.Length is 0 ? string.Empty : node.RootExtension[1..];
+        return $"{node.VariantId}.{node.RootVariantId}.{sourceExtension}{FileRepoPaths.AliasMarkerExtension}";
+    }
+
+    // The new data node of this add that is the data file of the specified variant, if there is one.
+    private Node? FindDataNode(string rootVariantId)
+    {
+        foreach (var node in _nodes)
+        {
+            if (!node.IsExisting && !node.IsAlias && node.VariantId == rootVariantId)
+                return node;
+        }
+
+        return null;
+    }
+
+    private async Task RunNodeAsync(
+        IAbsoluteFilePath source,
+        string parentRootVariantId,
+        string parentRootExtension,
+        string variantId,
+        FileProcessingPipeline pipeline,
+        Dictionary<string, RepoVariantSlot>? existing)
+    {
+        if (existing is not null && existing.TryGetValue(variantId, out var slot))
+        {
+            // A get-or-add keeps a variant that exists: its variants run against the data file it resolves to, and an alias among them names that file.
+            var data = _group.CombineFile(slot.DataName!, PathOptions.None);
+            var kept = new Node(variantId, reservation: default)
+            {
+                IsExisting = true,
+                ExistingName = slot.Name,
+                Path = data,
+                Extension = data.Extension,
+                RootVariantId = slot.Kind is RepoVariantSlotKind.Alias ? slot.SourceVariantId ?? FileRepoPaths.MainFileName : variantId,
+                RootExtension = data.Extension,
+            };
+
+            _nodes.Add(kept);
+
+            await RunVariantsAsync(pipeline, data, kept.RootVariantId, kept.RootExtension, existing).ConfigureAwait(false);
+            return;
+        }
+
+        // Reserved before the context can create the directory, and entered in the list at once, so that it is released whatever happens next.
+        var node = new Node(variantId, _owner.Temp.Reserve(_fileId.Guid));
+        _nodes.Add(node);
+
+        var workingDirectory = node.Reservation.Path;
+        var context = new FileProcessingContext(_fileId, variantId, workingDirectory, source, _cancellationToken);
+
+        node.Context = context;
+
+        IAbsoluteFilePath? result = null;
+
+        try
+        {
+            await pipeline.ExecuteAsync(context, _progressCallback, knownRepoFileSource: true, isMainPipeline: false).ConfigureAwait(false);
+
+            result = await context.GetSourceAsFileAsync().ConfigureAwait(false);
+
+            // The result has to be in the working directory, so that the move into the group is a rename on one volume.
+            if (!context.IsTempWorkingFile(result))
+            {
+                var workFile = context.GetNewWorkFile(context.Extension);
+
+                workFile.ParentDirectory.Create();
+                await result.CopyToAsync(workFile, _cancellationToken).ConfigureAwait(false);
+                result = workFile;
+                _cancellationToken.ThrowIfCancellationRequested();
+            }
+        }
+        catch (FileSourceUnchangedException) when (pipeline.AliasWhenVariantSourceUnchanged)
+        {
+            // The pipeline changed nothing: the variant becomes an alias, below.
+            result = null;
+        }
+
+        if (result is null)
+        {
+            // In place of a second copy of the data, the variant is an empty alias that names the data file its source resolves to. An alias never
+            // names another alias, so the root of the parent is carried down. The variants of this one run against the unchanged source.
+            workingDirectory.Create();
+
+            node.IsAlias = true;
+            node.RootVariantId = parentRootVariantId;
+            node.RootExtension = parentRootExtension;
+            node.Extension = FileRepoPaths.AliasMarkerExtension;
+
+            var alias = workingDirectory.CombineFile(GetGroupEntryName(node), PathOptions.None);
+
+            alias.TryCreateNew().ThrowIfFailed();
+
+            // A processor may have left the source open as a stream on the parent's file, which would keep that file from being flushed or removed on
+            // Windows.
+            await context.ReleaseSourceAsync().ConfigureAwait(false);
+
+            node.Path = alias;
+
+            await RunVariantsAsync(pipeline, source, parentRootVariantId, parentRootExtension, existing).ConfigureAwait(false);
+            return;
+        }
+
+        Debug.Assert(context.IsTempWorkingFile(result), "The result of a variant is in its working directory.");
+
+        // A data file with the extension of an alias, a delete marker or a rebase marker would be read as one, and a delete marker retires its variant.
+        if (RepoGroupEntry.IsMarkerExtension(context.Extension))
+        {
+            throw new InvalidOperationException(
+                $"File ID '{_fileId}' variant '{variantId}' cannot be added with the extension '{context.Extension}', which the repository uses for its " +
+                $"own entries.");
+        }
+
+        node.Extension = context.Extension;
+        node.RootVariantId = variantId;
+        node.RootExtension = context.Extension;
+        node.Path = result;
+
+        await RunVariantsAsync(pipeline, result, node.RootVariantId, node.RootExtension, existing).ConfigureAwait(false);
+    }
+
+    private async Task RunVariantsAsync(
+        FileProcessingPipeline pipeline, IAbsoluteFilePath source, string rootVariantId, string rootExtension, Dictionary<string, RepoVariantSlot>? existing)
+    {
+        foreach (var variant in pipeline.Variants)
+        {
+            await RunNodeAsync(source, rootVariantId, rootExtension, variant.VariantId, variant.Pipeline.GetPipeline(), existing).ConfigureAwait(false);
+        }
+    }
+
+    private sealed class Node(string variantId, RepoTempDirectory.Entry reservation)
+    {
+        public string VariantId { get; } = variantId;
+
+        // The reservation of the node's working directory; none for a variant that existed.
+        public RepoTempDirectory.Entry Reservation { get; } = reservation;
+
+        public FileProcessingContext? Context { get; set; }
+
+        // Whether the variant existed and is kept: a get-or-add makes nothing for it. Its data file or alias as it was read.
+        public bool IsExisting { get; init; }
+
+        public string? ExistingName { get; init; }
+
+        // Where the node's file is: in its working directory once its pipeline has run, and in the group once it has been moved in. For a variant that
+        // existed, the data file it resolves to.
+        public IAbsoluteFilePath? Path { get; set; }
+
+        // The extension of the node's file, with its dot, or the extension of an alias.
+        public string Extension { get; set; } = string.Empty;
+
+        public bool IsAlias { get; set; }
+
+        // The data file that the node resolves to: "$main" or a variant ID, and that file's extension. For a data file that is the node itself.
+        public string RootVariantId { get; set; } = FileRepoPaths.MainFileName;
+
+        public string RootExtension { get; set; } = string.Empty;
+
+        // The length of the data file, from the flush that made it durable.
+        public long Length { get; set; } = -1;
+    }
+}

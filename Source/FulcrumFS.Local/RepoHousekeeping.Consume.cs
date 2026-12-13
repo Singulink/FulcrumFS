@@ -261,7 +261,9 @@ internal sealed partial class RepoHousekeeping
         }
         while (outcome is RepoDeletionOutcome.Waited);
 
-        // SEAM (the plan's 7.3, slice B6): a touch on a group that is stuck or retained is removed here.
+        // A touch on a group that is stuck or retained is removed (the plan's 7.3).
+        RemoveTouchesAfterDeletion(fileGuid, outcome);
+
         FlagLostFiles(outcome, fileGuid);
         Count(outcome, fileGuid);
         return true;

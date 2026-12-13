@@ -92,7 +92,8 @@ public sealed class RepoHousekeepingResolutionCrashTests
     }
 
     // Whether the run of this workload reaches a step. Those that it does not reach are of what it does not hold, which RepoHousekeepingCrashTests
-    // interrupts: waiting files dated ahead, late commits, waiting files that are due, and lost files and waiting files that the run writes.
+    // interrupts: waiting files dated ahead, late commits, waiting files that are due, lost files and waiting files that the run writes, and touched
+    // groups.
     private static bool IsReached(RepoHousekeepingStep step) => step is not (
         RepoHousekeepingStep.NothingToConsume or
         RepoHousekeepingStep.WaitingFileMovingFromAhead or
@@ -102,7 +103,9 @@ public sealed class RepoHousekeepingResolutionCrashTests
         RepoHousekeepingStep.WaitingFileMoving or
         RepoHousekeepingStep.WaitingFileDeleting or
         RepoHousekeepingStep.LostFileDeleting or
-        RepoHousekeepingStep.ResolvedLostFileDeleting);
+        RepoHousekeepingStep.ResolvedLostFileDeleting or
+        RepoHousekeepingStep.TouchedGroupTidying or
+        RepoHousekeepingStep.TouchRemoving);
 
     // Makes the workload, makes the run, which is interrupted at the specified point if one is given, lets the repository settle, and returns what
     // it holds then.

@@ -1,0 +1,151 @@
+namespace FulcrumFS;
+
+/// <content>
+/// The retirement of variants.
+/// </content>
+internal sealed partial class RepoVariants
+{
+    /// <summary>
+    /// Retires variants of a file: each becomes unreadable at once, and what is left of it is removed straight after, as far as it can be.
+    /// </summary>
+    /// <param name="fileId">The ID of the file.</param>
+    /// <param name="variantIds">The IDs of the variants to retire, which are normalized. Duplicates are ignored and the order is irrelevant.</param>
+    /// <param name="cancellationToken">A token that cancels the waits for the locks.</param>
+    /// <returns>The normalized IDs of the variants that this call retired, in ordinal order. Variants that were retired already, that do not exist,
+    /// and every variant of a file that does not exist, are left out: the call is idempotent.</returns>
+    /// <remarks>
+    /// <para>
+    /// In order: the IDs are checked, the lock is made sure of, the locks of the variants are taken in ordinal order, ownership is confirmed and the
+    /// file's lock taken. Under it the group is read; then a touch is written for each variant that it retires, and a delete marker,
+    /// <c>{variant}.del</c>, which is flushed with the group's directory: that is the commit point. The group is tidied, and the file's lock given back.
+    /// </para>
+    /// <para>
+    /// <b>Nothing is promoted</b> (decision 30). A variant that is not listed and is an alias of a listed one goes on resolving to the retired variant's
+    /// data file, which stays for as long as an alias names it.</para>
+    /// <para>
+    /// A malformed or dangling alias in a listed slot is retired like any other content of the slot.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentException">A variant ID is not valid, or is longer than a touch can carry (<see cref="TouchMarker.MaxVariantIdLength"/>).
+    /// Nothing was done.</exception>
+    /// <exception cref="TimeoutException">The repository lock could not be had within the usual access wait.</exception>
+    /// <exception cref="IOException">The retirement failed, which includes an ownership check that failed before it changed the group. A delete marker
+    /// that was written retires its variant.</exception>
+    public async ValueTask<IReadOnlyList<string>> RetireAsync(FileId fileId, IEnumerable<string> variantIds, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var fileGuid = fileId.Guid;
+            var listed = new SortedSet<string>(StringComparer.Ordinal);
+
+            foreach (string variantId in variantIds)
+                listed.Add(Utilities.VariantId.Normalize(variantId));
+
+            // Before anything is done: a touch must be able to carry each of them.
+            foreach (string variantId in listed)
+                TouchMarker.ForVariant(fileGuid, variantId);
+
+            if (listed.Count is 0)
+                return [];
+
+            await _owner.EnsureLockAsync(cancellationToken).ConfigureAwait(false);
+
+            var locks = await LockVariantsAsync(fileGuid, listed, Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                using (await LockFileAsync(fileGuid, cancellationToken).ConfigureAwait(false))
+                    return RetireLocked(fileId, listed);
+            }
+            finally
+            {
+                ReleaseVariants(locks);
+            }
+        }
+        finally
+        {
+            _owner.Events.RaiseQueued();
+        }
+    }
+
+    // MUST BE CALLED WITH THE VARIANT LOCKS AND THE FILE'S LOCK HELD.
+    //
+    // ACTS BY PATH: the touches, the delete markers and the removal of leftovers. The check made before the file's lock was taken covers it (see
+    // LockFileAsync).
+    private List<string> RetireLocked(FileId fileId, SortedSet<string> listed)
+    {
+        var fileGuid = fileId.Guid;
+        var listing = new RepoGroupListing();
+
+        if (listing.Read(_owner.Groups, fileGuid) is not RepoGroupState.Live)
+        {
+            // A volume that has stopped answering lists every group as missing, which is not a file with nothing to retire.
+            if (!_owner.Layout.FilesDirectory.Exists)
+                throw new IOException("The files directory of the repository cannot be reached, so nothing was retired.");
+
+            return [];
+        }
+
+        // A variant is retired if anything of it is in the group and it has no delete marker: a data file, an alias, or a malformed or dangling one.
+        var retiring = new List<string>();
+
+        foreach (string variantId in listed)
+        {
+            bool hasContent = false;
+            bool isRetired = false;
+
+            for (int i = 0; i < listing.Count; i++)
+            {
+                var entry = listing[i];
+
+                if (entry.VariantId != variantId)
+                    continue;
+
+                if (entry.Kind is RepoGroupEntryKind.DeleteMarker)
+                    isRetired = true;
+                else
+                    hasContent = true;
+            }
+
+            if (hasContent && !isRetired)
+                retiring.Add(variantId);
+        }
+
+        if (retiring.Count is 0)
+            return retiring;
+
+        StepHook?.Invoke(RepoVariantStep.RetirementFileLocked, fileGuid);
+
+        var touches = new List<TouchMarker>(retiring.Count);
+
+        foreach (string variantId in retiring)
+            touches.Add(TouchMarker.ForVariant(fileGuid, variantId));
+
+        WriteTouches(touches);
+
+        StepHook?.Invoke(RepoVariantStep.RetirementTouched, fileGuid);
+
+        // The commit point: each delete marker is written and flushed, and then the group's directory. A marker that is there already, which only a crash
+        // between this and an earlier write can leave, is one.
+        var group = _owner.Layout.GetGroupDirectory(fileGuid);
+
+        foreach (string variantId in retiring)
+        {
+            var marker = group.CombineFile(variantId + FileRepoPaths.DeleteMarkerExtension, PathOptions.None);
+            var result = marker.TryCreateNew();
+
+            if (result.Status is not FileCreateStatus.AlreadyExists)
+                result.ThrowIfFailed();
+
+            DurableIO.FlushFile(marker);
+        }
+
+        DurableIO.FlushDirectory(group);
+
+        StepHook?.Invoke(RepoVariantStep.RetirementMarked, fileGuid);
+
+        // Straight after the commit point, under the file's lock (decision 66). What it cannot remove waits for the run that the touches bring.
+        RepoGroupTidy.TidyLocked(_owner, fileGuid, listing);
+
+        return retiring;
+    }
+}

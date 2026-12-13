@@ -35,7 +35,7 @@ internal sealed partial class RepoTransaction
     // whole-file delete marker, as the run's step gives it: what stays readable is what the step never came to act on (a file whose lock is
     // held, a file that another transaction is adding, what is past the cap, and everything when the removal was not made).
     //
-    // A dispose of the owner waits for it (see RepoOwner.TryEnterRemoval), so that nothing is moved once the repository lock is free.
+    // A dispose of the owner waits for it (see RepoOwner.TryEnterActing), so that nothing is moved once the repository lock is free.
     //
     // It needs a C line that is confirmed: a commit that stands and holds a deletion has had its C, or the lone C of its late commit, confirmed
     // before it returned. A late commit that failed confirmed nothing and removes nothing. The deletions that were written out early are not read
@@ -67,7 +67,7 @@ internal sealed partial class RepoTransaction
             return _owner.HasBackupPolicy;
 
         // An instance that is disposed removes nothing more.
-        if (!_owner.TryEnterRemoval())
+        if (!_owner.TryEnterActing())
             return false;
 
         try
@@ -99,7 +99,7 @@ internal sealed partial class RepoTransaction
         }
         finally
         {
-            _owner.ExitRemoval();
+            _owner.ExitActing();
         }
     }
 

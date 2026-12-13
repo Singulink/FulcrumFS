@@ -629,6 +629,30 @@ public sealed class RepoHousekeepingScheduleTests
         ShouldBeSpread(run.NextRunDue, h.Time.UtcNow, Interval);
     }
 
+    [TestMethod]
+    public async Task TouchedGroup_ThatARunCouldNotLookAt_MakesTheNextRunDueOneIntervalLater_AndNoRunOnceItsTouchIsGone()
+    {
+        await using var h = await RepoHousekeepingTestHarness.CreateAsync(schedule: RepoHousekeepingSchedule.Every(Interval));
+        var file = h.CreateFile();
+
+        h.Layout.Touched.TryCreate(TouchMarker.ForGroup(file)).ShouldBeTrue();
+        h.At(RepoHousekeepingStep.TouchedGroupTidying, () => throw new IOException("The group cannot be listed."));
+
+        await AdvanceAsync(h, Settling);
+        var first = h.Run.LastRun.ShouldNotBeNull();
+
+        (first.Outcome, first.Steps!.TouchedGroups.GroupsNotReached, first.ConsecutiveFailures).ShouldBe((RepoRunOutcome.Completed, 1, 0));
+        ShouldBeSpread(first.NextRunDue, h.Time.UtcNow, Interval);
+
+        // The next run looks at the group, removes the touch, and has nothing left that a run is due for.
+        await AdvanceAsync(h, first.NextRunDue!.Value - h.Time.UtcNow);
+        var second = h.Run.LastRun.ShouldNotBeNull();
+
+        second.ShouldNotBeSameAs(first);
+        second.Steps!.TouchedGroups.TouchesRemoved.ShouldBe(1);
+        second.NextRunDue.ShouldBeNull();
+    }
+
     // The settling time, and removal at commit
 
     [TestMethod]

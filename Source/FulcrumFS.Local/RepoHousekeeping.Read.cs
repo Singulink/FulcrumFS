@@ -149,10 +149,10 @@ internal sealed partial class RepoHousekeeping
 
         StepHook?.Invoke(RepoHousekeepingStep.ClosedSegmentFlushed, null);
 
-        // 3.4. The directory of the waiting files, which holds one name for each day. The cut-off is the one that was worked out before the
-        //      cut, and it is applied to these names before any day folder is opened.
-        //
-        // SEAM (the plan's 7.1 step 3 and 7.5, slice B6): the touches are listed here.
+        // 3.4. The touches, which step 7 acts on, and the directory of the waiting files, which holds one name for each day. The cut-off is the
+        //      one that was worked out before the cut, and it is applied to these names before any day folder is opened.
+        ListTouches();
+
         _days.Clear();
         _directory.ListWaitingDays(_days);
         _days.Sort();

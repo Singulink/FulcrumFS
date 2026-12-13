@@ -39,15 +39,16 @@ namespace FulcrumFS;
 /// <para>
 /// <b>Not raised here yet,</b> each with its seam: the
 /// corruption that a fetch, an add, a rollback or a variant operation finds itself in a group, which is the call's own (the change-over of the
-/// public types: the internal add and rollback find none); and an event of other background work, such as an apply (phase 3), whose handler's
-/// exception is listed in the next run's result as one of a dispose is.</para>
+/// public types: the internal add and rollback find none, and the internal variant operations leave theirs where they find it, see
+/// <see cref="RepoVariants"/>); and an event of other background work, such as an apply (phase 3), whose handler's exception is listed in the next
+/// run's result as one of a dispose is.</para>
 /// <para>
 /// <b>The change-over of the public types</b> sets each handler property once, to a delegate that raises the public event with the repository as
 /// its sender, and calls <see cref="RaiseQueued"/> at the end of each operation of the public repository that is not built here: the open, a
-/// fetch, a variant operation and a policy call. SEAM (the change-over of the public types): for the events whose exceptions are caught here,
-/// which are what is queued and the report of a run, that delegate should call each subscriber of the public event in turn
-/// (<see cref="Delegate.EnumerateInvocationList{TDelegate}"/>) and catch for each, so that a subscriber that throws does not keep the event from
-/// the subscribers after it.</para>
+/// fetch and a policy call. A variant operation calls it itself (see <see cref="RepoVariants"/>). SEAM (the change-over of the public types): for
+/// the events whose exceptions are caught here, which are what is queued and the report of a run, that delegate should call each subscriber of the
+/// public event in turn (<see cref="Delegate.EnumerateInvocationList{TDelegate}"/>) and catch for each, so that a subscriber that throws does not
+/// keep the event from the subscribers after it.</para>
 /// </remarks>
 internal sealed class RepoEvents
 {

@@ -500,8 +500,15 @@ internal sealed partial class RepoHousekeeping
         if (_lostFlagged.Count > 0)
             due = Math.Min(due, oneInterval);
 
-        // SEAM (the plan's 7.7 and 7.5, slice B6): touches, and variant operations, which make a run due by rule 1 as a line does.
-        //
+        // Touches that the run left: a group that kept a leftover, a group that it could not look at, a touch that it could not remove, and a
+        // touched directory that it could not list: one interval later, as other work that a run can only try again. The touches of a file that
+        // is still being added wait for the end of its add, which makes a run due by rule 1, as a variant operation does when it writes a touch.
+        if (result.Steps is { TouchedGroups: var touched } &&
+            (touched.GroupsLeftForNextRun > 0 || touched.GroupsNotReached > 0 || touched.TouchesNotRemoved > 0 || touched.ListingError is not null))
+        {
+            due = Math.Min(due, oneInterval);
+        }
+
         // SEAM (the plan's 7.7 and 10.5, phase 3): while a policy is attached, at the latest one day later, for the trim.
 
         // Deletions that wait in day folders, by the removal rule.

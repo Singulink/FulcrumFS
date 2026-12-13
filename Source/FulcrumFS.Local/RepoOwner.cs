@@ -145,9 +145,10 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     // Cancelled when the instance is disposed, which is the only thing that stops a take.
     private readonly CancellationTokenSource _lifetime = new();
 
-    // The removals at commit that are under way, and what a dispose that found one waits for. Both under _sync.
-    private int _removals;
-    private TaskCompletionSource? _removalsReturned;
+    // What acts by path outside a run and is under way (a removal at commit, the locked step of a variant operation), and what a dispose that
+    // found one waits for. Both under _sync.
+    private int _acting;
+    private TaskCompletionSource? _actingReturned;
 
     // What is queued for an operation to raise, under its own lock, which is held for a few instructions and never across a call out: the reports of a
     // file, one for each file and kind however often it is reported, and the notices of session starts, which have a place of their own so that
@@ -678,13 +679,14 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
 
         // A removal at commit that is under way stops before its next group: its wait for the policy lock ends with the instance, and the session
         // that it acts in has just ended. The group that it is on is waited for, as far as the usual access wait goes, so that nothing is moved
-        // once the lock is free. A volume that does not answer for longer is the one case that is not waited out.
+        // once the lock is free. So is the locked step of a variant operation, which is short. A volume that does not answer for longer is the one
+        // case that is not waited out.
         Task? removals = null;
 
         lock (_sync)
         {
-            if (_removals > 0)
-                removals = (_removalsReturned = new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            if (_acting > 0)
+                removals = (_actingReturned = new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
         }
 
         if (removals is not null)
@@ -708,28 +710,29 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     }
 
     /// <summary>
-    /// Notes that a commit starts its removal at commit, which a dispose waits for before it gives the lock up. Every call that returns
-    /// <see langword="true"/> is followed by one of <see cref="ExitRemoval"/>.
+    /// Notes that something which acts by path outside a run starts: a commit's removal at commit, or the locked step of a variant operation. A
+    /// dispose waits for it before it gives the lock up, so that nothing is changed by path once the lock is free. Every call that returns
+    /// <see langword="true"/> is followed by one of <see cref="ExitActing"/>.
     /// </summary>
-    /// <returns><see langword="false"/> if the instance is disposed: the commit then removes nothing.</returns>
-    internal bool TryEnterRemoval()
+    /// <returns><see langword="false"/> if the instance is disposed: the caller then changes nothing.</returns>
+    internal bool TryEnterActing()
     {
         lock (_sync)
         {
             if (_isDisposed)
                 return false;
 
-            _removals++;
+            _acting++;
             return true;
         }
     }
 
-    internal void ExitRemoval()
+    internal void ExitActing()
     {
         TaskCompletionSource? returned;
 
         lock (_sync)
-            returned = --_removals is 0 ? _removalsReturned : null;
+            returned = --_acting is 0 ? _actingReturned : null;
 
         returned?.TrySetResult();
     }

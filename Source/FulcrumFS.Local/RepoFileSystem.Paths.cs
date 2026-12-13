@@ -96,7 +96,21 @@ partial class RepoFileSystem
         if (markerFile.Extension != FileRepoPaths.RebaseMarkerExtension)
             return false;
 
-        var name = markerFile.NameWithoutExtension.AsSpan();
+        return TryParseRebaseMarkerName(markerFile.NameWithoutExtension, out sourceVariantId, out chosenVariantId);
+    }
+
+    /// <summary>
+    /// Attempts to parse the name of a rebase marker without its extension, <c>{sourceVariantId}.{chosenVariantId}</c>. Format version 3 reads the
+    /// rebase markers that a version 2 retirement left by this, so that both read a name alike.
+    /// </summary>
+    public static bool TryParseRebaseMarkerName(
+        ReadOnlySpan<char> name,
+        [NotNullWhen(true)] out string? sourceVariantId,
+        [NotNullWhen(true)] out string? chosenVariantId)
+    {
+        sourceVariantId = null;
+        chosenVariantId = null;
+
         int dot = name.IndexOf('.');
         if (dot <= 0 || dot == name.Length - 1)
             return false;
@@ -134,7 +148,23 @@ partial class RepoFileSystem
         if (markerFile.Extension != FileRepoPaths.AliasMarkerExtension)
             return false;
 
-        var name = markerFile.NameWithoutExtension.AsSpan();
+        return TryParseAliasMarkerName(markerFile.NameWithoutExtension, out variantId, out sourceVariantId, out sourceExtension);
+    }
+
+    /// <summary>
+    /// Attempts to parse the name of an alias marker without its extension, <c>{variantId}.{sourceVariantId}.{sourceExt}</c>, as
+    /// <see cref="TryParseAliasMarker"/> does. Format version 3 reads the aliases of a group by this, so that both versions read a name alike.
+    /// </summary>
+    public static bool TryParseAliasMarkerName(
+        ReadOnlySpan<char> name,
+        [NotNullWhen(true)] out string? variantId,
+        out string? sourceVariantId,
+        [NotNullWhen(true)] out string? sourceExtension)
+    {
+        variantId = null;
+        sourceVariantId = null;
+        sourceExtension = null;
+
         int firstDot = name.IndexOf('.');
         if (firstDot <= 0)
             return false;

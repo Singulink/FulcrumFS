@@ -206,11 +206,34 @@ internal enum RepoHousekeepingStep
     /// The consume step is done.
     /// </summary>
     Consumed,
+
+    /// <summary>
+    /// The touches have been listed: in a run that cuts after the flush of the closed segment and before the waiting files are listed, and in a run
+    /// that makes no cut at the start of step 7. Nothing has been tidied yet.
+    /// </summary>
+    TouchesListed,
+
+    /// <summary>
+    /// The group of a touched file is about to be tidied, under the file's lock. Raised with the file ID. An <see cref="IOException"/> thrown from
+    /// the hook is taken for a group that could not be looked at.
+    /// </summary>
+    TouchedGroupTidying,
+
+    /// <summary>
+    /// A listed touch is about to be removed. Raised with its name.
+    /// </summary>
+    TouchRemoving,
+
+    /// <summary>
+    /// Step 7 is done: every touched group of the listing has been dealt with.
+    /// </summary>
+    TouchedGroupsTidied,
 }
 
 /// <summary>
 /// The steps of a housekeeping run in a format version 3 repository while no backup policy is attached: the first step, the resolution of the
-/// lost files, the cut and the reading, the deletions, and the consume step (the plan's 7.1, steps 1 to 4 and 6, with 5.6, 7.3 and 7.4).
+/// lost files, the cut and the reading, the deletions, the consume step and the touched groups (the plan's 7.1, steps 1 to 4, 6 and 7, with
+/// 5.6, 7.3, 7.4 and 7.5).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -242,7 +265,11 @@ internal enum RepoHousekeepingStep
 /// <item><b>Consume,</b> in the plan's order: the carry is finished and flushed; the lost files and waiting files are flushed and moved into
 /// place; ownership is confirmed; the carry is moved into place; ownership is confirmed again; and then the input, the waiting files that
 /// were carried out and the lost files of late commits are deleted, and last the flagged lost files whose files have all gone.</item>
-/// <item>Touched groups. Not built: it is slice B6.</item>
+/// <item><b>Touched groups</b> (the plan's 7.5). The touches are listed with the waiting files in the third step, and in a run that makes no cut
+/// at the start of this step; a touch written after the listing is for the next run. A touch on a group that the deletion step left stuck or
+/// retained is removed there. For each other file with touches the group is tidied under the file's lock alone (see <see cref="RepoGroupTidy"/>),
+/// the listed touches are removed, and a group that keeps a leftover gets the touch of the group, so that the next run tidies it again. A run
+/// that listed no touch makes no check of ownership before this step, since it does nothing by path in it.</item>
 /// </list>
 /// <para>
 /// <b>What a run does with a transaction of its input</b> is decided from the transaction's state lines, by the table of the plan's 7.1 (see
@@ -676,8 +703,12 @@ internal sealed partial class RepoHousekeeping
             if (_lostFlagged.Count > 0 && (!ConfirmOwnership() || !DeleteFlaggedLostFiles()))
                 return GetEndedOutcome(session, result);
 
-            // SEAM (the plan's 7.1 step 7 and 7.5, slice B6): the touches are listed and the touched groups tidied by a run that makes no cut
-            // too.
+            // 7. Touched groups, which a run that makes no cut tidies too: it lists the touches here.
+            ListTouches();
+
+            if (!await TidyTouchedGroupsAsync().ConfigureAwait(false))
+                return GetEndedOutcome(session, result);
+
             return RepoRunStepsOutcome.Completed;
         }
 
@@ -719,7 +750,9 @@ internal sealed partial class RepoHousekeeping
 
         StepHook?.Invoke(RepoHousekeepingStep.Consumed, null);
 
-        // SEAM (the plan's 7.1 step 7 and 7.5, slice B6): touched groups.
+        // 7. Touched groups, from the listing of the third step.
+        if (!await TidyTouchedGroupsAsync().ConfigureAwait(false))
+            return GetEndedOutcome(session, result);
 
         return RepoRunStepsOutcome.Completed;
     }
@@ -941,5 +974,7 @@ internal sealed partial class RepoHousekeeping
         _cancellationToken = default;
         _callerToken = default;
         _session = null!;
+
+        EndTouchedGroups();
     }
 }
