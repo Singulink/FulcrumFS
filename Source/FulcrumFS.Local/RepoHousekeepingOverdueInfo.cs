@@ -1,10 +1,8 @@
 namespace FulcrumFS;
 
-// SEAM (the version 3 FileRepo class): the summary names the repository's HousekeepingOverdue event in prose. It refers to the event by cref once that
-// exists.
-
 /// <summary>
-/// Describes the warning that the housekeeping of a repository is overdue, which the repository's <c>HousekeepingOverdue</c> event reports.
+/// Describes the warning that the housekeeping of a repository is overdue, which the repository's <see cref="FileRepo.HousekeepingOverdue"/> event
+/// reports.
 /// </summary>
 /// <remarks>
 /// Every repository needs housekeeping runs, also one that only adds files: the journal keeps the records of every transaction until a run consumes

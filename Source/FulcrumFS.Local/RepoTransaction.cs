@@ -62,7 +62,7 @@ namespace FulcrumFS;
 /// transaction and a dispose of the owner are not refused there, and a delegate that makes one has what is queued raised inside it, while the
 /// commit holds this transaction's lock.</para>
 /// <para>
-/// Internal until the change-over of the public types.</para>
+/// Internal: <see cref="FileRepoTransaction"/> is the public transaction, built on this one.</para>
 /// </remarks>
 internal sealed partial class RepoTransaction : IAsyncDisposable
 {
@@ -231,7 +231,7 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
         }
         finally
         {
-            // SEAM (the change-over of the public types): corruption that a rollback found itself would be its own event, raised after this.
+            // SEAM (slice A4.6): corruption that a rollback found itself would be its own event, raised after this.
             _owner.Events.RaiseQueued();
         }
     }
@@ -284,7 +284,7 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
             _sync.Release();
         }
 
-        // Never throws. SEAM (the change-over of the public types): corruption that the rollback of a dispose found itself is caught here too.
+        // Never throws. SEAM (slice A4.6): corruption that the rollback of a dispose found itself is caught here too.
         _owner.Events.RaiseQueued();
     }
 

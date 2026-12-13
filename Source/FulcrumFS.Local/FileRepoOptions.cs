@@ -5,17 +5,16 @@ namespace FulcrumFS;
 
 #pragma warning disable SA1513 // Closing brace should be followed by blank line
 
-// SEAM (the version 3 FileRepo class): the docs of this class name the repository instance, its constructor, its opening, its housekeeping call and
-// its read-only entry points in prose. They refer to FileRepo, FileRepo.RunHousekeepingAsync and FileRepo.OpenReadOnly by cref once those exist, here
-// and at the members below that carry a SEAM line of their own.
+// SEAM (slice A4.10): the docs of this class name the read-only entry points in prose. They refer to FileRepo.OpenReadOnly and the read-only
+// registration with a service container by cref once those exist, here and at ReadOnly below.
 
 /// <summary>
-/// Represents configuration options for a file repository.
+/// Represents configuration options for a <see cref="FileRepo"/>.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The repository checks the options (see <see cref="Validate"/>) and freezes them when it is constructed, after which they can't be changed, and their
-/// setters throw an <see cref="InvalidOperationException"/>.</para>
+/// The repository checks the options (see <see cref="Validate"/>) and freezes them when it is constructed (see
+/// <see cref="FileRepo(FileRepoOptions)"/>), after which they can't be changed, and their setters throw an <see cref="InvalidOperationException"/>.</para>
 /// <para>
 /// <see cref="BaseDirectory"/>, <see cref="MinimumFormatVersion"/> and <see cref="DeletedFileRemoval"/> are <see langword="required"/> and have no default.
 /// The compiler requires them when the options are created in code, but not when they are bound from a configuration, so they read as not set until they
@@ -107,8 +106,6 @@ public sealed class FileRepoOptions
         }
     }
 
-    // SEAM (the version 3 FileRepo class): "when the repository is opened" refers to the open methods of FileRepo once they exist.
-
     /// <summary>
     /// Gets or sets the lowest format version the repository has once it is opened: <see cref="RepoFormatVersion.Version3"/> or
     /// <see cref="RepoFormatVersion.Latest"/>. Must be set unless <see cref="ReadOnly"/> is set: there is no default, because the choice lets this library
@@ -117,7 +114,9 @@ public sealed class FileRepoOptions
     /// <remarks>
     /// <para>
     /// A new repository is created at format version 3. A repository of format version 1 or 2, which FulcrumFS 1.x and 2.x write, is upgraded to format
-    /// version 3 in place when it is opened, under its lock and before any operation runs. <b>The upgrade cannot be undone:</b> FulcrumFS 2.x cannot open
+    /// version 3 in place when it is opened, by <see cref="FileRepo.EnsureCreatedAsync(CancellationToken)"/>,
+    /// <see cref="FileRepo.EnsureInitializedAsync(CancellationToken)"/> or the first operation, under its lock and before any operation runs.
+    /// <b>The upgrade cannot be undone:</b> FulcrumFS 2.x cannot open
     /// the repository afterwards, not even read-only. Take a snapshot of its volume first, and stop every process that uses the repository with FulcrumFS
     /// 2.x. An upgrade that was interrupted is carried on the next time the repository is opened.</para>
     /// <para>
@@ -149,9 +148,10 @@ public sealed class FileRepoOptions
         }
     }
 
-    // SEAM (the version 3 FileRepo class): the read-only entry points, FileRepo.OpenReadOnly and the read-only registration with a service container, are
-    // named here by cref once they exist. What the remarks say of a read-only instance is the specification of the slice that builds it, which checks
-    // each sentence against what it built: above all that enumerating a repository of format version 2 throws a NotSupportedException.
+    // SEAM (slice A4.10): the read-only entry points, FileRepo.OpenReadOnly and the read-only registration with a service container, are named here by
+    // cref once they exist. What the remarks say of a read-only instance is the specification of the slice that builds it, which checks each sentence
+    // against what it built: above all that enumerating a repository of format version 2 throws a NotSupportedException. Until then the repository's
+    // constructor refuses this option with a NotSupportedException.
 
     /// <summary>
     /// Gets or sets a value indicating whether the repository is opened read-only. Default is <see langword="false"/>.
@@ -237,8 +237,6 @@ public sealed class FileRepoOptions
         }
     }
 
-    // SEAM (the version 3 FileRepo class): "runs housekeeping itself" refers to FileRepo.RunHousekeepingAsync once it exists.
-
     /// <summary>
     /// Gets or sets when the repository runs its housekeeping. Default is every 15 minutes (<see cref="HousekeepingSchedule.Every(TimeSpan)"/>).
     /// </summary>
@@ -247,7 +245,8 @@ public sealed class FileRepoOptions
     /// A housekeeping run consumes the records that transactions leave, removes deleted files as <see cref="DeletedFileRemoval"/> says, and resolves
     /// indeterminate files through <see cref="IndeterminateFileResolver"/>. Every repository needs runs. Under the default the repository makes its own
     /// runs in the background while it is open, when something is due and not more often than the interval as a rule; under
-    /// <see cref="HousekeepingSchedule.Manual"/> the application runs housekeeping itself. See <see cref="HousekeepingSchedule"/>.</para>
+    /// <see cref="HousekeepingSchedule.Manual"/> the application runs housekeeping itself (see <see cref="FileRepo.RunHousekeepingAsync(CancellationToken)"/>).
+    /// See <see cref="HousekeepingSchedule"/>.</para>
     /// <para>
     /// Choose <see cref="HousekeepingSchedule.Manual"/> for a host with many repositories or with its own housekeeping job, for a process that lives for
     /// less than a minute and runs housekeeping itself before it exits, and for a test that checks what is on disk.</para>

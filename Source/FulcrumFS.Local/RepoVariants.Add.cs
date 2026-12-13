@@ -31,8 +31,8 @@ internal sealed partial class RepoVariants
     /// alias is given by the data file it resolves to.</returns>
     /// <remarks>
     /// <para>
-    /// SEAM (the change-over of the public types): the public add of a variant, in its three forms, takes this documentation over, the limit of 100
-    /// characters on the ID of the variant and of each variant that its pipeline declares with it.</para>
+    /// SEAM (slice A4.7): the public add of a variant, in its three forms, takes this documentation over, the limit of 100 characters on the ID of the
+    /// variant and of each variant that its pipeline declares with it (which <see cref="IFileRepo"/> states already).</para>
     /// <para>
     /// In order:</para>
     /// <list type="number">

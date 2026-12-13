@@ -64,7 +64,7 @@ internal enum RepoUpgradeEntryKind
 /// An upgrade is made by the take of the repository lock, before the session starts, and can be carried on by the takes that follow (see
 /// <see cref="IsComplete"/>). The counts are those of one take: what it converted. Over several takes the counts add up.</para>
 /// <para>
-/// SEAM (the change-over of the public types): this is what the public repository surfaces of an upgrade. The owner hands it on with the session
+/// SEAM (slice A4.9): this is what the public repository surfaces of an upgrade. The owner hands it on with the session
 /// start that followed the upgrade (<see cref="RepoSessionStart.Upgrade"/>), which the events raise (<see cref="RepoEvents.RepositoryUpgraded"/>),
 /// and a dry run returns it (<see cref="RepoUpgrade.DryRun"/>). A journal that failed validation is reported as damaged in the way every other
 /// damaged file of the journal is (<see cref="RepoOwnerNoticeKind.DamagedCleanupJournal"/>).</para>

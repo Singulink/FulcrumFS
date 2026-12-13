@@ -39,7 +39,7 @@ namespace FulcrumFS;
 /// <see cref="AggregateException"/>.</para>
 /// <para>
 /// <b>What the handlers are told</b> is the public info of each event, made here from what the owner found, so that the public repository has only
-/// to hand it on (see the seam below): <see cref="RepoCorruptionInfo"/>, <see cref="RepoTransactionCompletionFailureInfo"/>,
+/// to hand it on (see below): <see cref="RepoCorruptionInfo"/>, <see cref="RepoTransactionCompletionFailureInfo"/>,
 /// <see cref="RepoSessionRestartInfo"/>, <see cref="RepoUnresolvedFilesInfo"/>, <see cref="RepoHousekeepingOverdueInfo"/> and
 /// <see cref="FileRepoRunResult"/>. Info is made only for a handler that is set, but for the warning about indeterminate files, which a count makes
 /// when it is made (see <see cref="NoteLostFiles"/>), the info of an overdue housekeeping, which the session start or the schedule that finds it
@@ -53,12 +53,13 @@ namespace FulcrumFS;
 /// internal rollback finds none, see <see cref="RepoTransaction"/>); and an event of other background work, such as an apply (phase 3), whose
 /// handler's exception is listed in the next run's result as one of a dispose is.</para>
 /// <para>
-/// <b>The version 3 public repository</b> turns each handler property into its public event, a <see cref="RepoEventHandler{TRepository, TInfo}"/>
-/// with the repository as its sender and the info above, and calls <see cref="RaiseQueued"/> at the end of each operation of the public
-/// repository that is not built here: the open, a fetch and a policy call. A variant operation calls it itself (see <see cref="RepoVariants"/>).
-/// SEAM (the version 3 FileRepo class): the public event is a delegate that may combine several subscribers of its own, and each of them is to be
-/// called on its own as well, with what each throws caught or thrown here as one exception each: so the public delegate is to be called through
-/// the overload of <see cref="RepoEventInvoker"/> that takes a delegate of any type.</para>
+/// <b>The public events</b> are those of the repository whose owner this is (<see cref="Repository"/>): each handler property is raised together with
+/// the public event of the same name on <see cref="FileRepo"/>, a <see cref="RepoEventHandler{TRepository, TInfo}"/> with the repository as its
+/// sender and the info above. The subscribers of the handler property are called first and those of the event after them, each on its own, with what
+/// each throws caught or thrown here as one exception each (see <see cref="RepoEventInvoker"/>); info is made if either has a subscriber. The tests of
+/// the owner set the handler properties and have no repository, and the repository sets none of them. The repository calls
+/// <see cref="RaiseQueued"/> at the end of each of its operations that is not built here: the open, a fetch, an enumeration and a policy call. A variant operation
+/// calls it itself (see <see cref="RepoVariants"/>).</para>
 /// </remarks>
 internal sealed class RepoEvents
 {
@@ -104,6 +105,13 @@ internal sealed class RepoEvents
     }
 
     /// <summary>
+    /// Gets or sets the public repository whose owner this is, whose public events are raised beside the handler properties, or
+    /// <see langword="null"/> for an owner that the tests drive without one. The repository sets it once, in its constructor, before anything can be
+    /// raised.
+    /// </summary>
+    internal FileRepo? Repository { get; set; }
+
+    /// <summary>
     /// Gets or sets the handler of the completion of a commit that failed: its late commit, which is tried once, failed at the take of the lock, at
     /// the append of its line or at its confirmation (the plan's 15.1 rule 7). It is told the ID of the transaction and the failure (see
     /// <see cref="RepoTransactionCompletionFailureInfo"/>). The commit stands: the database holds it, and the transaction stays lost until it is
@@ -147,10 +155,11 @@ internal sealed class RepoEvents
     /// upgraded or carried an upgrade on, before the events of that session start, the first session's included.
     /// </summary>
     /// <remarks>
-    /// SEAM (the change-over of the public types): what the public repository surfaces of it, which is at least whether the upgrade is complete,
-    /// the entries it left or converted and could not take out, which keep the upgrade unfinished, and the leftovers directory with what was set
-    /// aside in it (see <see cref="RepoUpgradeResult.LeftoversDirectory"/> and <see cref="RepoUpgradeResult.SetAside"/>). The damaged committed
-    /// journals are reported through <see cref="CorruptionDetected"/> as well, as their own notices.
+    /// SEAM (slice A4.9): the public event of the repository, <c>FileRepo.RepositoryUpgraded</c>, which is raised beside this property as the other
+    /// public events are (see <see cref="Repository"/>), and what it surfaces of the upgrade, which is at least whether the upgrade is complete, the
+    /// entries it left or converted and could not take out, which keep the upgrade unfinished, and the leftovers directory with what was set aside in
+    /// it (see <see cref="RepoUpgradeResult.LeftoversDirectory"/> and <see cref="RepoUpgradeResult.SetAside"/>). The damaged committed journals are
+    /// reported through <see cref="CorruptionDetected"/> as well, as their own notices.
     /// </remarks>
     public Action<RepoUpgradeResult>? RepositoryUpgraded { get; set; }
 
@@ -211,6 +220,9 @@ internal sealed class RepoEvents
                 return _waiting?.Count ?? 0;
         }
     }
+
+    // Whether the corruption event has a subscriber, as a handler property or on the public repository, which is when its info is made.
+    private bool HasCorruptionSubscriber => CorruptionDetected is not null || Repository?.CorruptionDetectedHandler is not null;
 
     /// <summary>
     /// Notes a count of the lost files, where it is made: a session start, inside the take, and a run, inside its steps, which exclude each other,
@@ -307,11 +319,18 @@ internal sealed class RepoEvents
     /// </summary>
     public void RaiseTransactionCompletionFailed(JournalTransactionId transactionId, Exception error)
     {
-        if (TransactionCompletionFailed is not { } handler)
+        var handler = TransactionCompletionFailed;
+        var repository = Repository;
+        var publicHandler = repository?.TransactionCompletionFailedHandler;
+
+        if (handler is null && publicHandler is null)
             return;
 
+        var info = new RepoTransactionCompletionFailureInfo(transactionId.ToString(), error);
         List<Exception>? thrown = null;
-        RepoEventInvoker.InvokeEach(handler, new RepoTransactionCompletionFailureInfo(transactionId.ToString(), error), ref thrown);
+
+        RepoEventInvoker.InvokeEach(handler, info, ref thrown);
+        RepoEventInvoker.InvokeEach<IFileRepo, RepoTransactionCompletionFailureInfo>(publicHandler, repository!, info, ref thrown);
         RepoEventInvoker.ThrowIfAny(thrown);
     }
 
@@ -348,13 +367,13 @@ internal sealed class RepoEvents
             return;
         }
 
-        if (CorruptionDetected is not { } handler)
+        if (!HasCorruptionSubscriber)
             return;
 
         List<Exception>? thrown = null;
 
         for (int i = 0; i < damage.Count; i++)
-            RepoEventInvoker.InvokeEach(handler, damage[i].ToCorruptionInfo(), ref thrown);
+            InvokeCorruptionDetected(damage[i].ToCorruptionInfo(), ref thrown);
 
         if (isCallFailing)
         {
@@ -395,8 +414,29 @@ internal sealed class RepoEvents
         List<Exception>? fromReport = null;
         RepoEventInvoker.InvokeEach(HousekeepingRunCompleted, result, ref fromReport);
 
+        if (Repository is { } repository)
+            RepoEventInvoker.InvokeEach(repository.HousekeepingRunCompletedHandler, repository, result, ref fromReport);
+
         if (fromReport is not null)
             AddWaiting(fromReport);
+    }
+
+    // The subscribers of the handler property and then those of the public event, each on its own.
+    private void InvokeCorruptionDetected(RepoCorruptionInfo info, ref List<Exception>? thrown)
+    {
+        RepoEventInvoker.InvokeEach(CorruptionDetected, info, ref thrown);
+
+        if (Repository is { } repository)
+            RepoEventInvoker.InvokeEach<IReadOnlyFileRepo, RepoCorruptionInfo>(repository.CorruptionDetectedHandler, repository, info, ref thrown);
+    }
+
+    // The subscribers of the overdue housekeeping: the handler property's, and then the public event's, each on its own.
+    private void InvokeHousekeepingOverdue(RepoHousekeepingOverdueInfo info, ref List<Exception>? thrown)
+    {
+        RepoEventInvoker.InvokeEach(HousekeepingOverdue, info, ref thrown);
+
+        if (Repository is { } repository)
+            RepoEventInvoker.InvokeEach(repository.HousekeepingOverdueHandler, repository, info, ref thrown);
     }
 
     // The exceptions that waited and those of a run's own raising, in that order, as one list.
@@ -421,9 +461,9 @@ internal sealed class RepoEvents
             if (notice.SessionStart is { } sessionStart)
                 RaiseSessionStart(sessionStart, ref thrown);
             else if (notice.Overdue is { } overdue)
-                RepoEventInvoker.InvokeEach(HousekeepingOverdue, overdue, ref thrown);
-            else if (CorruptionDetected is { } handler)
-                RepoEventInvoker.InvokeEach(handler, notice.ToCorruptionInfo(), ref thrown);
+                InvokeHousekeepingOverdue(overdue, ref thrown);
+            else if (HasCorruptionSubscriber)
+                InvokeCorruptionDetected(notice.ToCorruptionInfo(), ref thrown);
         }
     }
 
@@ -433,13 +473,24 @@ internal sealed class RepoEvents
         if (sessionStart.Upgrade is { } upgrade)
             RepoEventInvoker.InvokeEach(RepositoryUpgraded, upgrade, ref thrown);
 
-        if (!sessionStart.IsFirstSession && SessionRestarted is { } handler)
-            RepoEventInvoker.InvokeEach(handler, RepoSessionRestartInfo.FromSessionStart(sessionStart), ref thrown);
+        if (!sessionStart.IsFirstSession)
+        {
+            var repository = Repository;
+            var publicHandler = repository?.SessionRestartedHandler;
+
+            if (SessionRestarted is not null || publicHandler is not null)
+            {
+                var info = RepoSessionRestartInfo.FromSessionStart(sessionStart);
+
+                RepoEventInvoker.InvokeEach(SessionRestarted, info, ref thrown);
+                RepoEventInvoker.InvokeEach(publicHandler, repository!, info, ref thrown);
+            }
+        }
 
         RaiseDueWarning(ref thrown);
 
         if (sessionStart.HousekeepingOverdue is { } overdue)
-            RepoEventInvoker.InvokeEach(HousekeepingOverdue, overdue, ref thrown);
+            InvokeHousekeepingOverdue(overdue, ref thrown);
     }
 
     // Raises the warning that a count of the lost files has made due, if one is and nothing has raised it. It is taken before the handler is
@@ -454,8 +505,13 @@ internal sealed class RepoEvents
             _dueWarning = null;
         }
 
-        if (due is { } warning)
-            RepoEventInvoker.InvokeEach(IndeterminateFilesUnresolved, warning, ref thrown);
+        if (due is not { } warning)
+            return;
+
+        RepoEventInvoker.InvokeEach(IndeterminateFilesUnresolved, warning, ref thrown);
+
+        if (Repository is { } repository)
+            RepoEventInvoker.InvokeEach(repository.IndeterminateFilesUnresolvedHandler, repository, warning, ref thrown);
     }
 
     private List<Exception>? TakeWaiting()

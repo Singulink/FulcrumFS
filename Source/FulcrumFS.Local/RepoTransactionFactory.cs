@@ -62,8 +62,7 @@ internal enum RepoTransactionStep
 /// generator of file IDs and the test hook.
 /// </summary>
 /// <remarks>
-/// The repository has one of these for its owner. It is internal until the change-over of the public types, when <see cref="LegacyFileRepo"/> hands out
-/// its transactions through it.
+/// The repository has one of these for its owner, and <see cref="FileRepo.BeginTransactionAsync"/> hands out its transactions through it.
 /// </remarks>
 internal sealed class RepoTransactionFactory
 {

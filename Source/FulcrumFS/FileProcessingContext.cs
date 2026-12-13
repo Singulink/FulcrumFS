@@ -92,7 +92,7 @@ public sealed class FileProcessingContext : IAsyncDisposable
     /// <param name="sourceFile">The source file. The context reads it but does not take ownership of it.</param>
     /// <param name="cancellationToken">A token that cancels the processing.</param>
     /// <remarks>
-    /// This constructor exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code. The implementation runs a pipeline on the
+    /// This constructor exists for <see cref="IFileRepo"/> implementations and is not meant for application code. The implementation runs a pipeline on the
     /// context with <see cref="FileProcessingPipeline.ExecuteAsync"/>, reads the result as the context's source and disposes the context when it no longer
     /// needs the result.
     /// </remarks>
@@ -129,7 +129,7 @@ public sealed class FileProcessingContext : IAsyncDisposable
     /// let the context dispose it.</param>
     /// <param name="cancellationToken">A token that cancels the processing.</param>
     /// <remarks>
-    /// This constructor exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code. The implementation runs a pipeline on the
+    /// This constructor exists for <see cref="IFileRepo"/> implementations and is not meant for application code. The implementation runs a pipeline on the
     /// context with <see cref="FileProcessingPipeline.ExecuteAsync"/>, reads the result as the context's source and disposes the context when it no longer
     /// needs the result.
     /// </remarks>
@@ -311,7 +311,7 @@ public sealed class FileProcessingContext : IAsyncDisposable
     /// disposed.
     /// </summary>
     /// <remarks>
-    /// This method exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code. It is used when the context's result is not a
+    /// This method exists for <see cref="IFileRepo"/> implementations and is not meant for application code. It is used when the context's result is not a
     /// data file but its working directory must outlive the pipeline: a source stream a processor left open on another file shares only reading and deletion,
     /// which would stop that file from being opened for the write access its flush to disk needs on Windows.
     /// </remarks>

@@ -348,7 +348,7 @@ internal sealed partial class RepoTransaction
     {
         Exception inner = result.Status switch
         {
-            RepoLockStatus.Disposed => new ObjectDisposedException(typeof(RepoOwner).FullName),
+            RepoLockStatus.Disposed => new ObjectDisposedException(RepoOwner.DisposedObjectName),
             RepoLockStatus.Failed when result.Error is { } failure => failure,
             _ => new TimeoutException("The operation timed out attempting to get I/O access to the repository.", result.Error),
         };

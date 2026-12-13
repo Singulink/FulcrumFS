@@ -1,7 +1,8 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// The settings of a <see cref="RepoHousekeeping"/>, which the repository takes from its own options at the change-over of the public types.
+/// The settings of a <see cref="RepoHousekeeping"/>. No public option sets them: a <see cref="FileRepo"/> runs on the defaults, and tests set
+/// them.
 /// </summary>
 internal sealed class RepoHousekeepingOptions
 {

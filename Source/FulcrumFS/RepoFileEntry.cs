@@ -1,7 +1,7 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// Describes a file group found by <see cref="ILegacyFileRepo.EnumerateFilesAsync(CancellationToken)"/>.
+/// Describes a file group found by <see cref="IReadOnlyFileRepo.EnumerateFilesAsync(CancellationToken)"/>.
 /// </summary>
 public sealed class RepoFileEntry
 {
@@ -13,7 +13,7 @@ public sealed class RepoFileEntry
     /// <param name="isPendingDeletion">The value of <see cref="IsPendingDeletion"/>.</param>
     /// <param name="isIndeterminate">The value of <see cref="IsIndeterminate"/>.</param>
     /// <remarks>
-    /// This constructor exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code.
+    /// This constructor exists for <see cref="IReadOnlyFileRepo"/> implementations and is not meant for application code.
     /// </remarks>
     /// <exception cref="ArgumentException">The <see cref="DateTime.Kind"/> of <paramref name="creationTimeUtc"/> is not <see cref="DateTimeKind.Utc"/>.
     /// </exception>
@@ -38,6 +38,9 @@ public sealed class RepoFileEntry
     /// Gets the creation time of the file group's directory in Coordinated Universal Time (UTC).
     /// </summary>
     public DateTime CreationTimeUtc { get; }
+
+    // SEAM (slice A4.8): the remarks of IsPendingDeletion and IsIndeterminate below describe what format version 2 reports (its delete modes,
+    // delete journals, staged transactions and cleaner); the version 3 enumeration rewrites them for what it reports, and its crefs with them.
 
     /// <summary>
     /// Gets a value indicating whether the file had been deleted and was waiting for a cleanup pass to physically remove it when the enumeration started.

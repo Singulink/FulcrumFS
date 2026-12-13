@@ -105,8 +105,8 @@ internal sealed record RepoGroupRead(
 /// plan's 8.1): a retirement, a tidy or the removal of the group can take the file away at any moment after the read, and only a handle that is
 /// already open goes on reading. The caller that fails to open the file reads it again once and goes by the second read: a file that is not there any
 /// more is not found, a variant that resolves to another data file is opened there, and one that resolves to the same path again fails with what
-/// the second open throws. SEAM (the change-over of the public types): the public open of a file and of a variant does that, and so does the file
-/// service of the plan's 8.2.</para>
+/// the second open throws. SEAM (slice A4.7): the public open of a file and of a variant does that, and so does the file service of the plan's 8.2.
+/// </para>
 /// <para>
 /// Thread-safe: each read lists into a listing of its own.</para>
 /// </remarks>

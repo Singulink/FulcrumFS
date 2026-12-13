@@ -37,7 +37,7 @@ public class FileProcessingPipeline : IFileProcessingPipelineProvider, IFileProc
     /// changes to the source file. Default is <see langword="false"/>.
     /// </summary>
     /// <remarks>
-    /// <para>This property only applies to variant pipelines (the top-level pipeline passed to a variant-add method on <see cref="ILegacyFileRepo"/>, or any nested
+    /// <para>This property only applies to variant pipelines (the top-level pipeline passed to a variant-add method on <see cref="IFileRepo"/>, or any nested
     /// entry in <see cref="Variants"/>). It has no effect on the main pipeline of a transaction add call; use
     /// <see cref="ThrowWhenMainSourceUnchanged"/> for that scenario.</para>
     /// <para>When this property is <see langword="true"/> and no processor in the pipeline reports changes, no data file is stored for the variant. Instead, a
@@ -98,7 +98,7 @@ public class FileProcessingPipeline : IFileProcessingPipelineProvider, IFileProc
     /// if any two variant IDs anywhere in the tree collide.
     /// </summary>
     /// <remarks>
-    /// This property exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code. An implementation reads it to learn every
+    /// This property exists for <see cref="IFileRepo"/> implementations and is not meant for application code. An implementation reads it to learn every
     /// variant ID the pipeline declares before it runs any of them.
     /// </remarks>
     /// <exception cref="ArgumentException">Two variants anywhere in the tree have the same variant ID.</exception>
@@ -173,7 +173,7 @@ public class FileProcessingPipeline : IFileProcessingPipelineProvider, IFileProc
     /// <see cref="ThrowWhenMainSourceUnchanged"/> applies; <see langword="false"/> if it is a variant pipeline, to which
     /// <see cref="AliasWhenVariantSourceUnchanged"/> applies.</param>
     /// <remarks>
-    /// This method exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code. When it returns, the implementation reads the
+    /// This method exists for <see cref="IFileRepo"/> implementations and is not meant for application code. When it returns, the implementation reads the
     /// result with <see cref="FileProcessingContext.GetSourceAsFileAsync"/> or <see cref="FileProcessingContext.GetSourceAsSeekableStreamAsync"/>.
     /// </remarks>
     /// <exception cref="FileSourceUnchangedException">No processor changed the source and the property that applies to the pipeline, as selected by

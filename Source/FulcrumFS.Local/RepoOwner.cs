@@ -331,6 +331,12 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     public bool IsDisposed => _isDisposed;
 
     /// <summary>
+    /// Gets the object name of the <see cref="ObjectDisposedException"/> that an operation over the instance throws once it is disposed: that of the
+    /// public repository whose owner this is, which is what the application disposed.
+    /// </summary>
+    internal static string DisposedObjectName => typeof(FileRepo).FullName!;
+
+    /// <summary>
     /// Gets a value indicating whether the caller is inside one of the own callbacks of the run that is inside its steps (see
     /// <see cref="RepoRun.CallOutAsync{TState, TResult}"/>): the callback of the removal rule for an external backup, or the resolver. The run waits for that
     /// callback, so a housekeeping call made from there throws, since it would wait for itself, and a dispose returns at once (the plan's 7.7 and

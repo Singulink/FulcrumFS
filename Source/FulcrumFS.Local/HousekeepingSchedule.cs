@@ -10,8 +10,9 @@ namespace FulcrumFS;
 /// only adds files: the records of every transaction stay until a run consumes them, and opening the repository reads what no run has consumed.</para>
 /// <para>
 /// Under <see cref="Every(TimeSpan)"/> the instance makes its own runs, which is the default with an interval of 15 minutes. Under
-/// <see cref="Manual"/> the application runs housekeeping itself. A process that lives for less than a minute never reaches a scheduled run: it
-/// runs housekeeping itself before it exits, or leaves housekeeping to a longer-lived owner of the repository.</para>
+/// <see cref="Manual"/> the application runs housekeeping itself, through <see cref="FileRepo.RunHousekeepingAsync(CancellationToken)"/>. A process
+/// that lives for less than a minute never reaches a scheduled run: it runs housekeeping itself before it exits, or leaves housekeeping to a
+/// longer-lived owner of the repository.</para>
 /// </remarks>
 public sealed class HousekeepingSchedule
 {
@@ -76,13 +77,11 @@ public sealed class HousekeepingSchedule
     // the interval as the shortest time between two scheduled runs are a commit under DeletedFileRemoval.AtCommit that left something it could not
     // remove, the lines that no run has consumed passing OverdueJournalLength, and a session start that left work: each makes a run due sooner,
     // with a floor of its own (SettlingTime).
-    //
-    // SEAM (the change-over of the public types): the docs name the housekeeping call in prose; they refer to FileRepo.RunHousekeepingAsync once
-    // it exists.
     private HousekeepingSchedule(TimeSpan? interval) => Interval = interval;
 
     /// <summary>
-    /// Gets the schedule under which the instance makes no housekeeping runs of its own: they are made only when the application runs housekeeping.
+    /// Gets the schedule under which the instance makes no housekeeping runs of its own: they are made only when the application runs housekeeping
+    /// (see <see cref="FileRepo.RunHousekeepingAsync(CancellationToken)"/>).
     /// </summary>
     /// <remarks>
     /// Choose it for a host with many repositories or with its own cleaning job, and for a test that asserts on what is on disk. The repository

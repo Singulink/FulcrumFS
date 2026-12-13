@@ -209,7 +209,7 @@ internal sealed partial class RepoTransaction
         }
         finally
         {
-            // SEAM (the change-over of the public types): corruption that the rollback found itself is the call's own event, raised after this.
+            // SEAM (slice A4.6): corruption that the rollback found itself is the call's own event, raised after this.
             _owner.Events.RaiseQueued();
         }
     }

@@ -1,11 +1,8 @@
 namespace FulcrumFS;
 
-// SEAM (the version 3 FileRepo class): the summary names the repository's SessionRestarted event in prose. It refers to the event by cref once that
-// exists.
-
 /// <summary>
-/// Describes a new session that a repository instance started after its session before had ended, which the repository's <c>SessionRestarted</c>
-/// event reports.
+/// Describes a new session that a repository instance started after its session before had ended, which the repository's
+/// <see cref="FileRepo.SessionRestarted"/> event reports.
 /// </summary>
 /// <remarks>
 /// <para>

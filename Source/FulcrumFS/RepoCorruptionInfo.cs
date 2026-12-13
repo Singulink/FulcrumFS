@@ -2,12 +2,9 @@ using Singulink.Enums;
 
 namespace FulcrumFS;
 
-// SEAM (the version 3 FileRepo class): the summary names the repository's CorruptionDetected event in prose. It refers to the event by cref once that
-// exists.
-
 /// <summary>
-/// Describes damage that a repository found, which its <c>CorruptionDetected</c> event reports: damage in the group of a file, or damage in a file of
-/// the repository's journal.
+/// Describes damage that a repository found, which its <see cref="IReadOnlyFileRepo.CorruptionDetected"/> event reports: damage in the group of a
+/// file, or damage in a file of the repository's journal.
 /// </summary>
 /// <remarks>
 /// Damage in the group of a file has the ID of that file in <see cref="FileId"/>, and <see cref="JournalFilePath"/> is <see langword="null"/>. Damage

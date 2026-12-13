@@ -88,8 +88,7 @@ internal enum RepoVariantStep
 /// <see cref="RepoEvents.RaiseOwnCorruption"/>): what a handler throws comes out of the operation if it succeeded, and is listed in the next run's
 /// result if it failed.</para>
 /// <para>
-/// The repository has one of these for its owner. It is internal until the change-over of the public types, when <see cref="LegacyFileRepo"/> puts its public
-/// variant methods on top of it. Thread-safe.</para>
+/// The repository has one of these for its owner, and <see cref="FileRepo"/> puts its public variant methods on top of it. Thread-safe.</para>
 /// </remarks>
 internal sealed partial class RepoVariants
 {
@@ -136,8 +135,9 @@ internal sealed partial class RepoVariants
     /// malformed or a dangling alias (see <see cref="ReadVariant"/>). Raises nothing.
     /// </summary>
     /// <remarks>
-    /// SEAM (the change-over of the public types): the public fetch of a variant reads through <see cref="RepoGroupReader"/> itself, and adds what
-    /// this leaves out: the implicit take of the lock, the events, queued and its own, and the exceptions of the public fetch.
+    /// SEAM (slice A4.7): the public fetch of a variant reads through <see cref="RepoGroupReader"/> itself, and adds what this leaves out: the
+    /// implicit take of the lock, the events, queued and its own, and the exceptions of the public fetch (see <see cref="FileRepo.EnsureOpenAsync"/>
+    /// and <see cref="FileRepo.EndOperation"/>).
     /// </remarks>
     /// <exception cref="RepoCorruptedException">The slot of the variant holds two entries.</exception>
     public RepoFileInfo? TryGetVariant(FileId fileId, string variantId)
@@ -201,7 +201,7 @@ internal sealed partial class RepoVariants
         while (true)
         {
             if (!_owner.TryEnterActing())
-                throw new ObjectDisposedException(typeof(RepoOwner).FullName);
+                throw new ObjectDisposedException(RepoOwner.DisposedObjectName);
 
             ValueTask<KeyLock<Guid>> pending;
 

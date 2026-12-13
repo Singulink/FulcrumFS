@@ -1,16 +1,13 @@
 namespace FulcrumFS;
 
-// SEAM (the version 3 FileRepo class): the docs of this class name the repository's housekeeping call, its LastRun property and its events
-// (HousekeepingRunCompleted, CorruptionDetected, TransactionCompletionFailed) in prose. They refer to FileRepo.RunHousekeepingAsync, FileRepo.LastRun
-// and the events by cref once those exist.
-
 /// <summary>
 /// Describes what one housekeeping run of a repository did and the state it left the repository in.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Every housekeeping run that starts has a result, whether it was called or scheduled and however it ended. The housekeeping call returns the result
-/// of its run, the repository keeps the result of its last run, and its <c>HousekeepingRunCompleted</c> event reports each result.</para>
+/// Every housekeeping run that starts has a result, whether it was called or scheduled and however it ended.
+/// <see cref="FileRepo.RunHousekeepingAsync(CancellationToken)"/> returns the result of its run, the repository keeps the result of its last run in
+/// <see cref="FileRepo.LastRun"/>, and its <see cref="FileRepo.HousekeepingRunCompleted"/> event reports each result.</para>
 /// <para>
 /// <b>A run that stopped part way</b> counts what it did up to there, except a run that ended as <see cref="FileRepoRunOutcome.Failed"/> with an
 /// exception that the library did not expect, which counts nothing of what its steps did. What the instance keeps track of itself, such as the lost
@@ -25,7 +22,7 @@ namespace FulcrumFS;
 /// deletions were recorded.</para>
 /// <para>
 /// The result does not change once the run has ended, except <see cref="EventHandlerExceptions"/>, which is filled after the run has raised the events
-/// of what it found and before the <c>HousekeepingRunCompleted</c> event is raised.</para>
+/// of what it found and before the <see cref="FileRepo.HousekeepingRunCompleted"/> event is raised.</para>
 /// </remarks>
 public sealed class FileRepoRunResult
 {
@@ -120,8 +117,8 @@ public sealed class FileRepoRunResult
     /// <item><see cref="DeletedFileRemoval.OnceBackedUp"/>: the start of the last backup that its callback answered, or the time of the run less
     /// the minimum age if that is earlier; <see langword="null"/> if the callback answered none, failed (see <see cref="RemovalCutoffFailure"/>),
     /// or was not asked because the run had nothing that a cut-off could remove.</item>
-    /// <item><see cref="DeletedFileRemoval.Manual"/>: the cut-off that the housekeeping call gave, or the time of the run if that is earlier;
-    /// <see langword="null"/> for a call that gave none and for a scheduled run.</item>
+    /// <item><see cref="DeletedFileRemoval.Manual"/>: the cut-off that <see cref="FileRepo.RunHousekeepingAsync(DateTimeOffset?, CancellationToken)"/>
+    /// gave, or the time of the run if that is earlier; <see langword="null"/> for a call that gave none and for a scheduled run.</item>
     /// <item><see cref="DeletedFileRemoval.AtCommit"/>: the run removes every deleted file it reads, whenever its deletion was recorded, and the
     /// cut-off is given as <see cref="StartedAt"/>. That time stands for "everything" and is not a bound: a deletion that was recorded after it, as
     /// one recorded in the same second or one recorded before the clock was set back, is removed too.</item>
@@ -268,14 +265,15 @@ public sealed class FileRepoRunResult
 
     /// <summary>
     /// Gets the number of commits that the repository could not record after their database commit had returned, since the previous result of the
-    /// instance was made; zero if there was none. The repository's <c>TransactionCompletionFailed</c> event reported each. Each such transaction
-    /// stays lost until the resolver has decided about its files.
+    /// instance was made; zero if there was none. The repository's <see cref="FileRepo.TransactionCompletionFailed"/> event reported each. Each such
+    /// transaction stays lost until the resolver has decided about its files.
     /// </summary>
     public long LateCommitsFailed { get; internal set; }
 
     /// <summary>
     /// Gets the number of lost files that the run found damaged; zero if it found none. No line of such a file is acted on as it stands: it stays,
-    /// and its transaction is resolved by its well-formed lines. The repository reports each through its <c>CorruptionDetected</c> event.
+    /// and its transaction is resolved by its well-formed lines. The repository reports each through its <see cref="FileRepo.CorruptionDetected"/>
+    /// event.
     /// </summary>
     public long DamagedLostFiles => Steps?.DamagedLostFiles ?? 0;
 
@@ -288,7 +286,7 @@ public sealed class FileRepoRunResult
     /// <summary>
     /// Gets the number of waiting files that were due and that the run found damaged; zero if it found none. None of their deletions was carried
     /// out as it stands: the files that their well-formed lines name were made indeterminate, as a new lost transaction. The repository reports
-    /// each through its <c>CorruptionDetected</c> event.
+    /// each through its <see cref="FileRepo.CorruptionDetected"/> event.
     /// </summary>
     public long DamagedWaitingFiles => Steps?.DamagedWaitingFiles ?? 0;
 
@@ -342,15 +340,16 @@ public sealed class FileRepoRunResult
     /// <remarks>
     /// <para>
     /// <b>What waits for a result.</b> An exception from a handler of an event that an operation of the application raised and that is not that
-    /// operation's own, of an event that a dispose raised, of the <c>HousekeepingRunCompleted</c> event of a run, and of the call's own event of a
-    /// call that failed with an exception of its own. It is listed in the next result to be filled after it was caught, with every other that waits,
-    /// so each exception is listed in exactly one result. The reports of two runs can overlap, so the next result to be filled is not always that of
-    /// the next run. At most 1,024 exceptions wait; more are dropped, and what waits when the instance is disposed is not listed.</para>
+    /// operation's own, of an event that a dispose raised, of the <see cref="FileRepo.HousekeepingRunCompleted"/> event of a run, and of the call's
+    /// own event of a call that failed with an exception of its own. It is listed in the next result to be filled after it was caught, with every
+    /// other that waits, so each exception is listed in exactly one result. The reports of two runs can overlap, so the next result to be filled is
+    /// not always that of the next run. At most 1,024 exceptions wait; more are dropped, and what waits when the instance is disposed is not listed.
+    /// </para>
     /// <para>
     /// <b>When it is filled.</b> After the run has raised the events of what it found and their handlers have returned, and before the
-    /// <c>HousekeepingRunCompleted</c> event is raised, so an exception from a handler of that event is listed in a later result. The callers of
-    /// the run, and the handlers of that event, always get it filled; the repository's last result can be read with it still empty while those
-    /// handlers run.</para>
+    /// <see cref="FileRepo.HousekeepingRunCompleted"/> event is raised, so an exception from a handler of that event is listed in a later result. The
+    /// callers of the run, and the handlers of that event, always get it filled; the repository's last result can be read with it still empty while
+    /// those handlers run.</para>
     /// </remarks>
     public IReadOnlyList<Exception> EventHandlerExceptions { get; internal set; } = [];
 }

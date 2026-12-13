@@ -1,11 +1,8 @@
 namespace FulcrumFS;
 
-// SEAM (the version 3 FileRepo class): the summary names the repository's TransactionCompletionFailed event in prose. It refers to the event by cref once that
-// exists.
-
 /// <summary>
 /// Describes a commit that the repository could not record after its database commit had returned, which the repository's
-/// <c>TransactionCompletionFailed</c> event reports.
+/// <see cref="IFileRepo.TransactionCompletionFailed"/> event reports.
 /// </summary>
 /// <remarks>
 /// <para>

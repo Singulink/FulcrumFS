@@ -15,8 +15,8 @@ namespace FulcrumFS;
 /// when it was upgraded, at the upgrade. Times are recorded to the second, and a deletion counts from the end of the second it was recorded in.</para>
 /// <para>
 /// <b>One setting governs every run of an instance,</b> scheduled or called. Only under <see cref="Manual"/> can the caller of a run give it a
-/// cut-off; anywhere else that call throws an <see cref="InvalidOperationException"/>, so that a schedule and the application's own calls never
-/// remove by two rules.</para>
+/// cut-off (see <see cref="FileRepo.RunHousekeepingAsync(DateTimeOffset?, CancellationToken)"/>); anywhere else that call throws an
+/// <see cref="InvalidOperationException"/>, so that a schedule and the application's own calls never remove by two rules.</para>
 /// <para>
 /// The setting applies to whole files. A variant that is deleted is removed by the call that deletes it, and what that call cannot remove by the
 /// next housekeeping run. Under a backup policy the setting removes nothing.</para>
@@ -34,9 +34,6 @@ public sealed class DeletedFileRemoval
     // The schedule works out from the rule when deletions that wait make a run due (see RepoHousekeeping): under After when the oldest becomes due,
     // under OnceBackedUp one interval later, and under Manual never, since no scheduled run can release them. Under AtCommit a commit that left
     // something it could not remove makes a run due at once.
-    //
-    // SEAM (the change-over of the public types): the docs name the housekeeping call in prose; they refer to FileRepo.RunHousekeepingAsync once
-    // it exists.
     private DeletedFileRemoval(
         DeletedFileRemovalKind kind, TimeSpan age = default, Func<CancellationToken, ValueTask<DateTimeOffset?>>? getLastBackupStart = null)
     {
@@ -59,7 +56,7 @@ public sealed class DeletedFileRemoval
     /// a transaction records its deletions in batches of about 1,000 as they are made, and its commit removes only the files of the last batch, which
     /// it has not recorded yet. A housekeeping run is then due at once, though not sooner than a minute after the last run, and removes what the
     /// commit left. With the housekeeping schedule set to <see cref="HousekeepingSchedule.Manual"/> those files stay until the application runs
-    /// housekeeping.</para>
+    /// housekeeping (see <see cref="FileRepo.RunHousekeepingAsync(CancellationToken)"/>).</para>
     /// </remarks>
     public static DeletedFileRemoval AtCommit { get; } = new(DeletedFileRemovalKind.AtCommit);
 
@@ -67,9 +64,10 @@ public sealed class DeletedFileRemoval
     /// Gets the setting under which only a housekeeping run that is called with a cut-off removes deleted files. Scheduled runs remove none.
     /// </summary>
     /// <remarks>
-    /// A run that is called without a cut-off, or with a cut-off of <see langword="null"/>, does everything else a run does and removes no deleted
-    /// file. Choose it when the application decides each time what may be removed, or keeps a backup policy attached and wants nothing removed outside
-    /// it. Deleted files stay in the repository until such a call is made.
+    /// A run is called with a cut-off through <see cref="FileRepo.RunHousekeepingAsync(DateTimeOffset?, CancellationToken)"/>. A run that is called
+    /// without a cut-off, or with a cut-off of <see langword="null"/>, does everything else a run does and removes no deleted file. Choose it when
+    /// the application decides each time what may be removed, or keeps a backup policy attached and wants nothing removed outside it. Deleted files
+    /// stay in the repository until such a call is made.
     /// </remarks>
     public static DeletedFileRemoval Manual { get; } = new(DeletedFileRemovalKind.Manual);
 

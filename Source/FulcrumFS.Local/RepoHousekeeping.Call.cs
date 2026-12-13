@@ -103,7 +103,8 @@ internal sealed partial class RepoHousekeeping
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        ObjectDisposedException.ThrowIf(_owner.IsDisposed, _owner);
+        if (_owner.IsDisposed)
+            throw new ObjectDisposedException(RepoOwner.DisposedObjectName);
 
         if (_removalRule.TakesCutOff)
             cutOff ??= RepoRunCutOff.None;
@@ -255,7 +256,7 @@ internal sealed partial class RepoHousekeeping
             }
 
             // Otherwise a called run that found the instance disposed before it entered its steps: its callers were waiting when the dispose came.
-            call.Completion.TrySetException(error ?? new ObjectDisposedException(_owner.GetType().FullName));
+            call.Completion.TrySetException(error ?? new ObjectDisposedException(RepoOwner.DisposedObjectName));
             return null;
         }
 

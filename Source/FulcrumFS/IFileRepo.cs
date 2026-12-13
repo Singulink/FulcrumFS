@@ -1,0 +1,211 @@
+namespace FulcrumFS;
+
+/// <summary>
+/// Represents a transactional file repository. Code written against this interface rather than the local <c>FileRepo</c> keeps working when another
+/// implementation, such as a repository served remotely, replaces the local directory one.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The interface covers everything an application does with a repository once it exists: transactions that add and delete main files, fetching files and
+/// variants, adding and retiring variants, enumeration, and the events that report failures and corruption. The read-only part is
+/// <see cref="IReadOnlyFileRepo"/>, which this interface inherits. Creating, configuring and opening a repository, and its housekeeping, are not part of
+/// either, since they depend on the implementation.</para>
+/// <para>
+/// Implementations must be safe for concurrent use, so that one instance can serve a whole application. They must keep the commit model described on
+/// <see cref="IFileRepoTransaction"/>: files that a transaction added are referenced by nothing until it commits, the transaction is committed around
+/// the application's database commit, and a transaction whose database commit may have happened keeps its files until it is resolved against the
+/// database.</para>
+/// <para>
+/// An implementation that generates file IDs in more than one place that is never coordinated with the others, such as a replicated implementation whose
+/// primary and secondary can both generate IDs after a fail-over, must keep enough random bits in each ID that the generators cannot collide. The version 7
+/// IDs that <see cref="FileIdMode.Sequential"/> generates keep 70 random bits for this reason, and the version 4 IDs of <see cref="FileIdMode.Secure"/> are
+/// random apart from their version and variant bits.</para>
+/// </remarks>
+public interface IFileRepo : IReadOnlyFileRepo
+{
+    /// <summary>
+    /// Occurs when a commit could not be completed after the application's database commit had returned. The database holds the commit, and the files of
+    /// the transaction are kept until they are resolved against the database.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The handler receives the repository and a <see cref="RepoTransactionCompletionFailureInfo"/> with the ID of the transaction and the failure. Once the
+    /// application's database commit has returned, a commit does not throw for a failure of its own: it is raised through this event instead, once, by the
+    /// commit call itself, before that call returns.</para>
+    /// <para>
+    /// <b>An exception that a handler throws comes out of the commit call and undoes nothing.</b> The transaction is committed all the same, so a call
+    /// site must not take an exception from a commit to mean that nothing was committed, and must not run its database work again because of it. Every
+    /// subscriber is called, one by one, whatever the others throw. Several exceptions come out as one <see cref="AggregateException"/>, and a single one
+    /// as itself.</para>
+    /// </remarks>
+    event RepoEventHandler<IFileRepo, RepoTransactionCompletionFailureInfo>? TransactionCompletionFailed;
+
+    /// <summary>
+    /// Gets the algorithm the repository uses to generate file IDs.
+    /// </summary>
+    /// <remarks>
+    /// IDs generated in <see cref="FileIdMode.Sequential"/> mode reveal when they were created, so applications that expose IDs to untrusted parties can check
+    /// this before doing so.
+    /// </remarks>
+    FileIdMode FileIdMode { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether the repository is read-only.
+    /// </summary>
+    /// <remarks>
+    /// A read-only repository can be fetched from and enumerated, and its events are raised, but every member that would write to it throws an
+    /// <see cref="InvalidOperationException"/>: <see cref="BeginTransactionAsync"/>, the methods that add variants
+    /// (<see cref="GetOrAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/> only when a variant does not exist
+    /// yet) and <see cref="DeleteVariantsAsync(FileId, ReadOnlySpan{string}, CancellationToken)"/>.
+    /// </remarks>
+    bool IsReadOnly { get; }
+
+    /// <summary>
+    /// Begins a new transaction, in which main files are added and deleted and which is committed around the application's database commit.
+    /// </summary>
+    /// <remarks>
+    /// Beginning a transaction does no work in the repository: a transaction enters it at its first add, deletion or staging.
+    /// </remarks>
+    ValueTask<IFileRepoTransaction> BeginTransactionAsync();
+
+    /// <inheritdoc cref="AddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>
+    TaskWithProgress<IReadOnlyList<IRepoFile>> AddVariantAsync(
+        FileId fileId,
+        string variantId,
+        IFileProcessingPipelineSelector pipeline,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Adds a new variant (and any nested variants declared by the pipeline) to an existing file. Variants are not transactional: the add is committed by the
+    /// time it returns.
+    /// </summary>
+    /// <param name="fileId">The ID of the main file to which the variant is added.</param>
+    /// <param name="variantId">The ID of the top-level variant to add. It has at most 100 characters, and so does the ID of each variant that the pipeline
+    /// declares.</param>
+    /// <param name="sourceVariantId">The ID of the variant to process, or <see langword="null"/> to process the main file.</param>
+    /// <param name="pipeline">The processing pipeline for the top-level variant, or the selector that chooses one by extension.</param>
+    /// <param name="cancellationToken">A cancellation token that cancels the operation.</param>
+    /// <returns>The stored variants in pre-order (the top-level variant first, then nested variants in declaration order). A variant whose pipeline asks for
+    /// an alias when it leaves its source unchanged (see <see cref="FileProcessingPipeline.AliasWhenVariantSourceUnchanged"/>) is stored as an alias then,
+    /// is included, and resolves to the content of its source.</returns>
+    /// <remarks>
+    /// <para>
+    /// The returned variants know their sizes without storage access or a network round trip (see
+    /// <see cref="IRepoFile.GetLengthAsync(CancellationToken)"/>).</para>
+    /// <para>
+    /// Damage that the add finds in the group it reads, such as an alias whose source data file is missing, is reported through
+    /// <see cref="IReadOnlyFileRepo.CorruptionDetected"/> at the end of the call.</para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">A variant in the requested tree already exists.</exception>
+    /// <exception cref="RepoVariantPendingCleanupException">A variant in the requested tree was retired and what it left has not been removed yet (a
+    /// subtype of <see cref="InvalidOperationException"/>).</exception>
+    /// <exception cref="RepoFileNotFoundException">The file or the source variant does not exist.</exception>
+    /// <exception cref="FileProcessingException">A processor in the pipeline rejected or failed to process the source.</exception>
+    /// <exception cref="ArgumentException">A variant ID is empty, contains characters that are not allowed, or is longer than 100 characters.</exception>
+    TaskWithProgress<IReadOnlyList<IRepoFile>> AddVariantAsync(
+        FileId fileId,
+        string variantId,
+        string? sourceVariantId,
+        IFileProcessingPipelineSelector pipeline,
+        CancellationToken cancellationToken = default);
+
+    /// <inheritdoc cref="TryAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>
+    TaskWithProgress<IReadOnlyList<IRepoFile>?> TryAddVariantAsync(
+        FileId fileId,
+        string variantId,
+        IFileProcessingPipelineSelector pipeline,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Tries to add a new variant (and any nested variants declared by the pipeline) to an existing file. The operation is all-or-nothing: it returns
+    /// <see langword="null"/> without adding anything if any variant ID in the tree already exists or is being added concurrently.
+    /// </summary>
+    /// <param name="fileId">The ID of the main file to which the variant is added.</param>
+    /// <param name="variantId">The ID of the top-level variant to add. It has at most 100 characters, and so does the ID of each variant that the pipeline
+    /// declares.</param>
+    /// <param name="sourceVariantId">The ID of the variant to process, or <see langword="null"/> to process the main file.</param>
+    /// <param name="pipeline">The processing pipeline for the top-level variant, or the selector that chooses one by extension.</param>
+    /// <param name="cancellationToken">A cancellation token that cancels the operation.</param>
+    /// <returns>The stored variants in the same order as
+    /// <see cref="AddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>, or <see langword="null"/> if nothing was
+    /// added.</returns>
+    /// <remarks>
+    /// The returned variants know their sizes without storage access or a network round trip (see <see cref="IRepoFile.GetLengthAsync(CancellationToken)"/>).
+    /// </remarks>
+    /// <exception cref="RepoVariantPendingCleanupException">A variant in the requested tree was retired and what it left has not been removed yet.
+    /// </exception>
+    /// <exception cref="RepoFileNotFoundException">The file or the source variant does not exist.</exception>
+    /// <exception cref="FileProcessingException">A processor in the pipeline rejected or failed to process the source.</exception>
+    /// <exception cref="ArgumentException">A variant ID is empty, contains characters that are not allowed, or is longer than 100 characters.</exception>
+    TaskWithProgress<IReadOnlyList<IRepoFile>?> TryAddVariantAsync(
+        FileId fileId,
+        string variantId,
+        string? sourceVariantId,
+        IFileProcessingPipelineSelector pipeline,
+        CancellationToken cancellationToken = default);
+
+    /// <inheritdoc cref="GetOrAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>
+    TaskWithProgress<IReadOnlyList<IRepoFile>> GetOrAddVariantAsync(
+        FileId fileId,
+        string variantId,
+        IFileProcessingPipelineSelector pipeline,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Adds the variants of a tree (a top-level variant and any nested variants declared by the pipeline) that do not exist yet, and returns every variant in
+    /// the tree, whether it was added now or existed already.
+    /// </summary>
+    /// <param name="fileId">The ID of the main file to which the variants are added.</param>
+    /// <param name="variantId">The ID of the top-level variant.</param>
+    /// <param name="sourceVariantId">The ID of the variant to process, or <see langword="null"/> to process the main file.</param>
+    /// <param name="pipeline">The processing pipeline for the top-level variant, or the selector that chooses one by extension.</param>
+    /// <param name="cancellationToken">A cancellation token that cancels the operation.</param>
+    /// <returns>Every variant in the tree in the same order as
+    /// <see cref="AddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>.</returns>
+    /// <remarks>
+    /// <para>
+    /// Existing variants are returned unchanged and their pipelines do not run. This is the method to use for variants that are generated on demand.</para>
+    /// <para>
+    /// The variants this call added know their sizes without storage access or a network round trip, while those that already existed may read theirs on
+    /// demand (see <see cref="IRepoFile.GetLengthAsync(CancellationToken)"/>).</para>
+    /// </remarks>
+    /// <exception cref="RepoVariantPendingCleanupException">A variant in the requested tree was retired and what it left has not been removed yet.
+    /// </exception>
+    /// <exception cref="RepoFileNotFoundException">The file or the source variant does not exist.</exception>
+    /// <exception cref="FileProcessingException">A processor in the pipeline rejected or failed to process the source.</exception>
+    /// <exception cref="ArgumentException">A variant ID is empty, contains characters that are not allowed, or is that of a variant to add and longer
+    /// than 100 characters.</exception>
+    TaskWithProgress<IReadOnlyList<IRepoFile>> GetOrAddVariantAsync(
+        FileId fileId,
+        string variantId,
+        string? sourceVariantId,
+        IFileProcessingPipelineSelector pipeline,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Permanently retires the specified variants of a file.
+    /// </summary>
+    /// <param name="fileId">The ID of the file whose variants are retired.</param>
+    /// <param name="variantIds">The full set of variant IDs to retire. Duplicates are ignored and ordering is irrelevant.</param>
+    /// <param name="cancellationToken">A cancellation token that cancels the call while it waits. Variants that were retired before the cancellation
+    /// stay retired.</param>
+    /// <returns>
+    /// The normalized IDs of the variants this call retired, in ordinal order, or an empty list if none needed retiring. Listed IDs that were already retired
+    /// or never existed are not included.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// A retired variant is not found by any fetch from the moment the call returns, and the call removes its content itself as far as it can. A variant
+    /// that is not listed but is an alias of a listed variant goes on resolving to the retired variant's content, which stays for as long as an alias
+    /// names it.</para>
+    /// <para>
+    /// Retirement is not part of a transaction: it commits on its own as it runs, so it cannot be ordered with an application's database commit. An
+    /// application that records variant IDs in its database must tolerate a recorded variant being gone, for example by regenerating it on demand with
+    /// <see cref="GetOrAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>, rather than rely on the retirement
+    /// and its database update committing together.</para>
+    /// <para>
+    /// The method is idempotent: an empty list, variants that are already retired and variant IDs that never existed are skipped and left out of the
+    /// returned list.</para>
+    /// </remarks>
+    ValueTask<IReadOnlyList<string>> DeleteVariantsAsync(FileId fileId, ReadOnlySpan<string> variantIds, CancellationToken cancellationToken = default);
+}

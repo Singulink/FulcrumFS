@@ -221,7 +221,7 @@ internal sealed partial class RepoOwner
                 return;
 
             case RepoLockStatus.Disposed:
-                throw new ObjectDisposedException(GetType().FullName);
+                throw new ObjectDisposedException(DisposedObjectName);
         }
 
         if (result.Error is { } error)
@@ -240,7 +240,7 @@ internal sealed partial class RepoOwner
                 return;
 
             case RepoLockStatus.Disposed:
-                throw new ObjectDisposedException(GetType().FullName);
+                throw new ObjectDisposedException(DisposedObjectName);
 
             case RepoLockStatus.Failed:
                 ExceptionDispatchInfo.Throw(result.Error!);

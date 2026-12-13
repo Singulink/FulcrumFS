@@ -36,7 +36,7 @@ namespace FulcrumFS;
 /// they end any staged transaction: rolled back if the library knows that no attempt can have committed, and lost otherwise. A stage that is
 /// given no report counts as an attempt whose outcome is unknown. The stage is not disposable: dropping it does nothing.</para>
 /// <para>
-/// <b>Internal until the change-over of the public types,</b> when the stage object of the repository interface is built on it.</para>
+/// Internal: <see cref="FileRepoStage"/> is the public stage, built on this one.</para>
 /// </remarks>
 internal sealed class RepoTransactionStage
 {

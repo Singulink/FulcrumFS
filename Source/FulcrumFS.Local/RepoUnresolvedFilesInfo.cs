@@ -1,11 +1,8 @@
 namespace FulcrumFS;
 
-// SEAM (the version 3 FileRepo class): the summary names the repository's IndeterminateFilesUnresolved event in prose. It refers to the event by cref once that
-// exists.
-
 /// <summary>
 /// Describes the warning that lost transactions accumulate in a repository, whose files are indeterminate until they are resolved, which the
-/// repository's <c>IndeterminateFilesUnresolved</c> event reports.
+/// repository's <see cref="FileRepo.IndeterminateFilesUnresolved"/> event reports.
 /// </summary>
 /// <remarks>
 /// <para>

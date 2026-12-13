@@ -53,7 +53,7 @@ public sealed class TaskWithProgress<T> : IAsyncEnumerable<ProgressValue>
     /// <param name="progressCallback">The callback to report progress to, or <see langword="null"/> if the caller does not observe progress.</param>
     /// <returns>The result of the operation.</returns>
     /// <remarks>
-    /// This delegate exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code.
+    /// This delegate exists for <see cref="IFileRepo"/> implementations and is not meant for application code.
     /// </remarks>
     [EditorBrowsable(EditorBrowsableState.Never)]
     public delegate ValueTask<T> TaskFactory(CancellationToken cancellationToken, Func<ProgressValue, ValueTask>? progressCallback);
@@ -67,7 +67,7 @@ public sealed class TaskWithProgress<T> : IAsyncEnumerable<ProgressValue>
     /// and its result becomes the result of the task.</param>
     /// <remarks>
     /// <para>
-    /// This constructor exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code.
+    /// This constructor exists for <see cref="IFileRepo"/> implementations and is not meant for application code.
     /// </para>
     /// <para>
     /// Callers cannot call the progress callback concurrently - it is expected that only one call occurs at a time.
@@ -693,7 +693,7 @@ public sealed class TaskWithProgress<T> : IAsyncEnumerable<ProgressValue>
     /// It is a static method of the target type rather than an instance method of the source task because C# cannot constrain a type parameter of the
     /// containing type to derive from a type parameter of the method.</para>
     /// <para>
-    /// This method exists for <see cref="ILegacyFileRepo"/> implementations and is not meant for application code.</para>
+    /// This method exists for <see cref="IFileRepo"/> implementations and is not meant for application code.</para>
     /// </remarks>
     /// <typeparam name="TDerived">The result type of <paramref name="task"/>.</typeparam>
     /// <param name="task">The task to convert. It must not have begun, and it cannot be awaited directly afterwards.</param>
