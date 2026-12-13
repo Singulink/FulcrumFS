@@ -73,7 +73,7 @@ partial class Tests
 
         await using var txn = await repo.BeginTransactionAsync();
         fileId = (await txn.AddAsync(stream, true, pipeline, TestContext.CancellationToken)).FileId;
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath = (await repo.GetAsync(fileId)).Path;
         videoPath.Exists.ShouldBeTrue();

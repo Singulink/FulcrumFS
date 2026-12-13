@@ -15,9 +15,12 @@ public sealed class Tests
     private static readonly IAbsoluteDirectoryPath _samplesDir = _appDir.CombineDirectory("SampleFiles");
     private static readonly IAbsoluteDirectoryPath _repoDir = _appDir.CombineDirectory("RepoRoot");
 
-    private static readonly LegacyFileRepo _repo = new(_repoDir, RepoFormatVersion.Latest, options => {
-        options.DeleteMode = DeleteMode.Immediate;
+    // Deleted files are removed at commit, as the delete mode Immediate removed them before. Housekeeping is manual so that no run changes what a test
+    // finds on disk, and the floor of free space is off so that no test depends on how full the volume is.
+    private static readonly FileRepo _repo = new(_repoDir, RepoFormatVersion.Latest, DeletedFileRemoval.AtCommit, options => {
+        options.Housekeeping = HousekeepingSchedule.Manual;
         options.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60);
+        options.MinimumFreeSpace = 0;
     });
 
     private static readonly Dictionary<string, FileFormat> _formatsByExtension = new() {
@@ -34,7 +37,17 @@ public sealed class Tests
         [".rtf"] = FileFormat.Rtf,
     };
 
-    private static bool _initialized;
+    [ClassInitialize]
+    public static async Task ResetRepository(TestContext context)
+    {
+        if (_repoDir.Exists)
+            _repoDir.Delete(true);
+
+        await _repo.EnsureCreatedAsync(context.CancellationToken);
+    }
+
+    [ClassCleanup]
+    public static async Task DisposeRepository() => await _repo.DisposeAsync();
 
     [TestMethod]
     [DataRow(".doc")]
@@ -50,8 +63,6 @@ public sealed class Tests
     [DataRow(".rtf")]
     public async Task ConvertToPdf(string extension)
     {
-        ResetRepository();
-
         var sourceFile = _samplesDir.CombineFile("sample" + extension);
         var validationPipeline = new FileFormatValidationProcessor(new FileFormatValidationOptions(_formatsByExtension[extension])).ToPipeline();
 
@@ -68,7 +79,7 @@ public sealed class Tests
                 new DocumentPdfConversionProcessor(DocumentPdfConversionProcessingOptions.Standard).ToPipeline(),
                 TestContext.CancellationToken);
 
-            await txn.CommitAsync(TestContext.CancellationToken);
+            await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
             fileId = added.FileId;
         }
 
@@ -83,8 +94,6 @@ public sealed class Tests
     [TestMethod]
     public async Task UnsupportedExtension()
     {
-        ResetRepository();
-
         var pipeline = new DocumentPdfConversionProcessor(DocumentPdfConversionProcessingOptions.Standard).ToPipeline();
 
         await using var stream = new MemoryStream("Plain text content."u8.ToArray());
@@ -100,8 +109,6 @@ public sealed class Tests
     [TestMethod]
     public async Task InvalidDocumentContent()
     {
-        ResetRepository();
-
         var pipeline = new DocumentPdfConversionProcessor(DocumentPdfConversionProcessingOptions.Standard).ToPipeline();
 
         // Note: LibreOffice leniently imports plain text content as a text document regardless of the extension, so unloadable content requires something
@@ -167,22 +174,5 @@ public sealed class Tests
         });
 
         ex.Message.ShouldStartWith("The value is empty.");
-    }
-
-    private static void ResetRepository()
-    {
-        lock (_repo)
-        {
-            if (_initialized)
-                return;
-
-            _initialized = true;
-
-            if (_repoDir.Exists)
-                _repoDir.Delete(true);
-
-            _repoDir.Create();
-            _repo.EnsureCreated();
-        }
     }
 }

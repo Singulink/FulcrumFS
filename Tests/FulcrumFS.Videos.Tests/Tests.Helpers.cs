@@ -41,17 +41,23 @@ partial class Tests
     // Global count helper to ensure unique repo dirs:
     private static int _count;
 
-    private static IDisposable? GetRepo(out LegacyFileRepo repo)
+    private static IDisposable? GetRepo(out FileRepo repo)
     {
         // Creates a new repo in a unique temp directory and returns a disposer to clean it up.
+        // Deleted files are removed at commit, as the delete mode Immediate removed them before. Housekeeping is manual so that no run changes what a
+        // test finds on disk, and the floor of free space is off so that no test depends on how full the volume is.
         var repoDir = _appDir.CombineDirectory("RepoRoot" + Interlocked.Increment(ref _count).ToString(CultureInfo.InvariantCulture));
-        repo = new(repoDir, RepoFormatVersion.Latest, options =>
+        repo = new(repoDir, RepoFormatVersion.Latest, DeletedFileRemoval.AtCommit, options =>
         {
-            options.DeleteMode = DeleteMode.Immediate;
+            options.Housekeeping = HousekeepingSchedule.Manual;
             options.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60);
+            options.MinimumFreeSpace = 0;
         });
         ResetRepository(repoDir, clearOnly: false);
-        repo.EnsureCreated();
+
+        // The repository opens only asynchronously, and the tests take it through an out parameter, which an async method cannot have. The tests run on
+        // no synchronization context, so blocking here cannot deadlock.
+        repo.EnsureCreatedAsync().GetAwaiter().GetResult();
         var repoCopy = repo;
         return new DisposeHelper(() =>
         {
@@ -332,7 +338,7 @@ partial class Tests
     // changed and only the specified streams will be compared for {in}equality. If exceptionMessage is not null instead, it will be checked that the
     // specified exception is thrown when doing processing.
     private async Task CheckProcessing(
-        LegacyFileRepo repo,
+        FileRepo repo,
         VideoProcessingOptions options,
         string videoFileName,
         string? exceptionMessage,
@@ -406,7 +412,7 @@ partial class Tests
 
             fileId = (await addAsyncTask.ConfigureAwait(false)).FileId;
 
-            await txn.CommitAsync(TestContext.CancellationToken);
+            await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
         }
 
         // Get the processed video path:

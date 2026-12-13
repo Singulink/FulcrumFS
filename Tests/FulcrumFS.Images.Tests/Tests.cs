@@ -16,18 +16,29 @@ public sealed class Tests
     private static readonly IAbsoluteFilePath _imageFile = _appDir.CombineDirectory("Images").CombineFile("test-1024x768.jpg");
     private static readonly IAbsoluteDirectoryPath _repoDir = _appDir.CombineDirectory("RepoRoot");
 
-    private static readonly LegacyFileRepo _repo = new(_repoDir, RepoFormatVersion.Latest, options => {
-        options.DeleteMode = DeleteMode.Immediate;
+    // Deleted files are removed at commit, as the delete mode Immediate removed them before. Housekeeping is manual so that no run changes what a test
+    // finds on disk, and the floor of free space is off so that no test depends on how full the volume is.
+    private static readonly FileRepo _repo = new(_repoDir, RepoFormatVersion.Latest, DeletedFileRemoval.AtCommit, options => {
+        options.Housekeeping = HousekeepingSchedule.Manual;
         options.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60);
+        options.MinimumFreeSpace = 0;
     });
 
-    private static bool _initialized;
+    [ClassInitialize]
+    public static async Task ResetRepository(TestContext context)
+    {
+        if (_repoDir.Exists)
+            _repoDir.Delete(true);
+
+        await _repo.EnsureCreatedAsync(context.CancellationToken);
+    }
+
+    [ClassCleanup]
+    public static async Task DisposeRepository() => await _repo.DisposeAsync();
 
     [TestMethod]
     public async Task SourceValidation()
     {
-        ResetRepository();
-
         var pipeline = new ImageProcessor(new() {
             Formats = [new(ImageFormat.Jpeg)],
             SourceValidation = new() {
@@ -65,8 +76,6 @@ public sealed class Tests
     [TestMethod]
     public async Task CreateAndDelete()
     {
-        ResetRepository();
-
         await using var stream = _imageFile.OpenStream();
 
         FileId fileId;
@@ -80,7 +89,7 @@ public sealed class Tests
                 Resize = new(ImageResizeMode.FitDown, 100, 100),
             }).ToPipeline(), TestContext.CancellationToken);
 
-            await txn.CommitAsync(TestContext.CancellationToken);
+            await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
         }
 
         var imagePath = (await _repo.GetAsync(fileId)).Path;
@@ -92,7 +101,7 @@ public sealed class Tests
         await using (var txn = await _repo.BeginTransactionAsync())
         {
             await txn.DeleteAsync(fileId, TestContext.CancellationToken);
-            await txn.CommitAsync(TestContext.CancellationToken);
+            await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
         }
 
         imagePath.Exists.ShouldBeFalse();
@@ -105,8 +114,6 @@ public sealed class Tests
     [TestMethod]
     public async Task Quality()
     {
-        ResetRepository();
-
         FileId fileId;
 
         await using (var txn = await _repo.BeginTransactionAsync())
@@ -121,7 +128,7 @@ public sealed class Tests
             await _repo.AddVariantAsync(fileId, "medium", GetPipeline(ImageQuality.Medium), TestContext.CancellationToken);
             await _repo.AddVariantAsync(fileId, "low", GetPipeline(ImageQuality.Low), TestContext.CancellationToken);
 
-            await txn.CommitAsync(TestContext.CancellationToken);
+            await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
         }
 
         var highest = (await _repo.GetAsync(fileId)).Path;
@@ -143,8 +150,6 @@ public sealed class Tests
     [TestMethod]
     public async Task NoUpsizing()
     {
-        ResetRepository();
-
         await using var stream = _imageFile.OpenAsyncStream();
 
         FileId fileId;
@@ -173,7 +178,7 @@ public sealed class Tests
                 },
             }).ToPipeline(), TestContext.CancellationToken);
 
-            await txn.CommitAsync(TestContext.CancellationToken);
+            await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
         }
 
         using (var image = Image.Load((await _repo.GetAsync(fileId)).Path.PathExport))
@@ -210,8 +215,6 @@ public sealed class Tests
     [TestMethod]
     public async Task SkipWhenSourceUnchanged()
     {
-        ResetRepository();
-
         var pipeline = new ImageProcessor(new() {
             Formats = [new(ImageFormat.Jpeg)],
             Resize = new(ImageResizeMode.FitDown, 2000, 2000),
@@ -231,8 +234,6 @@ public sealed class Tests
     [TestMethod]
     public async Task UnsupportedExtension()
     {
-        ResetRepository();
-
         var pipeline = new ImageProcessor(new() {
             Formats = [new(ImageFormat.Png)],
         }).ToPipeline();
@@ -250,7 +251,6 @@ public sealed class Tests
     [TestMethod]
     public async Task UnsupportedFormat()
     {
-        ResetRepository();
         var pipeline = new ImageProcessor(new() {
             Formats = [new(ImageFormat.Png)],
         }).ToPipeline();
@@ -268,8 +268,6 @@ public sealed class Tests
     [TestMethod]
     public async Task SourceQualityIsNotExceeded()
     {
-        ResetRepository();
-
         // A source encoded at a low quality: encoding it again at a higher one would only make the file larger, so the quality read from the source caps the
         // quality of the result, whatever the options ask for.
         using var source = new MemoryStream();
@@ -292,7 +290,7 @@ public sealed class Tests
         await using (var txn = await _repo.BeginTransactionAsync())
         {
             fileId = (await txn.AddAsync(source, ".jpg", true, pipeline, TestContext.CancellationToken)).FileId;
-            await txn.CommitAsync(TestContext.CancellationToken);
+            await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
         }
 
         Image.Identify((await _repo.GetAsync(fileId)).Path.PathExport).Metadata.GetJpegMetadata().Quality.ShouldBeInRange(28, 32);
@@ -301,8 +299,6 @@ public sealed class Tests
     [TestMethod]
     public async Task BackgroundColorReplacesTransparency()
     {
-        ResetRepository();
-
         // A fully transparent image converted to a format without transparency takes the background color, channel for channel.
         using var source = new MemoryStream();
 
@@ -322,7 +318,7 @@ public sealed class Tests
         await using (var txn = await _repo.BeginTransactionAsync())
         {
             fileId = (await txn.AddAsync(source, ".png", true, pipeline, TestContext.CancellationToken)).FileId;
-            await txn.CommitAsync(TestContext.CancellationToken);
+            await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
         }
 
         var path = (await _repo.GetAsync(fileId)).Path;
@@ -388,22 +384,5 @@ public sealed class Tests
     {
         Should.Throw<ArgumentOutOfRangeException>(() => ImageProcessingOptions.Preserve with { ReorientMode = (ImageReorientMode)42 });
         (ImageProcessingOptions.Preserve with { ReorientMode = ImageReorientMode.PreferNormal }).ReorientMode.ShouldBe(ImageReorientMode.PreferNormal);
-    }
-
-    private static void ResetRepository()
-    {
-        lock (_repo)
-        {
-            if (_initialized)
-                return;
-
-            _initialized = true;
-
-            if (_repoDir.Exists)
-                _repoDir.Delete(true);
-
-            _repoDir.Create();
-            _repo.EnsureCreated();
-        }
     }
 }

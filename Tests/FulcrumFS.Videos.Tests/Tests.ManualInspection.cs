@@ -96,7 +96,7 @@ partial class Tests
 
         await using var txn = await repo.BeginTransactionAsync();
         var fileId = (await txn.AddAsync(stream, true, pipeline, TestContext.CancellationToken)).FileId;
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath = (await repo.GetAsync(fileId)).Path;
         videoPath.Exists.ShouldBeTrue();
@@ -151,7 +151,7 @@ partial class Tests
 
         await using var txn = await repo.BeginTransactionAsync();
         var fileId = (await txn.AddAsync(stream, true, pipeline, TestContext.CancellationToken)).FileId;
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath = (await repo.GetAsync(fileId)).Path;
         videoPath.Exists.ShouldBeTrue();
@@ -241,9 +241,9 @@ partial class Tests
 
         await using var txn = await repo.BeginTransactionAsync();
         var fileId = (await txn.AddAsync(stream, true, pipeline, cancellationToken)).FileId;
-        await txn.CommitAsync(cancellationToken);
+        await txn.CommitWithoutDatabaseAsync(cancellationToken);
 
-        var videoPath = (await repo.GetAsync(fileId)).Path;
+        var videoPath = (await repo.GetAsync(fileId, cancellationToken)).Path;
         videoPath.Exists.ShouldBeTrue();
 
         File.Copy(videoPath.PathExport, resultFile.PathExport);
@@ -359,9 +359,9 @@ partial class Tests
 
         await using var txn = await repo.BeginTransactionAsync();
         var fileId = (await txn.AddAsync(stream, true, pipeline, cancellationToken)).FileId;
-        await txn.CommitAsync(cancellationToken);
+        await txn.CommitWithoutDatabaseAsync(cancellationToken);
 
-        var videoPath = (await repo.GetAsync(fileId)).Path;
+        var videoPath = (await repo.GetAsync(fileId, cancellationToken)).Path;
         videoPath.Exists.ShouldBeTrue();
 
         File.Copy(videoPath.PathExport, resultFile.PathExport);
@@ -418,9 +418,9 @@ partial class Tests
 
         await using var txn = await repo.BeginTransactionAsync();
         var fileId = (await txn.AddAsync(stream, true, pipeline, cancellationToken)).FileId;
-        await txn.CommitAsync(cancellationToken);
+        await txn.CommitWithoutDatabaseAsync(cancellationToken);
 
-        var videoPath = (await repo.GetAsync(fileId)).Path;
+        var videoPath = (await repo.GetAsync(fileId, cancellationToken)).Path;
         videoPath.Exists.ShouldBeTrue();
 
         File.Copy(videoPath.PathExport, resultFile.PathExport);
@@ -469,7 +469,7 @@ partial class Tests
 
         await using var txn = await repo.BeginTransactionAsync();
         var fileId = (await txn.AddAsync(stream, true, pipeline, TestContext.CancellationToken)).FileId;
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath = (await repo.GetAsync(fileId)).Path;
         videoPath.Exists.ShouldBeTrue();
@@ -521,7 +521,7 @@ partial class Tests
 
         await using var txn = await repo.BeginTransactionAsync();
         var fileId = (await txn.AddAsync(stream, true, pipeline, TestContext.CancellationToken)).FileId;
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath = (await repo.GetAsync(fileId)).Path;
         videoPath.Exists.ShouldBeTrue();
@@ -569,7 +569,7 @@ partial class Tests
 
         await using var txn = await repo.BeginTransactionAsync();
         var fileId = (await txn.AddAsync(stream, true, pipeline, TestContext.CancellationToken)).FileId;
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath = (await repo.GetAsync(fileId)).Path;
         videoPath.Exists.ShouldBeTrue();
@@ -660,7 +660,7 @@ partial class Tests
 
         await using var txn = await repo.BeginTransactionAsync();
         var fileId = (await txn.AddAsync(stream, true, pipeline, TestContext.CancellationToken)).FileId;
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath = (await repo.GetAsync(fileId)).Path;
         videoPath.Exists.ShouldBeTrue();
@@ -715,7 +715,7 @@ partial class Tests
 
         await using var txn = await repo.BeginTransactionAsync();
         var fileId = (await txn.AddAsync(stream, true, pipeline, TestContext.CancellationToken)).FileId;
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath = (await repo.GetAsync(fileId!)).Path;
         videoPath.Exists.ShouldBeTrue();
@@ -793,7 +793,7 @@ partial class Tests
 
         await using var txn1 = await repo.BeginTransactionAsync();
         var fileId1 = (await txn1.AddAsync(stream1, true, pipeline1, TestContext.CancellationToken)).FileId;
-        await txn1.CommitAsync(TestContext.CancellationToken);
+        await txn1.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath1 = (await repo.GetAsync(fileId1)).Path;
         videoPath1.Exists.ShouldBeTrue();
@@ -811,7 +811,7 @@ partial class Tests
 
         await using var txn2 = await repo.BeginTransactionAsync();
         var fileId2 = (await txn2.AddAsync(stream2, true, pipeline2, TestContext.CancellationToken)).FileId;
-        await txn2.CommitAsync(TestContext.CancellationToken);
+        await txn2.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath2 = (await repo.GetAsync(fileId2)).Path;
         videoPath2.Exists.ShouldBeTrue();
@@ -828,7 +828,7 @@ partial class Tests
 
         await using var txn3 = await repo.BeginTransactionAsync();
         var fileId3 = (await txn3.AddAsync(stream3, true, pipeline3, TestContext.CancellationToken)).FileId;
-        await txn3.CommitAsync(TestContext.CancellationToken);
+        await txn3.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath3 = (await repo.GetAsync(fileId3)).Path;
         videoPath3.Exists.ShouldBeTrue();
@@ -948,7 +948,7 @@ partial class Tests
 
         await using var txn1 = await repo.BeginTransactionAsync();
         var fileId1 = (await txn1.AddAsync(stream1, true, pipeline1, TestContext.CancellationToken)).FileId;
-        await txn1.CommitAsync(TestContext.CancellationToken);
+        await txn1.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath1 = (await repo.GetAsync(fileId1)).Path;
         videoPath1.Exists.ShouldBeTrue();
@@ -966,7 +966,7 @@ partial class Tests
 
         await using var txn2 = await repo.BeginTransactionAsync();
         var fileId2 = (await txn2.AddAsync(stream2, true, pipeline2, TestContext.CancellationToken)).FileId;
-        await txn2.CommitAsync(TestContext.CancellationToken);
+        await txn2.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath2 = (await repo.GetAsync(fileId2)).Path;
         videoPath2.Exists.ShouldBeTrue();
@@ -1073,7 +1073,7 @@ partial class Tests
 
         await using var txnH264 = await repo.BeginTransactionAsync();
         var fileIdH264 = (await txnH264.AddAsync(stream, true, pipelineH264, TestContext.CancellationToken)).FileId;
-        await txnH264.CommitAsync(TestContext.CancellationToken);
+        await txnH264.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPathH264 = (await repo.GetAsync(fileIdH264)).Path;
         videoPathH264.Exists.ShouldBeTrue();
@@ -1092,7 +1092,7 @@ partial class Tests
 
         await using var txnHEVC = await repo.BeginTransactionAsync();
         var fileIdHEVC = (await txnHEVC.AddAsync(stream, true, pipelineHEVC, TestContext.CancellationToken)).FileId;
-        await txnHEVC.CommitAsync(TestContext.CancellationToken);
+        await txnHEVC.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPathHEVC = (await repo.GetAsync(fileIdHEVC)).Path;
         videoPathHEVC.Exists.ShouldBeTrue();
@@ -1174,7 +1174,7 @@ partial class Tests
 
         await using var txn1 = await repo.BeginTransactionAsync();
         var fileId1 = (await txn1.AddAsync(stream, true, pipeline1, TestContext.CancellationToken)).FileId;
-        await txn1.CommitAsync(TestContext.CancellationToken);
+        await txn1.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath1 = (await repo.GetAsync(fileId1)).Path;
         videoPath1.Exists.ShouldBeTrue();
@@ -1192,7 +1192,7 @@ partial class Tests
 
         await using var txn2 = await repo.BeginTransactionAsync();
         var fileId2 = (await txn2.AddAsync(stream, true, pipeline2, TestContext.CancellationToken)).FileId;
-        await txn2.CommitAsync(TestContext.CancellationToken);
+        await txn2.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath2 = (await repo.GetAsync(fileId2)).Path;
         videoPath2.Exists.ShouldBeTrue();
@@ -1209,7 +1209,7 @@ partial class Tests
 
         await using var txn3 = await repo.BeginTransactionAsync();
         var fileId3 = (await txn3.AddAsync(stream, true, pipeline3, TestContext.CancellationToken)).FileId;
-        await txn3.CommitAsync(TestContext.CancellationToken);
+        await txn3.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath3 = (await repo.GetAsync(fileId3)).Path;
         videoPath3.Exists.ShouldBeTrue();
@@ -1226,7 +1226,7 @@ partial class Tests
 
         await using var txn4 = await repo.BeginTransactionAsync();
         var fileId4 = (await txn4.AddAsync(stream, true, pipeline4, TestContext.CancellationToken)).FileId;
-        await txn4.CommitAsync(TestContext.CancellationToken);
+        await txn4.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath4 = (await repo.GetAsync(fileId4)).Path;
         videoPath4.Exists.ShouldBeTrue();
@@ -1410,7 +1410,7 @@ partial class Tests
 
         await using var txn = await repo.BeginTransactionAsync();
         var fileId = (await txn.AddAsync(stream, true, pipeline, TestContext.CancellationToken)).FileId;
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath = (await repo.GetAsync(fileId)).Path;
         videoPath.Exists.ShouldBeTrue();
@@ -1440,7 +1440,7 @@ partial class Tests
 
         await using var txn8Bit = await repo.BeginTransactionAsync();
         var fileId8Bit = (await txn8Bit.AddAsync(stream8Bit, true, pipeline8Bit, TestContext.CancellationToken)).FileId;
-        await txn8Bit.CommitAsync(TestContext.CancellationToken);
+        await txn8Bit.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath8Bit = (await repo.GetAsync(fileId8Bit)).Path;
         videoPath8Bit.Exists.ShouldBeTrue();
@@ -1472,7 +1472,7 @@ partial class Tests
 
         await using var txnInterlaced = await repo.BeginTransactionAsync();
         var fileIdInterlaced = (await txnInterlaced.AddAsync(streamInterlaced, true, pipelineDeinterlaced, TestContext.CancellationToken)).FileId;
-        await txnInterlaced.CommitAsync(TestContext.CancellationToken);
+        await txnInterlaced.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPathInterlaced = (await repo.GetAsync(fileIdInterlaced)).Path;
         videoPathInterlaced.Exists.ShouldBeTrue();
@@ -1504,7 +1504,7 @@ partial class Tests
 
         await using var txnScaled = await repo.BeginTransactionAsync();
         var fileIdScaled = (await txnScaled.AddAsync(streamScaled, true, pipelineScaled, TestContext.CancellationToken)).FileId;
-        await txnScaled.CommitAsync(TestContext.CancellationToken);
+        await txnScaled.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPathScaled = (await repo.GetAsync(fileIdScaled)).Path;
         videoPathScaled.Exists.ShouldBeTrue();
@@ -1534,7 +1534,7 @@ partial class Tests
 
         await using var frameTxn = await repo.BeginTransactionAsync();
         var frameFileId = (await frameTxn.AddAsync(frameStream, true, framePipeline, TestContext.CancellationToken)).FileId;
-        await frameTxn.CommitAsync(TestContext.CancellationToken);
+        await frameTxn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var extractedImagePath = (await repo.GetAsync(frameFileId)).Path;
         extractedImagePath.Exists.ShouldBeTrue();
@@ -1630,7 +1630,7 @@ partial class Tests
 
         await using var txn1 = await repo.BeginTransactionAsync();
         var fileId1 = (await txn1.AddAsync(stream1, true, pipeline1, TestContext.CancellationToken)).FileId;
-        await txn1.CommitAsync(TestContext.CancellationToken);
+        await txn1.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath1 = (await repo.GetAsync(fileId1)).Path;
         videoPath1.Exists.ShouldBeTrue();
@@ -1651,7 +1651,7 @@ partial class Tests
 
         await using var txn2 = await repo.BeginTransactionAsync();
         var fileId2 = (await txn2.AddAsync(stream2, true, pipeline2, TestContext.CancellationToken)).FileId;
-        await txn2.CommitAsync(TestContext.CancellationToken);
+        await txn2.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath2 = (await repo.GetAsync(fileId2)).Path;
         videoPath2.Exists.ShouldBeTrue();
@@ -1672,7 +1672,7 @@ partial class Tests
 
         await using var txn3 = await repo.BeginTransactionAsync();
         var fileId3 = (await txn3.AddAsync(stream3, true, pipeline3, TestContext.CancellationToken)).FileId;
-        await txn3.CommitAsync(TestContext.CancellationToken);
+        await txn3.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath3 = (await repo.GetAsync(fileId3)).Path;
         videoPath3.Exists.ShouldBeTrue();
@@ -1693,7 +1693,7 @@ partial class Tests
 
         await using var txn4 = await repo.BeginTransactionAsync();
         var fileId4 = (await txn4.AddAsync(stream4, true, pipeline4, TestContext.CancellationToken)).FileId;
-        await txn4.CommitAsync(TestContext.CancellationToken);
+        await txn4.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath4 = (await repo.GetAsync(fileId4)).Path;
         videoPath4.Exists.ShouldBeTrue();
@@ -1851,7 +1851,7 @@ partial class Tests
 
         await using var txn = await repo.BeginTransactionAsync();
         var fileId = (await txn.AddAsync(stream, true, pipeline, TestContext.CancellationToken)).FileId;
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath = (await repo.GetAsync(fileId)).Path;
         videoPath.Exists.ShouldBeTrue();
@@ -1949,7 +1949,7 @@ partial class Tests
 
         await using var txn = await repo.BeginTransactionAsync();
         var fileId = (await txn.AddAsync(stream, true, pipeline, TestContext.CancellationToken)).FileId;
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath = (await repo.GetAsync(fileId)).Path;
         videoPath.Exists.ShouldBeTrue();
@@ -2035,7 +2035,7 @@ partial class Tests
 
         await using var txn = await repo.BeginTransactionAsync();
         var fileId = (await txn.AddAsync(stream, true, pipeline, TestContext.CancellationToken)).FileId;
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath = (await repo.GetAsync(fileId)).Path;
         videoPath.Exists.ShouldBeTrue();
@@ -2132,7 +2132,7 @@ partial class Tests
 
         await using var txn = await repo.BeginTransactionAsync();
         var fileId = (await txn.AddAsync(stream, true, pipeline, TestContext.CancellationToken)).FileId;
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
         var videoPath = (await repo.GetAsync(fileId)).Path;
         videoPath.Exists.ShouldBeTrue();

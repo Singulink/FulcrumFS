@@ -14,21 +14,32 @@ public sealed class Tests
     private static readonly IAbsoluteDirectoryPath _appDir = DirectoryPath.GetAppBase();
     private static readonly IAbsoluteDirectoryPath _repoDir = _appDir.CombineDirectory("RepoRoot");
 
-    private static readonly LegacyFileRepo _repo = new(_repoDir, RepoFormatVersion.Latest, options => {
-        options.DeleteMode = DeleteMode.Immediate;
+    // Deleted files are removed at commit, as the delete mode Immediate removed them before. Housekeeping is manual so that no run changes what a test
+    // finds on disk, and the floor of free space is off so that no test depends on how full the volume is.
+    private static readonly FileRepo _repo = new(_repoDir, RepoFormatVersion.Latest, DeletedFileRemoval.AtCommit, options => {
+        options.Housekeeping = HousekeepingSchedule.Manual;
         options.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(60);
+        options.MinimumFreeSpace = 0;
     });
 
     private static readonly FileProcessingPipeline _pdfValidationPipeline =
         new FileFormatValidationProcessor(new FileFormatValidationOptions(FileFormat.Pdf)).ToPipeline();
 
-    private static bool _initialized;
+    [ClassInitialize]
+    public static async Task ResetRepository(TestContext context)
+    {
+        if (_repoDir.Exists)
+            _repoDir.Delete(true);
+
+        await _repo.EnsureCreatedAsync(context.CancellationToken);
+    }
+
+    [ClassCleanup]
+    public static async Task DisposeRepository() => await _repo.DisposeAsync();
 
     [TestMethod]
     public async Task ExtractLandscapePage()
     {
-        ResetRepository();
-
         var fileId = await AddPdfAsync(TestPdf.Create(400, 200), "thumbnail", new PdfImageExtractionProcessor(new() {
             MaxPixelSize = 800,
         }));
@@ -48,8 +59,6 @@ public sealed class Tests
     [TestMethod]
     public async Task ExtractPortraitPage()
     {
-        ResetRepository();
-
         var fileId = await AddPdfAsync(TestPdf.Create(200, 400), "thumbnail", new PdfImageExtractionProcessor(new() {
             MaxPixelSize = 800,
         }));
@@ -62,8 +71,6 @@ public sealed class Tests
     [TestMethod]
     public async Task ExtractSecondPage()
     {
-        ResetRepository();
-
         var fileId = await AddPdfAsync(TestPdf.Create(300, 300, pageCount: 2), "page2", new PdfImageExtractionProcessor(new() {
             PageNumber = 2,
             MaxPixelSize = 600,
@@ -77,8 +84,6 @@ public sealed class Tests
     [TestMethod]
     public async Task BackgroundColor()
     {
-        ResetRepository();
-
         var fileId = await AddPdfAsync(TestPdf.Create(400, 200), "thumbnail", new PdfImageExtractionProcessor(new() {
             MaxPixelSize = 400,
             BackgroundColor = PdfBackgroundColor.FromRgb(255, 0, 0),
@@ -91,8 +96,6 @@ public sealed class Tests
     [TestMethod]
     public async Task ExtractAtDpi()
     {
-        ResetRepository();
-
         // 400x200 points at 144 DPI = 800x400 pixels (within the default 2048 MaxPixelSize cap):
         var fileId = await AddPdfAsync(TestPdf.Create(400, 200), "thumbnail", new PdfImageExtractionProcessor(new() {
             Dpi = 144,
@@ -106,8 +109,6 @@ public sealed class Tests
     [TestMethod]
     public async Task ExtractAtDpiCappedByMaxPixelSize()
     {
-        ResetRepository();
-
         // 400x200 points at 144 DPI = 800x400 pixels, capped to a 400 pixel longest edge:
         var fileId = await AddPdfAsync(TestPdf.Create(400, 200), "thumbnail", new PdfImageExtractionProcessor(new() {
             Dpi = 144,
@@ -146,8 +147,6 @@ public sealed class Tests
     [TestMethod]
     public async Task PageNumberOutOfRange()
     {
-        ResetRepository();
-
         var ex = await Should.ThrowAsync<FileProcessingException>(
             AddPdfAsync(TestPdf.Create(300, 300), "page3", new PdfImageExtractionProcessor(new() {
                 PageNumber = 3,
@@ -159,8 +158,6 @@ public sealed class Tests
     [TestMethod]
     public async Task UnsupportedExtension()
     {
-        ResetRepository();
-
         var pipeline = new PdfImageExtractionProcessor(PdfImageExtractionProcessingOptions.Standard).ToPipeline();
 
         await using var stream = new MemoryStream(TestPdf.Create(300, 300));
@@ -176,8 +173,6 @@ public sealed class Tests
     [TestMethod]
     public async Task InvalidPdf()
     {
-        ResetRepository();
-
         var pipeline = new PdfImageExtractionProcessor(PdfImageExtractionProcessingOptions.Standard).ToPipeline();
 
         await using var stream = new MemoryStream("This is not a PDF document."u8.ToArray());
@@ -198,24 +193,7 @@ public sealed class Tests
         var added = await txn.AddAsync(stream, ".pdf", leaveOpen: true, _pdfValidationPipeline, TestContext.CancellationToken);
         await _repo.AddVariantAsync(added.FileId, variantId, processor.ToPipeline(), TestContext.CancellationToken);
 
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
         return added.FileId;
-    }
-
-    private static void ResetRepository()
-    {
-        lock (_repo)
-        {
-            if (_initialized)
-                return;
-
-            _initialized = true;
-
-            if (_repoDir.Exists)
-                _repoDir.Delete(true);
-
-            _repoDir.Create();
-            _repo.EnsureCreated();
-        }
     }
 }

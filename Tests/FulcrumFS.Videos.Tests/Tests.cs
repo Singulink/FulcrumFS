@@ -37,7 +37,7 @@ public sealed partial class Tests
                 ResizeOptions = new(VideoResizeMode.FitDown, 64, 36),
             }).ToPipeline(), TestContext.CancellationToken);
 
-            await txn.CommitAsync(TestContext.CancellationToken);
+            await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
         }
 
         var videoPath = (await repo.GetAsync(fileId)).Path;
@@ -49,7 +49,7 @@ public sealed partial class Tests
         await using (var txn = await repo.BeginTransactionAsync())
         {
             await txn.DeleteAsync(fileId, TestContext.CancellationToken);
-            await txn.CommitAsync(TestContext.CancellationToken);
+            await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
         }
 
         videoPath.Exists.ShouldBeFalse();
@@ -253,7 +253,7 @@ public sealed partial class Tests
         lastProgress.ShouldBe(1.0, "Progress should end at 1.0");
 
         await addAsyncTask.ConfigureAwait(false);
-        await txn.CommitAsync(TestContext.CancellationToken);
+        await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
     }
 
     [TestMethod]
