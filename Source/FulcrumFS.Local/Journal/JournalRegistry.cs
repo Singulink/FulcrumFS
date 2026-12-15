@@ -177,7 +177,7 @@ internal sealed class JournalRegistry(LeafLock journalLock)
         journalLock.EnsureHeld();
         destination.EnsureCapacity(destination.Count + _files.ItemCount);
 
-        // Each transaction's status is worked out once, and its files are walked without looking the transaction up again.
+        // Each transaction's status is worked out once, and its files are walked after a single lookup of the transaction.
         foreach (var files in _files.Groups)
         {
             var status = GetStatus(files.Key);
