@@ -403,6 +403,13 @@ internal static class FFmpegUtils
                 doneRotate = true;
             }
 
+            if (hwaccel is not null && Rotation != 0)
+            {
+                // The rotation is in the frames now, so the display matrix must not reach the output, or players would rotate the video again. ffmpeg
+                // removes it itself when it applies the rotation, but since 9.1 it keeps it for hardware frames, which it does not rotate.
+                steps.Add("sidedata=mode=delete:type=DISPLAYMATRIX");
+            }
+
             if (ResizeTo is var (w2, h2) && !doneResize)
             {
                 if (!doneHWDownload && hwaccel == "videotoolbox" && FFprobeUtils.Configuration.SupportsScaleVtFilter)
