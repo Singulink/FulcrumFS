@@ -33,8 +33,7 @@ public interface IRepoFile
     /// Gets the extension of the file including the leading period, or an empty string if it has no extension.
     /// </summary>
     /// <remarks>
-    /// A variant stored as an alias of its source (see <see cref="FileProcessingPipeline.AliasWhenVariantSourceUnchanged"/>) has the extension of the source
-    /// whose content it shares.
+    /// A variant whose pipeline made no changes is stored as an alias of its source, and has the extension of the source whose content it shares.
     /// </remarks>
     string Extension { get; }
 

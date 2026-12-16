@@ -80,7 +80,7 @@ public interface IFileRepoTransaction : IAsyncDisposable
     /// </remarks>
     /// <exception cref="FileProcessingException">A processor in the pipeline rejected or failed to process the source.</exception>
     /// <exception cref="FileSourceUnchangedException">The pipeline made no changes to the source and its
-    /// <see cref="FileProcessingPipeline.ThrowWhenMainSourceUnchanged"/> option is set.</exception>
+    /// <see cref="FileProcessingPipeline.UnchangedMainSourceMode"/> is <see cref="UnchangedMainSourceMode.Throw"/>.</exception>
     /// <exception cref="RepoInsufficientFreeSpaceException">The repository is short of free space. Nothing was written, and the transaction is as it
     /// was.</exception>
     /// <exception cref="ArgumentException">The extension is not valid, or the pipeline declares a variant twice or with an ID that is too long. Like

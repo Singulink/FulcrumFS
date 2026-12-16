@@ -42,7 +42,7 @@ public static class FileRepoPaths
     /// The file extension used for alias markers in the repository, which go in a file group's directory alongside data files.
     /// </summary>
     /// <remarks>
-    /// An alias marker stands in for a variant whose pipeline produced no changes (see <c>FileProcessingPipeline.SkipWhenSourceUnchanged</c>); the marker
+    /// An alias marker stands in for a variant whose pipeline produced no changes, which is always stored as one in format version 3; the marker
     /// filename encodes a pointer to the resolved source data file in the form <c>{variantId}.{sourceVariantId}.{sourceExt}.alias</c>, where
     /// <c>sourceVariantId</c> is either a normalized variant ID or the literal <see cref="MainFileName"/> sentinel (<c>$main</c>) and <c>sourceExt</c> is the
     /// data extension without a leading dot. Aliases always point to real data files (never to other aliases) so resolution is a single direct lookup.

@@ -43,6 +43,32 @@ public sealed class PipelineProviderTests
         group.VariantFiles[0].VariantId.ShouldBe("copy");
         group.VariantFiles[0].Extension.ShouldBe(".jpg");
         File.Exists(group.VariantFiles[0].Path.PathExport).ShouldBeTrue();
+
+        // A pipeline without processors makes no changes, so the variant is an alias of the main file.
+        group.VariantFiles[0].Path.ShouldBe(group.MainFile.Path);
+    }
+
+    [TestMethod]
+    public void UnchangedMainSourceMode_IsStoreByDefault_IsSetByToPipeline_AndIsKeptByWithVariant()
+    {
+        var processor = new FileFormatValidationProcessor(new FileFormatValidationOptions(FileFormat.Jpeg));
+
+        new FileProcessingPipeline().UnchangedMainSourceMode.ShouldBe(UnchangedMainSourceMode.Store);
+        processor.ToPipeline().UnchangedMainSourceMode.ShouldBe(UnchangedMainSourceMode.Store);
+
+        var throwing = processor.ToPipeline(unchangedMainSourceMode: UnchangedMainSourceMode.Throw);
+
+        throwing.UnchangedMainSourceMode.ShouldBe(UnchangedMainSourceMode.Throw);
+        throwing.WithVariant("thumb", FileProcessingPipeline.Empty).UnchangedMainSourceMode.ShouldBe(UnchangedMainSourceMode.Throw);
+    }
+
+    [TestMethod]
+    public void UnchangedMainSourceMode_UndefinedValue_Throws()
+    {
+        var processor = new FileFormatValidationProcessor(new FileFormatValidationOptions(FileFormat.Jpeg));
+
+        Should.Throw<ArgumentOutOfRangeException>(() => new FileProcessingPipeline() { UnchangedMainSourceMode = (UnchangedMainSourceMode)2 });
+        Should.Throw<ArgumentOutOfRangeException>(() => processor.ToPipeline(unchangedMainSourceMode: (UnchangedMainSourceMode)(-1)));
     }
 
     [TestMethod]
@@ -192,7 +218,8 @@ public sealed class PipelineProviderTests
 
         await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
 
-        // The main pipeline reports under a null variant ID, then the "copy" variant reports under its own variant ID.
+        // The main pipeline reports under a null variant ID, then the "copy" variant reports under its own variant ID. Its processor makes no changes, so
+        // it is stored as an alias of the main file, and it reports all the same.
         progress.ShouldBe(
         [
             new(null, "FileFormatValidationProcessor", 0.0),

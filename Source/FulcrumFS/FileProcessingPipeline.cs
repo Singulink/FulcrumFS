@@ -33,31 +33,31 @@ public class FileProcessingPipeline : IFileProcessingPipelineProvider, IFileProc
     }
 
     /// <summary>
-    /// Gets or initializes a value indicating whether a variant pipeline should produce an alias to its source variant when running the pipeline results in no
-    /// changes to the source file. Default is <see langword="false"/>.
+    /// Gets or initializes what the add of a new file does when this pipeline, as its main pipeline, makes no changes to the source. Default is
+    /// <see cref="UnchangedMainSourceMode.Store"/>.
     /// </summary>
     /// <remarks>
-    /// <para>This property only applies to variant pipelines (the top-level pipeline passed to a variant-add method on <see cref="IFileRepo"/>, or any nested
-    /// entry in <see cref="Variants"/>). It has no effect on the main pipeline of a transaction add call; use
-    /// <see cref="ThrowWhenMainSourceUnchanged"/> for that scenario.</para>
-    /// <para>When this property is <see langword="true"/> and no processor in the pipeline reports changes, no data file is stored for the variant. Instead, a
-    /// zero-byte alias marker is written that transparently resolves to the variant's source on fetch operations. Nested variants of the aliased variant
-    /// continue to run against the unchanged parent source.</para>
-    /// <para>This is useful for avoiding storing duplicate files. For example, a frame variant pipeline that produces no changes when the source image is
-    /// already small enough will store an alias to the source instead of an identical copy.</para>
+    /// <para>
+    /// This property only applies to the main pipeline of a transactional add, because the main file cannot be left out of a file group. It has no effect on
+    /// a variant pipeline (the top-level pipeline passed to a variant-add method on <see cref="IFileRepo"/>, or any nested entry in
+    /// <see cref="Variants"/>).</para>
+    /// <para>
+    /// A variant pipeline that makes no changes to its source is always stored as an alias of that source: no data file is stored for the variant, and
+    /// fetching it gives the content of its source. The variants it declares run against that unchanged source. For example, a thumbnail pipeline that makes
+    /// no changes when the source image is already small enough stores an alias in place of an identical copy.</para>
+    /// <para>
+    /// A pipeline has made no changes when none of its processors reported a change, which includes a pipeline that has no processors. The content of the
+    /// result is not compared with the source.</para>
     /// </remarks>
-    public bool AliasWhenVariantSourceUnchanged { get; init; }
-
-    /// <summary>
-    /// Gets or initializes a value indicating whether the main pipeline of a transaction add call should throw a
-    /// <see cref="FileSourceUnchangedException"/> when running the pipeline results in no changes to the source file. Default is <see langword="false"/>.
-    /// </summary>
-    /// <remarks>
-    /// This property only applies to the main pipeline of a transactional add; it has no effect on variant pipelines (use
-    /// <see cref="AliasWhenVariantSourceUnchanged"/> for those). When <see langword="true"/> and no processor reports changes, the exception is propagated to
-    /// the caller so the add can be aborted (the main file cannot be omitted from a file group).
-    /// </remarks>
-    public bool ThrowWhenMainSourceUnchanged { get; init; }
+    /// <exception cref="ArgumentOutOfRangeException">The value is not a defined <see cref="FulcrumFS.UnchangedMainSourceMode"/> value.</exception>
+    public UnchangedMainSourceMode UnchangedMainSourceMode
+    {
+        get;
+        init {
+            value.ThrowIfNotDefined();
+            field = value;
+        }
+    }
 
 #pragma warning restore SA1623
 
@@ -149,8 +149,7 @@ public class FileProcessingPipeline : IFileProcessingPipelineProvider, IFileProc
         return new FileProcessingPipeline(Processors)
         {
             SourceBufferingMode = SourceBufferingMode,
-            AliasWhenVariantSourceUnchanged = AliasWhenVariantSourceUnchanged,
-            ThrowWhenMainSourceUnchanged = ThrowWhenMainSourceUnchanged,
+            UnchangedMainSourceMode = UnchangedMainSourceMode,
             Variants = newVariants,
         };
     }
@@ -170,14 +169,20 @@ public class FileProcessingPipeline : IFileProcessingPipelineProvider, IFileProc
     /// <param name="knownRepoFileSource"><see langword="true"/> if the source of the context is a file already stored in the repository, which
     /// <see cref="SourceBufferingMode.ForceTempCopy"/> then does not copy; otherwise <see langword="false"/>.</param>
     /// <param name="isMainPipeline"><see langword="true"/> if this is the main pipeline of a transactional add, to which
-    /// <see cref="ThrowWhenMainSourceUnchanged"/> applies; <see langword="false"/> if it is a variant pipeline, to which
-    /// <see cref="AliasWhenVariantSourceUnchanged"/> applies.</param>
+    /// <see cref="UnchangedMainSourceMode"/> applies; <see langword="false"/> if it is a variant pipeline.</param>
     /// <remarks>
+    /// <para>
     /// This method exists for <see cref="IFileRepo"/> implementations and is not meant for application code. When it returns, the implementation reads the
-    /// result with <see cref="FileProcessingContext.GetSourceAsFileAsync"/> or <see cref="FileProcessingContext.GetSourceAsSeekableStreamAsync"/>.
+    /// result of a main pipeline, or of a variant pipeline that made changes, with <see cref="FileProcessingContext.GetSourceAsFileAsync"/> or
+    /// <see cref="FileProcessingContext.GetSourceAsSeekableStreamAsync"/>.</para>
+    /// <para>
+    /// A variant pipeline never ends in <see cref="FileSourceUnchangedException"/>. The implementation reads <see cref="FileProcessingContext.HasChanges"/>
+    /// when this method returns, and stores a variant whose pipeline made no changes as an alias of its source, without reading the result. A
+    /// <see cref="FileSourceUnchangedException"/> that a processor throws itself is not that signal: it is a failure of the pipeline like any other
+    /// <see cref="FileProcessingException"/>, and the implementation lets it end the add.</para>
     /// </remarks>
-    /// <exception cref="FileSourceUnchangedException">No processor changed the source and the property that applies to the pipeline, as selected by
-    /// <paramref name="isMainPipeline"/>, is <see langword="true"/>.</exception>
+    /// <exception cref="FileSourceUnchangedException">This is the main pipeline, no processor changed the source, and <see cref="UnchangedMainSourceMode"/>
+    /// is <see cref="UnchangedMainSourceMode.Throw"/>.</exception>
     [EditorBrowsable(EditorBrowsableState.Never)]
     public async Task ExecuteAsync(FileProcessingContext context, Func<ProgressValue, ValueTask>? progressCallback, bool knownRepoFileSource, bool isMainPipeline)
     {
@@ -245,9 +250,7 @@ public class FileProcessingPipeline : IFileProcessingPipelineProvider, IFileProc
             await context.SetResultAsync(result, oneStepLeft).ConfigureAwait(false);
         }
 
-        bool throwOnUnchanged = isMainPipeline ? ThrowWhenMainSourceUnchanged : AliasWhenVariantSourceUnchanged;
-
-        if (throwOnUnchanged && !context.HasChanges)
+        if (isMainPipeline && UnchangedMainSourceMode is UnchangedMainSourceMode.Throw && !context.HasChanges)
             throw new FileSourceUnchangedException();
     }
 }

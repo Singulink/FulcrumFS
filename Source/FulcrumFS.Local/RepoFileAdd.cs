@@ -25,8 +25,8 @@ namespace FulcrumFS;
 /// <para>
 /// <b>What is written into the group</b> is what format version 2 writes for a new file, which are the generation 0 names of format version 3: the
 /// main file <c>$main{ext}</c>, a data file <c>{variant}{ext}</c> for each variant, and an alias <c>{variant}.{source}.{sourceExt}.alias</c> for
-/// a variant whose pipeline left its source unchanged and asks for an alias. The rules of format version 3 for variants (an alias always,
-/// generations) come with the variants; an add of a new file needs none of them, because nothing of the file exists yet.</para>
+/// a variant whose pipeline left its source unchanged, which is always stored as one. The generations of format version 3 come with the variants;
+/// an add of a new file needs none, because nothing of the file exists yet.</para>
 /// <para>
 /// Not thread-safe: one add uses one instance, under the lock of its transaction.</para>
 /// </remarks>
@@ -272,36 +272,15 @@ internal sealed class RepoFileAdd : IAsyncDisposable
 
         node.Context = context;
 
-        IAbsoluteFilePath? result = null;
+        // A main pipeline that changed nothing throws here if its mode says so, and is otherwise stored as it is: the main file is never an alias.
+        await pipeline.ExecuteAsync(context, _progressCallback, knownRepoFileSource: fileSource is not null, isMainPipeline: variantId is null)
+            .ConfigureAwait(false);
 
-        try
+        if (variantId is not null && !context.HasChanges)
         {
-            await pipeline.ExecuteAsync(context, _progressCallback, knownRepoFileSource: fileSource is not null, isMainPipeline: variantId is null)
-                .ConfigureAwait(false);
-
-            result = await context.GetSourceAsFileAsync().ConfigureAwait(false);
-
-            // The result has to be in the working directory, so that the move into the group is a rename on one volume.
-            if (!context.IsTempWorkingFile(result))
-            {
-                var workFile = context.GetNewWorkFile(context.Extension);
-
-                workFile.ParentDirectory.Create();
-                await result.CopyToAsync(workFile, _cancellationToken).ConfigureAwait(false);
-                result = workFile;
-                _cancellationToken.ThrowIfCancellationRequested();
-            }
-        }
-        catch (FileSourceUnchangedException) when (variantId is not null && pipeline.AliasWhenVariantSourceUnchanged)
-        {
-            // The pipeline of a variant changed nothing: the variant becomes an alias, below.
-            result = null;
-        }
-
-        if (result is null)
-        {
-            // In place of a second copy of the data, the variant is an empty alias that names the data file its source resolves to. An alias never
-            // names another alias, so the root of the parent is carried down. The variants of this one run against the unchanged source.
+            // No processor of the variant's pipeline reported a change, which is always so for a pipeline without processors. In place of a second copy
+            // of the data, the variant is an empty alias that names the data file its source resolves to, and the result of the pipeline is not read.
+            // An alias never names another alias, so the root of the parent is carried down. The variants of this one run against the unchanged source.
             workingDirectory.Create();
 
             node.IsAlias = true;
@@ -321,6 +300,23 @@ internal sealed class RepoFileAdd : IAsyncDisposable
             await RunVariantsAsync(pipeline, fileSource!, parentRootVariantId, parentRootExtension).ConfigureAwait(false);
             return;
         }
+
+        var result = await context.GetSourceAsFileAsync().ConfigureAwait(false);
+
+        // The result has to be in the working directory, so that the move into the group is a rename on one volume.
+        if (!context.IsTempWorkingFile(result))
+        {
+            var workFile = context.GetNewWorkFile(context.Extension);
+
+            workFile.ParentDirectory.Create();
+            await result.CopyToAsync(workFile, _cancellationToken).ConfigureAwait(false);
+            result = workFile;
+            _cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        // The main file is known by its name, so it may have any extension.
+        if (variantId is not null)
+            RepoVariantAdd.ThrowIfMarkerExtension(_fileId, variantId, context.Extension);
 
         node.Extension = context.Extension;
         node.RootVariantId = variantId ?? FileRepoPaths.MainFileName;

@@ -192,26 +192,39 @@ public sealed class ImplementationSpiTests
     }
 
     [TestMethod]
-    public async Task ExecuteAsync_UnchangedSource_ThrowsOnlyWhenThePropertyForThePipelineKindIsSet()
+    public async Task ExecuteAsync_UnchangedSource_ThrowsOnlyForAMainPipelineInThrowMode()
     {
         var dir = NewTestDir();
-        var throwForMain = new FileProcessingPipeline(new NoChangeCountingProcessor()) { ThrowWhenMainSourceUnchanged = true };
-        var aliasForVariant = new FileProcessingPipeline(new NoChangeCountingProcessor()) { AliasWhenVariantSourceUnchanged = true };
+        var throwMode = new FileProcessingPipeline(new NoChangeCountingProcessor()) { UnchangedMainSourceMode = UnchangedMainSourceMode.Throw };
+        var storeMode = new FileProcessingPipeline(new NoChangeCountingProcessor());
+        var emptyThrowMode = new FileProcessingPipeline() { UnchangedMainSourceMode = UnchangedMainSourceMode.Throw };
+        var changingThrowMode = new FileProcessingPipeline(new RewriteProcessor()) { UnchangedMainSourceMode = UnchangedMainSourceMode.Throw };
 
-        await RunAsync(throwForMain, isMainPipeline: true).ShouldThrowAsync<FileSourceUnchangedException>();
-        await RunAsync(throwForMain, isMainPipeline: false);
+        // A pipeline without processors changes nothing too.
+        await RunAsync(throwMode, isMainPipeline: true).ShouldThrowAsync<FileSourceUnchangedException>();
+        await RunAsync(emptyThrowMode, isMainPipeline: true).ShouldThrowAsync<FileSourceUnchangedException>();
 
-        await RunAsync(aliasForVariant, isMainPipeline: false).ShouldThrowAsync<FileSourceUnchangedException>();
-        await RunAsync(aliasForVariant, isMainPipeline: true);
+        (await RunAsync(storeMode, isMainPipeline: true)).ShouldBeFalse();
+        (await RunAsync(changingThrowMode, isMainPipeline: true)).ShouldBeTrue();
 
-        async Task RunAsync(FileProcessingPipeline pipeline, bool isMainPipeline)
+        // A variant pipeline never throws: the implementation reads HasChanges, and stores a variant that has none as an alias.
+        (await RunAsync(throwMode, isMainPipeline: false)).ShouldBeFalse();
+        (await RunAsync(emptyThrowMode, isMainPipeline: false)).ShouldBeFalse();
+        (await RunAsync(storeMode, isMainPipeline: false)).ShouldBeFalse();
+        (await RunAsync(changingThrowMode, isMainPipeline: false)).ShouldBeTrue();
+
+        // Returns HasChanges of the context.
+        async Task<bool> RunAsync(FileProcessingPipeline pipeline, bool isMainPipeline)
         {
             var workDir = dir.CombineDirectory("work" + Interlocked.Increment(ref _counter).ToString(System.Globalization.CultureInfo.InvariantCulture));
             string? variantId = isMainPipeline ? null : "variant";
             var context = new FileProcessingContext(FileId.CreateSecure(), variantId, workDir, new MemoryStream([1, 2, 3]), ".bin", false, default);
 
             await using (context)
+            {
                 await pipeline.ExecuteAsync(context, progressCallback: null, knownRepoFileSource: false, isMainPipeline);
+                return context.HasChanges;
+            }
         }
     }
 

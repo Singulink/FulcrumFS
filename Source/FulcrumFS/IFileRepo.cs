@@ -92,9 +92,8 @@ public interface IFileRepo : IReadOnlyFileRepo
     /// <param name="sourceVariantId">The ID of the variant to process, or <see langword="null"/> to process the main file.</param>
     /// <param name="pipeline">The processing pipeline for the top-level variant, or the selector that chooses one by extension.</param>
     /// <param name="cancellationToken">A cancellation token that cancels the operation.</param>
-    /// <returns>The stored variants in pre-order (the top-level variant first, then nested variants in declaration order). A variant whose pipeline asks for
-    /// an alias when it leaves its source unchanged (see <see cref="FileProcessingPipeline.AliasWhenVariantSourceUnchanged"/>) is stored as an alias then,
-    /// is included, and resolves to the content of its source.</returns>
+    /// <returns>The stored variants in pre-order (the top-level variant first, then nested variants in declaration order). A variant whose pipeline leaves
+    /// its source unchanged is stored as an alias of that source, is included, and resolves to the content of its source.</returns>
     /// <remarks>
     /// <para>
     /// The file can be one whose transaction has not committed yet: a file exists from the moment its add returns. Its variant is stored at once all

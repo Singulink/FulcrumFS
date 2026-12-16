@@ -1,11 +1,16 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// Represents an exception that can be thrown when file processing does not result in any changes to the source file.
+/// Represents an exception that the add of a new file throws when its main pipeline left the source unchanged and is set to reject that.
 /// </summary>
 /// <remarks>
-/// See <see cref="FileProcessingPipeline.AliasWhenVariantSourceUnchanged"/> and <see cref="FileProcessingPipeline.ThrowWhenMainSourceUnchanged"/> for more
-/// information about when this exception may be thrown.
+/// <para>
+/// The add of a new file throws this exception when no processor of its main pipeline changed the source and the pipeline's
+/// <see cref="FileProcessingPipeline.UnchangedMainSourceMode"/> is <see cref="UnchangedMainSourceMode.Throw"/>. Nothing is stored then. A variant
+/// pipeline that leaves its source unchanged never ends in this exception: the variant is stored as an alias of its source.</para>
+/// <para>
+/// A processor reports that it made no changes through the <see cref="FileProcessingResult"/> it returns, not by throwing this exception. A processor that
+/// throws it fails the add, as any other <see cref="FileProcessingException"/> does.</para>
 /// </remarks>
 public class FileSourceUnchangedException : FileProcessingException
 {

@@ -344,13 +344,13 @@ partial class Tests
         string? exceptionMessage,
         (int NewStreamCount, (int From, int To, string ExtensionToCheckWith, bool Equal)[] StreamMapping)? expectedChanges,
         string? addAsyncExtensionOverride = null,
-        bool throwWhenMainSourceUnchanged = false,
+        UnchangedMainSourceMode unchangedMainSourceMode = UnchangedMainSourceMode.Store,
         bool pathIsAbsolute = false,
         Func<string, Task>? afterFinishedAction = null,
         bool forceProgressReporting = false)
     {
         // Create the processing pipeline:
-        var pipeline = new VideoProcessor(options).ToPipeline(throwWhenMainSourceUnchanged: throwWhenMainSourceUnchanged);
+        var pipeline = new VideoProcessor(options).ToPipeline(unchangedMainSourceMode: unchangedMainSourceMode);
 
         // Open the source video file:
         var fullFileName = pathIsAbsolute ? FilePath.ParseAbsolute(videoFileName) : _videoFilesDir.CombineFile(videoFileName);

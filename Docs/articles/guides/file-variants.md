@@ -29,9 +29,7 @@ Attach a variant to a pipeline or a processor with <xref:FulcrumFS.FileProcessin
 ```csharp
 // On upload, store the original image and a 256x256 thumbnail at the same time.
 var pipeline = new ImageProcessor(ImageProcessingOptions.Preserve)
-    .WithVariant(
-        "thumbnail",
-        new ImageProcessor(thumbnailOptions).ToPipeline(aliasWhenVariantSourceUnchanged: true));
+    .WithVariant("thumbnail", new ImageProcessor(thumbnailOptions));
 
 var added = await txn.AddAsync(source, ".jpg", leaveOpen: true, pipeline);
 
@@ -43,9 +41,7 @@ The declared variants are exposed through <xref:FulcrumFS.FileProcessingPipeline
 
 #### Aliasing identical variants
 
-<!-- TODO(format-v3): in v3 a variant whose content equals its source is always an alias, and AliasWhenVariantSourceUnchanged goes -->
-
-If a variant pipeline reports no changes relative to its source and the pipeline's <xref:FulcrumFS.FileProcessingPipeline.AliasWhenVariantSourceUnchanged> is `true`, the repository stores a zero-byte alias to the source instead of a duplicate. The variant remains fully addressable; reads transparently resolve to the source's bytes. This is exactly what you want for a thumbnail pipeline applied to an image that is already 256x256: there is no point storing the same bytes twice. See [Variant Aliasing](../concepts/variant-aliasing.md).
+If a variant pipeline reports no changes relative to its source, the repository always stores a zero-byte alias to the source instead of a duplicate, and so it does for a pipeline with no processors. The variant remains fully addressable; reads transparently resolve to the source's bytes. This is exactly what you want for a thumbnail pipeline applied to an image that is already 256x256: there is no point storing the same bytes twice. See [Variant Aliasing](../concepts/variant-aliasing.md).
 
 > [!TIP]
 > Use descriptive variant IDs that encode their purpose, for example `"thumbnail-256"` or `"web-jpeg"`. The IDs are stable identifiers your code passes back to <xref:FulcrumFS.FileRepo.GetVariantAsync*>, so picking meaningful names up front makes call sites self-documenting and makes it easy to add new sizes later without ambiguity.

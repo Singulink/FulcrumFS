@@ -34,24 +34,21 @@ public abstract class FileProcessor : IFileProcessingPipelineProvider, IFileProc
     /// Creates a <see cref="FileProcessingPipeline"/> that contains this processor.
     /// </summary>
     /// <param name="sourceBufferingMode">The mode to use for buffering source streams to temporary repository work files.</param>
-    /// <param name="aliasWhenVariantSourceUnchanged">
-    /// When <see langword="true"/>, an alias to the source is stored if a variant pipeline run produces no changes. See
-    /// <see cref="FileProcessingPipeline.AliasWhenVariantSourceUnchanged"/> for details.
+    /// <param name="unchangedMainSourceMode">
+    /// What the add of a new file does when the pipeline, as its main pipeline, makes no changes to the source. See
+    /// <see cref="FileProcessingPipeline.UnchangedMainSourceMode"/> for details. A variant pipeline that makes no changes is always stored as an alias of
+    /// its source.
     /// </param>
-    /// <param name="throwWhenMainSourceUnchanged">
-    /// When <see langword="true"/>, a <see cref="FileSourceUnchangedException"/> is thrown to the caller if a transactional main pipeline run produces no
-    /// changes. See <see cref="FileProcessingPipeline.ThrowWhenMainSourceUnchanged"/> for details.
-    /// </param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="sourceBufferingMode"/> is not a defined <see cref="SourceBufferingMode"/> value, or
+    /// <paramref name="unchangedMainSourceMode"/> is not a defined <see cref="UnchangedMainSourceMode"/> value.</exception>
     public FileProcessingPipeline ToPipeline(
         SourceBufferingMode sourceBufferingMode = SourceBufferingMode.Auto,
-        bool aliasWhenVariantSourceUnchanged = false,
-        bool throwWhenMainSourceUnchanged = false)
+        UnchangedMainSourceMode unchangedMainSourceMode = UnchangedMainSourceMode.Store)
     {
         return new FileProcessingPipeline(this)
         {
             SourceBufferingMode = sourceBufferingMode,
-            AliasWhenVariantSourceUnchanged = aliasWhenVariantSourceUnchanged,
-            ThrowWhenMainSourceUnchanged = throwWhenMainSourceUnchanged,
+            UnchangedMainSourceMode = unchangedMainSourceMode,
         };
     }
 

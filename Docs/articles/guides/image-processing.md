@@ -97,15 +97,11 @@ Set <xref:FulcrumFS.Images.ImageProcessingOptions.SourceValidation> to an <xref:
 
 ## Generating a Thumbnail Variant
 
-<!-- TODO(format-v3): the aliasWhenVariantSourceUnchanged parameter goes in v3: a variant whose content equals its source is always an alias -->
-
 Combine a main processor with a resized variant to produce a thumbnail alongside the original at add time. This is the typical photo-upload pipeline for a gallery:
 
 ```csharp
 var pipeline = new ImageProcessor(ImageProcessingOptions.Preserve)
-    .WithVariant(
-        "thumbnail",
-        new ImageProcessor(thumbnailOptions).ToPipeline(aliasWhenVariantSourceUnchanged: true));
+    .WithVariant("thumbnail", new ImageProcessor(thumbnailOptions));
 
 // Upload handler.
 var added = await txn.AddAsync(uploadStream, ".jpg", leaveOpen: true, pipeline);
@@ -114,10 +110,10 @@ var added = await txn.AddAsync(uploadStream, ".jpg", leaveOpen: true, pipeline);
 // added.VariantFiles  -> [ thumbnail @ 256x256 ]
 ```
 
-Passing `aliasWhenVariantSourceUnchanged: true` when materializing the variant pipeline means an already-small upload (256x256 or less, in this case) does not store a duplicate copy of the same bytes under the thumbnail ID; the variant is recorded as a zero-byte alias that resolves transparently to the original. See [Thumbnails and Other Variants](file-variants.md) for the variant model and [Variant Aliasing](../concepts/variant-aliasing.md) for the alias mechanism.
+An already-small upload (256x256 or less, in this case) that the thumbnail processor leaves unchanged does not store a duplicate copy of the same bytes under the thumbnail ID: the variant is recorded as a zero-byte alias that resolves transparently to the original. See [Thumbnails and Other Variants](file-variants.md) for the variant model and [Variant Aliasing](../concepts/variant-aliasing.md) for the alias mechanism.
 
 > [!TIP]
-> When you do not need to set pipeline-level switches like `aliasWhenVariantSourceUnchanged`, <xref:FulcrumFS.FileProcessingPipeline.WithVariant*> also accepts a bare <xref:FulcrumFS.FileProcessor> as a shorthand for a single-step variant pipeline.
+> <xref:FulcrumFS.FileProcessingPipeline.WithVariant*> accepts a bare <xref:FulcrumFS.FileProcessor> as a shorthand for a single-step variant pipeline, as above. Call <xref:FulcrumFS.FileProcessor.ToPipeline*> when the variant pipeline needs a setting of its own, such as <xref:FulcrumFS.FileProcessingPipeline.SourceBufferingMode>.
 
 ## Next Steps
 

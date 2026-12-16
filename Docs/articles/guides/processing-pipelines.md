@@ -89,7 +89,7 @@ public sealed class CsvHeaderProcessor(string expectedHeader) : FileProcessor
 }
 ```
 
-Each result carries a `hasChanges` flag. Report `false` when the step did not alter the source. The change-detection switches below read this flag: one stores an alias for an unchanged variant, and the other throws for an unchanged main file.
+Each result carries a `hasChanges` flag. Report `false` only when the result has exactly the content of the source the step was given. The repository reads this flag once the pipeline has run: a variant whose pipeline reported no changes is stored as an alias of its source and its result is discarded, so a step that alters the content but reports `false` loses its output there. A main pipeline can be set to throw when it leaves the source unchanged. Both are described below.
 
 The <xref:FulcrumFS.FileProcessingContext> exposes <xref:FulcrumFS.FileProcessingContext.FileId>, <xref:FulcrumFS.FileProcessingContext.VariantId>, <xref:FulcrumFS.FileProcessingContext.Extension>, <xref:FulcrumFS.FileProcessingContext.IsLastProcessStep>, and a <xref:FulcrumFS.FileProcessingContext.CancellationToken>.
 
@@ -106,13 +106,11 @@ A few pipeline properties tune behavior:
 
 #### Aliasing unchanged variants
 
-<!-- TODO(format-v3): AliasWhenVariantSourceUnchanged goes in v3: a variant whose content equals its source is always an alias -->
-
-On a variant pipeline, set <xref:FulcrumFS.FileProcessingPipeline.AliasWhenVariantSourceUnchanged> to `true` so that when processing reports no changes, an alias to the source is stored instead of a duplicate copy. This is what makes a "256x256 thumbnail" pipeline storage-efficient when the source image is already 256x256 or smaller. This property applies only to variant pipelines. See [Variant Aliasing](../concepts/variant-aliasing.md).
+A variant whose pipeline reports no changes is always stored as an alias of its source instead of a duplicate copy, and so is a variant whose pipeline has no processors. There is nothing to set: this is what makes a "256x256 thumbnail" pipeline storage-efficient when the source image is already 256x256 or smaller. Only the `hasChanges` flags count, and the content is not compared, so a step that rewrites the source and reports a change stores a file of its own even when its output matches the source byte for byte. See [Variant Aliasing](../concepts/variant-aliasing.md).
 
 #### Rejecting unchanged main sources
 
-On a main-file pipeline, set <xref:FulcrumFS.FileProcessingPipeline.ThrowWhenMainSourceUnchanged> to `true` to throw <xref:FulcrumFS.FileSourceUnchangedException> when processing leaves the main source unchanged. This is useful when an unchanged result points to a caller error. For example, on a re-encode endpoint, output identical to the input means that the upload was already in the target format, and the call should be rejected as a no-op rather than succeed silently.
+On a main-file pipeline, set <xref:FulcrumFS.FileProcessingPipeline.UnchangedMainSourceMode> to <xref:FulcrumFS.UnchangedMainSourceMode.Throw> to throw <xref:FulcrumFS.FileSourceUnchangedException> when processing leaves the main source unchanged; nothing is stored then. The default, <xref:FulcrumFS.UnchangedMainSourceMode.Store>, stores the main file with the content it was given. Throwing is useful when an unchanged result points to a caller error. For example, on a re-encode endpoint, output identical to the input means that the upload was already in the target format, and the call should be rejected as a no-op rather than succeed silently. The setting has no effect on a variant pipeline.
 
 ## Next Steps
 

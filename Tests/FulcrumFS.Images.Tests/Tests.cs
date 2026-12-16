@@ -213,13 +213,13 @@ public sealed class Tests
     }
 
     [TestMethod]
-    public async Task SkipWhenSourceUnchanged()
+    public async Task UnchangedMainSourceModeThrow()
     {
         var pipeline = new ImageProcessor(new() {
             Formats = [new(ImageFormat.Jpeg)],
             Resize = new(ImageResizeMode.FitDown, 2000, 2000),
             ReencodeMode = ImageReencodeMode.AvoidReencoding,
-        }).ToPipeline(throwWhenMainSourceUnchanged: true);
+        }).ToPipeline(unchangedMainSourceMode: UnchangedMainSourceMode.Throw);
 
         await using var stream = _imageFile.OpenAsyncStream();
 

@@ -3,8 +3,8 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// A processor that reports no changes (passing the source through unchanged) and counts how many times it was invoked. Combined with
-/// <see cref="FileProcessingPipeline.AliasWhenVariantSourceUnchanged"/> it causes an alias marker to be written for the variant.
+/// A processor that reports no changes (passing the source through unchanged) and counts how many times it was invoked. In a variant pipeline it causes an
+/// alias marker to be written for the variant.
 /// </summary>
 internal sealed class NoChangeCountingProcessor : FileProcessor
 {
@@ -46,6 +46,74 @@ internal sealed class RewriteProcessor : FileProcessor
 
         return FileProcessingResult.File(workFile, hasChanges: true);
     }
+}
+
+/// <summary>
+/// A processor that produces a changed data file whose content is that of its source with a fixed suffix appended, so that a test can see which source the
+/// pipeline ran against.
+/// </summary>
+internal sealed class AppendingProcessor : FileProcessor
+{
+    private readonly byte[] _suffix;
+
+    public AppendingProcessor(byte[] suffix) => _suffix = suffix;
+
+    public override IReadOnlyList<string> AllowedFileExtensions => [];
+
+    protected override async Task<FileProcessingResult> ProcessAsync(FileProcessingContext context)
+    {
+        var sourceFile = await context.GetSourceAsFileAsync().ConfigureAwait(false);
+        byte[] content = [.. await File.ReadAllBytesAsync(sourceFile.PathExport, context.CancellationToken).ConfigureAwait(false), .. _suffix];
+
+        var workFile = context.GetNewWorkFile(context.Extension);
+        workFile.ParentDirectory.Create();
+        await File.WriteAllBytesAsync(workFile.PathExport, content, context.CancellationToken).ConfigureAwait(false);
+
+        return FileProcessingResult.File(workFile, hasChanges: true);
+    }
+}
+
+/// <summary>
+/// A processor that writes fixed content to a new work file with the specified extension. One that reports no changes although it made some is wrong, but
+/// lets a test see that the result of an unchanged variant is not used for anything.
+/// </summary>
+internal sealed class ExtensionChangingProcessor(string extension, bool hasChanges) : FileProcessor
+{
+    public override IReadOnlyList<string> AllowedFileExtensions => [];
+
+    protected override async Task<FileProcessingResult> ProcessAsync(FileProcessingContext context)
+    {
+        var workFile = context.GetNewWorkFile(extension);
+        workFile.ParentDirectory.Create();
+        await File.WriteAllTextAsync(workFile.PathExport, "another result", context.CancellationToken).ConfigureAwait(false);
+
+        return FileProcessingResult.File(workFile, hasChanges);
+    }
+}
+
+/// <summary>
+/// A processor that reports no changes and gives its source as a stream that is open on the source's file, as the file format validation processor does
+/// for a large file.
+/// </summary>
+internal sealed class NoChangeOpenStreamProcessor : FileProcessor
+{
+    public override IReadOnlyList<string> AllowedFileExtensions => [];
+
+    protected override async Task<FileProcessingResult> ProcessAsync(FileProcessingContext context)
+    {
+        var stream = await context.GetSourceAsSeekableStreamAsync(preferInMemory: false, maxInMemoryCopySize: 0).ConfigureAwait(false);
+        return FileProcessingResult.Stream(stream, context.Extension, hasChanges: false);
+    }
+}
+
+/// <summary>
+/// A processor that throws <see cref="FileSourceUnchangedException"/> itself, in place of reporting through its result that it made no changes.
+/// </summary>
+internal sealed class UnchangedThrowingProcessor : FileProcessor
+{
+    public override IReadOnlyList<string> AllowedFileExtensions => [];
+
+    protected override Task<FileProcessingResult> ProcessAsync(FileProcessingContext context) => throw new FileSourceUnchangedException();
 }
 
 /// <summary>
@@ -185,9 +253,9 @@ internal sealed class GatedRewriteProcessor : FileProcessor
 internal static class VariantPipelines
 {
     /// <summary>
-    /// Gets a variant pipeline with no processors that produces an alias to its source (because it makes no changes).
+    /// Gets a variant pipeline with no processors, which produces an alias to its source because it makes no changes.
     /// </summary>
-    public static FileProcessingPipeline Alias() => new() { AliasWhenVariantSourceUnchanged = true };
+    public static FileProcessingPipeline Alias() => new();
 
     /// <summary>
     /// Gets a variant pipeline that produces a real data file with the specified content.

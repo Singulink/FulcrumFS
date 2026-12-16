@@ -182,7 +182,8 @@ public sealed class RepoTransactionAddTests
         await using var h = await RepoTransactionTestHarness.CreateAsync();
         var transaction = h.Begin();
 
-        static FileProcessingPipeline Alias() => new(new NoChangeCountingProcessor()) { AliasWhenVariantSourceUnchanged = true };
+        // A pipeline whose processor reports no changes, with nothing set on it: a variant that it leaves unchanged is always an alias.
+        static FileProcessingPipeline Alias() => new(new NoChangeCountingProcessor());
 
         // A data variant with an alias under it, and an alias of the main file with an alias under it, which names the main file too: an alias
         // never names another alias.
@@ -213,6 +214,162 @@ public sealed class RepoTransactionAddTests
         h.KindsOf(transaction.Journal!).ShouldBe("A");
         h.TempEntries().ShouldBeEmpty();
         h.Owner.Temp.ReservedCount.ShouldBe(0);
+    }
+
+    [TestMethod]
+    public async Task Add_VariantsWhosePipelinesMakeNoChanges_AreAliases_WithOrWithoutProcessors_AndTheVariantsUnderThemRunAgainstTheUnchangedSource()
+    {
+        await using var h = await RepoTransactionTestHarness.CreateAsync();
+        var transaction = h.Begin();
+
+        // 'empty' has no processors and 'same' one that reports no changes, with nothing set on either pipeline. Under 'same', 'longer' makes data of its
+        // own from what 'same' resolves to, the main file, with 'longersame' under it that changes nothing.
+        var pipeline = FileProcessingPipeline.Empty
+            .WithVariant("empty", new FileProcessingPipeline())
+            .WithVariant("same", new NoChangeCountingProcessor().WithVariant(
+                "longer", new AppendingProcessor("!"u8.ToArray()).WithVariant("longersame", new NoChangeCountingProcessor())));
+
+        var stream = new MemoryStream(Encoding.UTF8.GetBytes("content"));
+        var result = await transaction.AddAsync(stream, ".TXT", leaveOpen: false, pipeline);
+
+        var group = h.Repo.Layout.GetGroupDirectory(result.FileId.Guid);
+        string main = group.CombineFile("$main.txt").PathExport;
+        string longer = group.CombineFile("longer.txt").PathExport;
+
+        group.GetChildEntries().Select(e => e.Name).Order(StringComparer.Ordinal).ShouldBe(
+            ["$main.txt", "empty.$main.txt.alias", "longer.txt", "longersame.longer.txt.alias", "same.$main.txt.alias"]);
+
+        File.ReadAllText(longer).ShouldBe("content!");
+
+        result.VariantFiles.Select(v => (v.VariantId, v.Path.PathExport, v.Length)).ShouldBe(
+            [("empty", main, 7), ("same", main, 7), ("longer", longer, 8), ("longersame", longer, 8)]);
+
+        h.TempEntries().ShouldBeEmpty();
+        h.Owner.Temp.ReservedCount.ShouldBe(0);
+    }
+
+    [TestMethod]
+    public async Task Add_DoesNotUseTheResultOfAVariantPipelineThatReportsNoChanges_NorItsExtension()
+    {
+        await using var h = await RepoTransactionTestHarness.CreateAsync();
+        var transaction = h.Begin();
+
+        var pipeline = FileProcessingPipeline.Empty.WithVariant(
+            "same", new ExtensionChangingProcessor(".other", hasChanges: false).WithVariant("longer", new AppendingProcessor("!"u8.ToArray())));
+
+        var result = await transaction.AddAsync(new MemoryStream("content"u8.ToArray()), ".txt", leaveOpen: false, pipeline);
+        var group = h.Repo.Layout.GetGroupDirectory(result.FileId.Guid);
+
+        group.GetChildEntries().Select(e => e.Name).Order(StringComparer.Ordinal).ShouldBe(["$main.txt", "longer.txt", "same.$main.txt.alias"]);
+        File.ReadAllText(group.CombineFile("longer.txt").PathExport).ShouldBe("content!");
+        h.Owner.Temp.ReservedCount.ShouldBe(0);
+    }
+
+    [TestMethod]
+    public async Task Add_ClosesAStreamThatAnUnchangedVariantLeftOpenOnTheMainFile_BeforeItStoresTheFiles()
+    {
+        await using var h = await RepoTransactionTestHarness.CreateAsync();
+        var transaction = h.Begin();
+
+        var pipeline = FileProcessingPipeline.Empty.WithVariant("same", new NoChangeOpenStreamProcessor());
+        var file = await RepoTransactionTestHarness.AddAsync(transaction, pipeline: pipeline);
+
+        h.Repo.Layout.GetGroupDirectory(file.Guid).GetChildEntries().Select(e => e.Name).Order(StringComparer.Ordinal).ShouldBe(
+            ["$main.txt", "same.$main.txt.alias"]);
+
+        h.ReadMain(file).ShouldBe("content");
+    }
+
+    [TestMethod]
+    [DataRow(".alias")]
+    [DataRow(".del")]
+    [DataRow(".rebase")]
+    public async Task Add_OfAVariantWithTheExtensionOfARepositoryEntry_IsRefused_AndLeavesNothing_ButTheMainFileMayHaveIt(string extension)
+    {
+        await using var h = await RepoTransactionTestHarness.CreateAsync();
+        var transaction = h.Begin();
+        var processor = new ExtensionChangingProcessor(extension, hasChanges: true);
+
+        var ex = await Should.ThrowAsync<InvalidOperationException>(
+            () => RepoTransactionTestHarness.AddAsync(transaction, pipeline: FileProcessingPipeline.Empty.WithVariant("thumb", processor)));
+
+        ex.Message.ShouldContain($"variant 'thumb' cannot be added with the extension '{extension}'");
+        h.GroupCount().ShouldBe(0);
+        h.Owner.Temp.ReservedCount.ShouldBe(0);
+        h.TempEntries().ShouldBeEmpty();
+
+        var file = await RepoTransactionTestHarness.AddAsync(transaction, pipeline: processor.ToPipeline());
+
+        h.Repo.Layout.GetGroupDirectory(file.Guid).GetChildEntries().Select(e => e.Name).ShouldBe(["$main" + extension]);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Add_WhoseMainPipelineMakesNoChanges_StoresTheSourceAsTheMainFile_InTheStoreMode_WhichIsTheDefault(bool withProcessor)
+    {
+        await using var h = await RepoTransactionTestHarness.CreateAsync();
+        var transaction = h.Begin();
+
+        var pipeline = withProcessor ? new NoChangeCountingProcessor().ToPipeline() : new FileProcessingPipeline();
+
+        pipeline.UnchangedMainSourceMode.ShouldBe(UnchangedMainSourceMode.Store);
+
+        var file = await RepoTransactionTestHarness.AddAsync(transaction, pipeline: pipeline);
+
+        h.Repo.Layout.GetGroupDirectory(file.Guid).GetChildEntries().Select(e => e.Name).ShouldBe(["$main.txt"]);
+        h.ReadMain(file).ShouldBe("content");
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Add_WhoseMainPipelineMakesNoChanges_InTheThrowMode_ThrowsFileSourceUnchanged_AndLeavesNothing(bool withProcessor)
+    {
+        await using var h = await RepoTransactionTestHarness.CreateAsync();
+        var transaction = h.Begin();
+        bool hasVariantRun = false;
+        var variant = new ActingRewriteProcessor(() => hasVariantRun = true, [1]);
+
+        var pipeline = withProcessor
+            ? new NoChangeCountingProcessor().ToPipeline(unchangedMainSourceMode: UnchangedMainSourceMode.Throw).WithVariant("thumb", variant)
+            : new FileProcessingPipeline() { UnchangedMainSourceMode = UnchangedMainSourceMode.Throw }.WithVariant("thumb", variant);
+
+        var ex = await Should.ThrowAsync<FileSourceUnchangedException>(() => RepoTransactionTestHarness.AddAsync(transaction, pipeline: pipeline));
+        ex.Message.ShouldBe("File processing did not result in any changes to the source file.");
+
+        // Before the line of the add and before the variants run: the transaction is as it was, and goes on.
+        hasVariantRun.ShouldBeFalse();
+        transaction.EndReason.ShouldBeNull();
+        transaction.Journal.ShouldBeNull();
+        h.Repo.ReadJournal().Lines.ShouldBeEmpty();
+        h.GroupCount().ShouldBe(0);
+        h.Owner.Temp.ReservedCount.ShouldBe(0);
+        h.TempEntries().ShouldBeEmpty();
+
+        // A pipeline in the mode that changes the source stores it.
+        var changing = new RewriteProcessor("changed"u8.ToArray()).ToPipeline(unchangedMainSourceMode: UnchangedMainSourceMode.Throw);
+        var file = await RepoTransactionTestHarness.AddAsync(transaction, pipeline: changing);
+
+        h.ReadMain(file).ShouldBe("changed");
+    }
+
+    [TestMethod]
+    public async Task Add_WhoseVariantProcessorThrowsFileSourceUnchangedItself_FailsWithIt_AndLeavesNothing()
+    {
+        await using var h = await RepoTransactionTestHarness.CreateAsync();
+        var transaction = h.Begin();
+
+        // A processor reports no changes through its result: one that throws the exception fails the add, as any failure of a processor does.
+        var pipeline = FileProcessingPipeline.Empty.WithVariant("thumb", new UnchangedThrowingProcessor());
+
+        await Should.ThrowAsync<FileSourceUnchangedException>(() => RepoTransactionTestHarness.AddAsync(transaction, pipeline: pipeline));
+
+        transaction.EndReason.ShouldBeNull();
+        transaction.Journal.ShouldBeNull();
+        h.GroupCount().ShouldBe(0);
+        h.Owner.Temp.ReservedCount.ShouldBe(0);
+        h.TempEntries().ShouldBeEmpty();
     }
 
     [TestMethod]

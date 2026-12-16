@@ -2,17 +2,17 @@
 
 # Variant Aliasing
 
-When a variant pipeline produces output that is byte-identical to its source, storing a second copy is wasted disk space. FulcrumFS handles that case by writing a zero-byte *alias* marker instead of a duplicate data file, then resolving reads through the marker transparently. This article explains the aliasing model: how alias markers are written, how chains stay flat, and what an unhealthy repository would look like.
+When a variant pipeline leaves its source unchanged, storing a second copy is wasted disk space. FulcrumFS handles that case by always writing a zero-byte *alias* marker instead of a duplicate data file, then resolving reads through the marker transparently. This article explains the aliasing model: how alias markers are written, how chains stay flat, and what an unhealthy repository would look like.
 
 ### Vocabulary
 
-<!-- TODO(format-v3): in v3 a variant whose content equals its source is always an alias, AliasWhenVariantSourceUnchanged goes, and promotion goes; rewrite this page -->
+<!-- TODO(format-v3): in v3 promotion goes (a retired file stays in place while an alias names it); rewrite this page -->
 
 A *variant* is an additional file in a group, addressed by a variant ID. A *source* is the variant (or the main file) that another variant was produced from. An *alias* is a variant that resolves to its source's data file instead of holding its own copy.
 
 ## How Aliasing Works
 
-The "256x256 thumbnail" pipeline applied to a 256x256 upload is the canonical case: the output is the input, so writing a separate file accomplishes nothing. If the pipeline sets <xref:FulcrumFS.FileProcessingPipeline.AliasWhenVariantSourceUnchanged> to `true` and the processor reports no changes against its source, the repository writes a zero-byte alias marker pointing at the source instead of a copy. The variant remains first-class and addressable; reads transparently return the source's bytes.
+The "256x256 thumbnail" pipeline applied to a 256x256 upload is the canonical case: when the image is already small enough and nothing else about it has to change, the output is the input, and writing a separate file accomplishes nothing. When no processor of a variant pipeline reports a change against its source, which includes a pipeline with no processors, the repository writes a zero-byte alias marker pointing at the source instead of a copy. There is nothing to set: every add of a variant does this, the variants declared on a main file's pipeline included. Whether anything changed is what the processors report; the content is not compared. The variant remains first-class and addressable; reads transparently return the source's bytes, and the variants it declares are produced from that same unchanged source.
 
 > [!NOTE]
 > Callers fetching an aliased variant cannot tell it apart from a real one: <xref:FulcrumFS.FileRepo.GetVariantAsync*> and <xref:FulcrumFS.FileRepo.OpenVariantAsync*> return the source's data either way. A gallery view never has to know whether a thumbnail is its own file or an alias; the URL works the same.

@@ -14,11 +14,11 @@ This guide covers upgrading an app from 2.x to 3.0.
 
 ## What You Must Change
 
-<!-- TODO(format-v3): every commit site (CommitAsync with the database commit, or the stage form), the required removal rule in place of DeleteMode and the delete delay, the resolver, housekeeping in place of CleanAsync and FileRepoCleaner, event handlers, the one transaction type, and the options that are new or removed; each with a link to its guide -->
+<!-- TODO(format-v3): every commit site (CommitAsync with the database commit, or the stage form), the required removal rule in place of DeleteMode and the delete delay, the resolver, housekeeping in place of CleanAsync and FileRepoCleaner, event handlers, the one transaction type, and the options that are new or removed (among them the pipeline's AliasWhenVariantSourceUnchanged, which goes, and ThrowWhenMainSourceUnchanged, which becomes UnchangedMainSourceMode, also as the parameter of ToPipeline); each with a link to its guide -->
 
 ## Behaviour You Will Notice
 
-<!-- TODO(format-v3): the behaviour changes an app will notice, each in a sentence with a link: housekeeping runs by itself, dispose rolls back an unstaged transaction, deletions no longer wait on an add, retired variants have no grace period, adds are refused when the volume is short of space, and the others in the plan's list -->
+<!-- TODO(format-v3): the behaviour changes an app will notice, each in a sentence with a link: housekeeping runs by itself, dispose rolls back an unstaged transaction, deletions no longer wait on an add, retired variants have no grace period, a variant whose pipeline makes no changes (or has no processors) is always stored as an alias of its source (so it has the path and the extension of its source rather than the extension its pipeline reported, the variants under it run against that source, a processor that changes the content but reports hasChanges false loses its output, and a FileSourceUnchangedException that a processor throws itself fails the add, where 2.x stored an alias if the option was set), adds are refused when the volume is short of space, and the others in the plan's list -->
 
 ## How Version 2 Worked
 

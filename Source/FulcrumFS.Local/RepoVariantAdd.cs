@@ -21,7 +21,7 @@ namespace FulcrumFS;
 /// <para>
 /// <b>What is written into the group</b> is what format version 2 writes, which are the generation 0 names of format version 3: a data file
 /// <c>{variant}{ext}</c> for each variant, and an alias <c>{variant}.{source}.{sourceExt}.alias</c> for a variant whose pipeline left its source
-/// unchanged and asks for an alias. An alias names the data file its source resolves to, never another alias.</para>
+/// unchanged, which is always stored as one. An alias names the data file its source resolves to, never another alias.</para>
 /// <para>
 /// Not thread-safe: one add uses one instance.</para>
 /// </remarks>
@@ -303,35 +303,13 @@ internal sealed class RepoVariantAdd : IAsyncDisposable
 
         node.Context = context;
 
-        IAbsoluteFilePath? result = null;
+        await pipeline.ExecuteAsync(context, _progressCallback, knownRepoFileSource: true, isMainPipeline: false).ConfigureAwait(false);
 
-        try
+        if (!context.HasChanges)
         {
-            await pipeline.ExecuteAsync(context, _progressCallback, knownRepoFileSource: true, isMainPipeline: false).ConfigureAwait(false);
-
-            result = await context.GetSourceAsFileAsync().ConfigureAwait(false);
-
-            // The result has to be in the working directory, so that the move into the group is a rename on one volume.
-            if (!context.IsTempWorkingFile(result))
-            {
-                var workFile = context.GetNewWorkFile(context.Extension);
-
-                workFile.ParentDirectory.Create();
-                await result.CopyToAsync(workFile, _cancellationToken).ConfigureAwait(false);
-                result = workFile;
-                _cancellationToken.ThrowIfCancellationRequested();
-            }
-        }
-        catch (FileSourceUnchangedException) when (pipeline.AliasWhenVariantSourceUnchanged)
-        {
-            // The pipeline changed nothing: the variant becomes an alias, below.
-            result = null;
-        }
-
-        if (result is null)
-        {
-            // In place of a second copy of the data, the variant is an empty alias that names the data file its source resolves to. An alias never
-            // names another alias, so the root of the parent is carried down. The variants of this one run against the unchanged source.
+            // No processor of the pipeline reported a change, which is always so for a pipeline without processors. In place of a second copy of the
+            // data, the variant is an empty alias that names the data file its source resolves to, and the result of the pipeline is not read. An alias
+            // never names another alias, so the root of the parent is carried down. The variants of this one run against the unchanged source.
             workingDirectory.Create();
 
             node.IsAlias = true;
@@ -353,15 +331,22 @@ internal sealed class RepoVariantAdd : IAsyncDisposable
             return;
         }
 
+        var result = await context.GetSourceAsFileAsync().ConfigureAwait(false);
+
+        // The result has to be in the working directory, so that the move into the group is a rename on one volume.
+        if (!context.IsTempWorkingFile(result))
+        {
+            var workFile = context.GetNewWorkFile(context.Extension);
+
+            workFile.ParentDirectory.Create();
+            await result.CopyToAsync(workFile, _cancellationToken).ConfigureAwait(false);
+            result = workFile;
+            _cancellationToken.ThrowIfCancellationRequested();
+        }
+
         Debug.Assert(context.IsTempWorkingFile(result), "The result of a variant is in its working directory.");
 
-        // A data file with the extension of an alias, a delete marker or a rebase marker would be read as one, and a delete marker retires its variant.
-        if (RepoGroupEntry.IsMarkerExtension(context.Extension))
-        {
-            throw new InvalidOperationException(
-                $"File ID '{_fileId}' variant '{variantId}' cannot be added with the extension '{context.Extension}', which the repository uses for its " +
-                $"own entries.");
-        }
+        ThrowIfMarkerExtension(_fileId, variantId, context.Extension);
 
         node.Extension = context.Extension;
         node.RootVariantId = variantId;
@@ -369,6 +354,19 @@ internal sealed class RepoVariantAdd : IAsyncDisposable
         node.Path = result;
 
         await RunVariantsAsync(pipeline, result, node.RootVariantId, node.RootExtension, existing).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Throws if the result of a variant's pipeline has the extension of an alias, a delete marker or a rebase marker: a data file with it would be read
+    /// as one, and a delete marker retires its variant.
+    /// </summary>
+    public static void ThrowIfMarkerExtension(FileId fileId, string variantId, string extension)
+    {
+        if (RepoGroupEntry.IsMarkerExtension(extension))
+        {
+            throw new InvalidOperationException(
+                $"File ID '{fileId}' variant '{variantId}' cannot be added with the extension '{extension}', which the repository uses for its own entries.");
+        }
     }
 
     private async Task RunVariantsAsync(

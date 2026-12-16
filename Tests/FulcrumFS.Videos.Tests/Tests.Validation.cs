@@ -482,9 +482,9 @@ partial class Tests
     }
 
     [TestMethod]
-    public async Task SkipWhenSourceUnchanged()
+    public async Task UnchangedMainSourceModeThrow()
     {
-        // Tests that FileProcessingException is thrown when throwWhenMainSourceUnchanged is enabled and the file would be unchanged.
+        // Tests that FileSourceUnchangedException is thrown when the main pipeline's UnchangedMainSourceMode is Throw and the file would be unchanged.
 
         using var repoCtx = GetRepo(out var repo);
 
@@ -497,7 +497,7 @@ partial class Tests
             "video1.mp4",
             exceptionMessage: "File processing did not result in any changes to the source file.",
             expectedChanges: null,
-            throwWhenMainSourceUnchanged: true);
+            unchangedMainSourceMode: UnchangedMainSourceMode.Throw);
     }
 
     [TestMethod]

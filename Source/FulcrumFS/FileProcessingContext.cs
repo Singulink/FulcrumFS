@@ -45,6 +45,11 @@ public sealed class FileProcessingContext : IAsyncDisposable
     /// <summary>
     /// Gets a value indicating whether the source has had any changes made to it during processing.
     /// </summary>
+    /// <remarks>
+    /// The value is <see langword="true"/> once a processor of the pipeline has returned a result that reports changes; the content is not compared with the
+    /// source. An <see cref="IFileRepo"/> implementation reads it when <see cref="FileProcessingPipeline.ExecuteAsync"/> returns, and stores a variant
+    /// whose pipeline made no changes as an alias of its source.
+    /// </remarks>
     public bool HasChanges { get; private set; }
 
     /// <summary>
@@ -93,8 +98,8 @@ public sealed class FileProcessingContext : IAsyncDisposable
     /// <param name="cancellationToken">A token that cancels the processing.</param>
     /// <remarks>
     /// This constructor exists for <see cref="IFileRepo"/> implementations and is not meant for application code. The implementation runs a pipeline on the
-    /// context with <see cref="FileProcessingPipeline.ExecuteAsync"/>, reads the result as the context's source and disposes the context when it no longer
-    /// needs the result.
+    /// context with <see cref="FileProcessingPipeline.ExecuteAsync"/>, reads the result as the context's source unless the variant becomes an alias (see
+    /// <see cref="HasChanges"/>), and disposes the context when it no longer needs the result.
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="variantId"/> is not <see langword="null"/> or a valid normalized variant ID.</exception>
     [EditorBrowsable(EditorBrowsableState.Never)]
@@ -130,8 +135,8 @@ public sealed class FileProcessingContext : IAsyncDisposable
     /// <param name="cancellationToken">A token that cancels the processing.</param>
     /// <remarks>
     /// This constructor exists for <see cref="IFileRepo"/> implementations and is not meant for application code. The implementation runs a pipeline on the
-    /// context with <see cref="FileProcessingPipeline.ExecuteAsync"/>, reads the result as the context's source and disposes the context when it no longer
-    /// needs the result.
+    /// context with <see cref="FileProcessingPipeline.ExecuteAsync"/>, reads the result as the context's source unless the variant becomes an alias (see
+    /// <see cref="HasChanges"/>), and disposes the context when it no longer needs the result.
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="variantId"/> is not <see langword="null"/> or a valid normalized variant ID, or
     /// <paramref name="extension"/> is not a valid file extension.</exception>
