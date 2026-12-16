@@ -259,7 +259,8 @@ public sealed class FileRepoLifecycleTests
 
         disposing.Start();
 
-        // The dispose waits for the run, which is held at its step.
+        // The dispose waits for the run, which is held at its step. On a busy machine it can take a while to start.
+        await RepoOwnerTestHarness.WaitUntilAsync(() => repo.Owner.IsDisposed);
         disposing.Join(_shortWait).ShouldBeFalse();
 
         gate.Open();
