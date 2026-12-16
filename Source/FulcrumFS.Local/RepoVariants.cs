@@ -7,23 +7,30 @@ namespace FulcrumFS;
 internal enum RepoVariantStep
 {
     /// <summary>
-    /// An add holds its variant locks, has run its pipelines and flushed the data files they made in their working directories, and has not made
-    /// sure of the lock again or taken the file's lock yet.
+    /// An add or a replacement holds its variant locks, has run its pipelines and flushed the data files they made in their working directories, and
+    /// has not made sure of the lock again or taken the file's lock yet.
     /// </summary>
     AddPipelinesCompleted,
 
     /// <summary>
-    /// An add holds the file's lock, has read its slots again and given its files their generations, and has written no touch yet.
+    /// An add or a replacement holds the file's lock, has read its slots again and given its files their generations, and has written no touch yet.
     /// </summary>
     AddFileLocked,
 
     /// <summary>
-    /// An add has written its touches and has changed nothing in the group yet.
+    /// An add or a replacement has written its touches and has changed nothing in the group yet.
     /// </summary>
     AddTouched,
 
     /// <summary>
-    /// An add has moved its files into the group and flushed the group's directory, which is its commit point, and has not tidied the group yet.
+    /// An add or a replacement has moved one of its files into the group, which commits that file's variant, and has not moved the next one or
+    /// flushed the group's directory yet. Reached once for each file it moves in, in the order of the moves.
+    /// </summary>
+    AddEntryMovedIn,
+
+    /// <summary>
+    /// An add or a replacement has moved its files into the group and flushed the group's directory, which is its commit point, and has not tidied
+    /// the group yet.
     /// </summary>
     AddMovedIn,
 
@@ -44,56 +51,58 @@ internal enum RepoVariantStep
 }
 
 /// <summary>
-/// The variant operations of a format version 3 repository: the add of a variant in its three forms, the retirement of variants, and the read of a
-/// variant (the plan's section 6, 7.5 and 8.3).
+/// The variant operations of a format version 3 repository: the add of a variant in its three forms, the replacement of a variant, the retirement of
+/// variants, and the read of a variant (the plan's section 6, 7.5 and 8.3).
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>What they are.</b> Format version 2's variant operations, changed as the plan's 7.5 and 8.3 say:</para>
+/// <b>What they are.</b> Format version 2's variant operations, changed as the plan's 7.5 and 8.3 say, and the replacement, which format version 2 did
+/// not have:</para>
 /// <list type="bullet">
 /// <item><b>Variants have generations</b> (see <see cref="RepoGroupListing"/>). An add moves each file in at one more than the highest generation of
 /// its variant in the group, delete markers included, or at 0 if nothing of the variant is there; a retirement writes its delete marker at the
 /// highest generation present. So a retired ID can be added again at once, whatever its retirement left, and nothing in use is renamed or removed to
 /// commit either.</item>
-/// <item><b>They write touches</b> (<c>touched/{file-id} {variant-id}</c>, see <see cref="TouchMarker"/>), one for each variant they create or retire,
-/// before they change anything in the group, in place of format version 2's hints in its cleanup directory. A touch is one create, and is not
-/// flushed: the file system's ordering keeps it ahead of the change.</item>
+/// <item><b>A replacement is an add of its whole tree</b> (decision 174): each variant of the tree is moved in at its next generation, whether it
+/// exists, was retired or never existed, and each move commits its variant. It waits for its variant locks as a get-or-add does, and its source may
+/// not be a variant of its tree (see <see cref="ReplaceAsync"/>).</item>
+/// <item><b>They write touches</b> (<c>touched/{file-id} {variant-id}</c>, see <see cref="TouchMarker"/>), one for each variant they create, replace
+/// or retire, before they change anything in the group, in place of format version 2's hints in its cleanup directory. A touch is one create, and is
+/// not flushed: the file system's ordering keeps it ahead of the change.</item>
 /// <item><b>They take the file's lock</b> (<see cref="RepoOwner.FileLocks"/>) for the short step from the touch to the change, after their variant
 /// locks (<see cref="RepoOwner.VariantLocks"/>), which they hold for the whole operation. The pipeline of an add runs under no file lock. Under the
-/// file's lock the operation reads its slots again: an add whose variant has come to exist, or whose alias would name a data file that has gone,
-/// starts again from its source, which then gives the answer the start would have given.</item>
+/// file's lock the operation reads its slots again: an add whose variant has come to exist, or an add or a replacement whose alias would name a data
+/// file that has gone, starts again from its source, which then gives the answer the start would have given.</item>
 /// <item><b>Nothing is promoted or rebased</b> (decision 30): a retired data file stays for as long as an alias names it.</item>
 /// <item><b>They remove their own leftovers</b> straight after their commit point (decision 66), by the tidy of the group
 /// (<see cref="RepoGroupTidy"/>), and have no delete mode. What the tidy cannot remove waits for the run that the touch brings.</item>
 /// </list>
 /// <para>
-/// <b>Ownership.</b> Each operation makes sure of the lock (<see cref="RepoOwner.EnsureLockAsync"/>) before it reads the group for anything, a
-/// get-or-add whose variants all exist included, which opens an instance that is not open yet as a fetch does (the plan's 5.5); and an add again after
-/// its pipelines, as an add of a transaction does. Only a call that is refused for its arguments, and a retirement that lists no variant, make no
-/// take. Before it takes the file's lock it confirms ownership, unless the last confirmation is less than a second old, as a run
-/// does before each group: no check is made while a file's lock is held, so the file's lock is used only if it is had at once, and one that had to be
-/// waited for is given back and ownership confirmed again. A check that fails fails the operation, with nothing changed in the group.</para>
+/// <b>Ownership.</b> Each operation makes sure of the lock (<see cref="RepoOwner.EnsureLockAsync"/>) before it reads the group for anything, a get-or-add whose
+/// variants all exist included, which opens an instance that is not open yet as a fetch does (the plan's 5.5); and an add or a replacement again after its
+/// pipelines, as an add of a transaction does. Only a call that is refused for its arguments, and a retirement that lists no variant, make no take. Before it
+/// takes the file's lock it confirms ownership, unless the last confirmation is less than a second old, as a run does before each group: no check is made while
+/// a file's lock is held, so the file's lock is used only if it is had at once, and one that had to be waited for is given back and ownership confirmed again.
+/// A check that fails fails the operation, with nothing changed in the group.</para>
 /// <para>
-/// <b>What a variant operation does with a file whose group is not readable</b>: a group with the whole-file delete marker, a group in the retained
-/// directory and a file that does not exist are alike. An add throws <see cref="RepoFileNotFoundException"/>, and a retirement retires nothing. A file
-/// that an unfinished transaction is adding is a file like any other while its group is there: the operation goes on, and a rollback of the
-/// transaction removes the group with the variant in it; the run then removes the touch (the plan's 7.5 step 1 keeps a touch only while that add is
-/// unfinished).</para>
+/// <b>What a variant operation does with a file whose group is not readable</b>: a group with the whole-file delete marker, a group in the retained directory
+/// and a file that does not exist are alike. An add or a replacement throws <see cref="RepoFileNotFoundException"/>, and a retirement retires nothing. A file
+/// that an unfinished transaction is adding is a file like any other while its group is there: the operation goes on, and a rollback of the transaction removes
+/// the group with the variant in it; the run then removes the touch (the plan's 7.5 step 1 keeps a touch only while that add is unfinished).</para>
 /// <para>
-/// <b>The ID of a new variant</b> has at most <see cref="MaxVariantIdLength"/> characters (decision 81): an add refuses a longer one, for the variant
-/// it adds and for each variant that its pipeline declares, with an <see cref="ArgumentException"/> before anything is done. A variant that is there
-/// already is not held to it: one that format version 2 added with a longer ID is read, fetched, retired and tidied by its ID, and can be the source
-/// of an add. Only an ID longer than a touch can carry (<see cref="TouchMarker.MaxVariantIdLength"/>) is refused by a retirement, which format version 2
+/// <b>The ID of a new variant</b> has at most <see cref="MaxVariantIdLength"/> characters (decision 81): an add or a replacement refuses a longer one, for the
+/// variant it stores and for each variant that its pipeline declares, with an <see cref="ArgumentException"/> before anything is done. A variant that is there
+/// already is not held to it: one that format version 2 added with a longer ID is read, fetched, retired and tidied by its ID, and can be the source of an add
+/// or a replacement. Only an ID longer than a touch can carry (<see cref="TouchMarker.MaxVariantIdLength"/>) is refused by a retirement, which format version 2
 /// could not retire either: its hint in the cleanup directory, <c>{fileId} {variantId}.del</c>, has room for 214 characters of it.</para>
 /// <para>
-/// <b>Damage that an operation finds in the group is its own corruption event</b> (the plan's 15.1 rule 4): a malformed or dangling alias, or two
-/// entries of one generation of a variant (see <see cref="RepoGroupDamage"/>), in a slot that the operation reads to decide what it does, each once
-/// however often it reads the slot. An add over a malformed or dangling alias makes the variant at its next generation, and the tidy after it removes
-/// the alias; two entries make it fail with a <see cref="RepoCorruptedException"/>; a source that is damaged is one that is not found; and a
-/// retirement retires a damaged slot as any other. Once
-/// its own work is done, its locks are given up and what the owner has queued has been raised, the operation raises its damage (see
-/// <see cref="RepoEvents.RaiseOwnCorruption"/>): what a handler throws comes out of the operation if it succeeded, and is listed in the next run's
-/// result if it failed.</para>
+/// <b>Damage that an operation finds in the group is its own corruption event</b> (the plan's 15.1 rule 4): a malformed or dangling alias, or two entries of
+/// one generation of a variant (see <see cref="RepoGroupDamage"/>), in a slot that the operation reads to decide what it does, each once however often it reads
+/// the slot. An add over a malformed or dangling alias makes the variant at its next generation, and the tidy after it removes the alias; two entries make it
+/// fail with a <see cref="RepoCorruptedException"/>, but for a replacement, which supersedes them as it supersedes any entry; a source that is damaged is one
+/// that is not found, or one that fails the call for two entries; and a retirement retires a damaged slot as any other. Once its own work is done, its locks
+/// are given up and what the owner has queued has been raised, the operation raises its damage (see <see cref="RepoEvents.RaiseOwnCorruption"/>): what a
+/// handler throws comes out of the operation if it succeeded, and is listed in the next run's result if it failed.</para>
 /// <para>
 /// <b>What the public class leaves to these.</b> The repository has one of these for its owner, and <see cref="FileRepo"/> hands its public variant
 /// methods to it unchanged. So each operation does here what every operation of the public class does: it checks for a disposed instance first, in

@@ -1,7 +1,7 @@
 namespace FulcrumFS;
 
 /// <content>
-/// The add of a variant, in its three forms.
+/// The add of a variant, in its three forms, and its replacement, which is an add of every variant of its tree at its next generation.
 /// </content>
 internal sealed partial class RepoVariants
 {
@@ -14,6 +14,7 @@ internal sealed partial class RepoVariants
         Add,
         Try,
         GetOrAdd,
+        Replace,
     }
 
     /// <summary>
@@ -109,6 +110,66 @@ internal sealed partial class RepoVariants
             (await AddCoreAsync(fileId, variantId, sourceVariantId, pipeline, AddMode.GetOrAdd, progressCallback, token).ConfigureAwait(false))!);
     }
 
+    /// <summary>
+    /// Replaces a variant of a file and the variants that its pipeline declares: each is stored at its next generation, whether it exists, was retired
+    /// or never existed, as <see cref="AddAsync"/> stores a variant that does not exist (the plan's 8.3; decision 174).
+    /// </summary>
+    /// <param name="fileId">The ID of the file.</param>
+    /// <param name="variantId">The ID of the variant, which is normalized. It has at most <see cref="MaxVariantIdLength"/> (100) characters, and so
+    /// does the ID of each variant that the pipeline declares.</param>
+    /// <param name="sourceVariantId">The ID of the source variant, or <see langword="null"/> for the main file. It may not be a variant of the tree that
+    /// the replacement stores. A variant outside the tree that is an alias of a data file of a variant in the tree is a source like any other: the new
+    /// files are made from that data file, and a new alias names it at its generation, which keeps it in the group.</param>
+    /// <param name="pipeline">The pipeline, or the selector that chooses it by the extension of the source.</param>
+    /// <param name="cancellationToken">A token that cancels the replacement until it takes the file's lock.</param>
+    /// <returns>The variants that the replacement stored, in pre-order, as <see cref="AddAsync"/> returns them.</returns>
+    /// <remarks>
+    /// <para>
+    /// The public replacement (<see cref="FileRepo.ReplaceVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>
+    /// and its other form) is this, and documents it as <see cref="IFileRepo"/> does.</para>
+    /// <para>
+    /// It is the add, with these differences:</para>
+    /// <list type="bullet">
+    /// <item>A source that is a variant of the tree is refused with an <see cref="ArgumentException"/>, before anything is done: what would replace it
+    /// was made from it. The ID of the variant is checked before the lock is made sure of, and those that the pipeline declares once it is
+    /// chosen, as the limit on their length is.</item>
+    /// <item>It waits for the locks of its source and of the variants of its tree, as a get-or-add does, so that the last of two replacements of one
+    /// variant stands and neither fails.</item>
+    /// <item>The slots of the variants of the tree do not decide anything. A variant that exists, was retired or never existed, and a slot that holds
+    /// a malformed or dangling alias or two entries of one generation, is stored at its next generation all the same, and the tidy after the move
+    /// removes what that supersedes as far as nothing pins it. The damage is raised as the call's own corruption event. Damage of the source fails
+    /// the replacement as it fails an add.</item>
+    /// <item>Under the file's lock the group is read again, and the replacement starts again from its source only if a data file that one of
+    /// its new aliases names is not the file it was. A group that has gone ends it, as it ends an add. What happened to the
+    /// variants of the tree meanwhile does not matter: each takes one more than the highest generation it has in the group by then.</item>
+    /// </list>
+    /// <para>
+    /// The files are moved in in pre-order, so that a data file is in the group before the aliases that name it, and each move commits its own variant.
+    /// A replacement that fails or a process that ends part way leaves some variants of the tree new and the others as they were, each whole, and its
+    /// touches bring the run that tidies what it left. Nothing is written as a delete marker, and nothing in use is renamed or removed to commit. A
+    /// variant outside the tree is left as it is, one that was made from a variant of the tree included: an alias goes on naming the generation it
+    /// names, which keeps that data file.</para>
+    /// </remarks>
+    /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
+    /// <exception cref="ArgumentException">The ID of the variant, or of a variant that the pipeline declares, has more than
+    /// <see cref="MaxVariantIdLength"/> characters, the pipeline's tree names a variant twice, or the source is a variant of the tree. Nothing was
+    /// done.</exception>
+    /// <exception cref="RepoFileNotFoundException">The file, or its source variant, does not exist. A source that is a malformed or dangling alias does
+    /// not exist.</exception>
+    /// <exception cref="RepoCorruptedException">The source has two entries in the group. Nothing was done.</exception>
+    /// <exception cref="InvalidOperationException">A variant of the tree has the highest generation that the repository can give
+    /// (<see cref="RepoGroupEntryName.MaxGeneration"/>) in the group. Nothing was written.</exception>
+    /// <exception cref="TimeoutException">The repository lock could not be had within the usual access wait.</exception>
+    /// <exception cref="RepoInsufficientFreeSpaceException">The free space of the repository's volume is below the floor.</exception>
+    /// <exception cref="IOException">The replacement failed, which includes an ownership check that failed before it changed the group. The variants
+    /// that it moved in before the failure are replaced.</exception>
+    public TaskWithProgress<IReadOnlyList<RepoFileInfo>> ReplaceAsync(
+        FileId fileId, string variantId, string? sourceVariantId, IFileProcessingPipelineSelector pipeline, CancellationToken cancellationToken = default)
+    {
+        return new(cancellationToken, async (token, progressCallback) =>
+            (await AddCoreAsync(fileId, variantId, sourceVariantId, pipeline, AddMode.Replace, progressCallback, token).ConfigureAwait(false))!);
+    }
+
     // The variants that an add brings into existence, in pre-order, which is the order its pipelines run in: the variant and every variant its pipeline
     // declares. Each that the pipeline declares is checked here, before anything is done: the tree names no variant twice, and no ID is longer than a
     // new one may be. The variant's own ID is checked before the pipeline is chosen.
@@ -126,6 +187,18 @@ internal sealed partial class RepoVariants
         }
 
         return declared;
+    }
+
+    // A replacement may not be made from a variant of the tree that it stores, since what would replace that variant was made from it (decision 174).
+    // Both IDs are normalized.
+    private static void ThrowIfReplacingTheSource(string variantId, string? sourceVariantId)
+    {
+        if (string.Equals(variantId, sourceVariantId, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"Variant '{variantId}' is the source of the replacement, so it cannot be in the tree that the replacement stores, which is made from it.",
+                nameof(sourceVariantId));
+        }
     }
 
     // The limit on the ID of a new variant (decision 81), which is checked where a variant is defined and nowhere else, so that a variant that format
@@ -190,15 +263,20 @@ internal sealed partial class RepoVariants
         // The source is read, not defined, and is not held to the limit.
         ThrowIfTooLongForAdd(variantId, nameof(variantId));
 
+        if (mode is AddMode.Replace)
+            ThrowIfReplacingTheSource(variantId, sourceVariantId);
+
         var listing = new RepoGroupListing();
 
         for (int restarts = 0; ; restarts++)
         {
             if (restarts > MaxRestarts)
             {
+                string operation = mode is AddMode.Replace ? "replacement" : "add";
+
                 throw new IOException(
-                    $"File ID '{fileId}' kept changing under the add of variant '{variantId}', which started again {MaxRestarts} times and then gave " +
-                    $"up. Retry the operation.");
+                    $"File ID '{fileId}' kept changing under the {operation} of variant '{variantId}', which started again {MaxRestarts} times and then " +
+                    $"gave up. Retry the operation.");
             }
 
             // Before the group is read for anything: an instance that is not open yet is opened, as for a fetch (the plan's 5.5), so that a repository
@@ -207,6 +285,12 @@ internal sealed partial class RepoVariants
 
             var pipeline = SelectPipeline(fileId, sourceVariantId, selector, listing, found);
             var declared = GetDeclaredVariants(variantId, pipeline);
+
+            if (mode is AddMode.Replace)
+            {
+                foreach (string declaredId in declared)
+                    ThrowIfReplacingTheSource(declaredId, sourceVariantId);
+            }
 
             // A get-or-add whose variants all exist returns them from one read, with no lock. A read that finds a variant missing, or a slot that is
             // not steady, goes on to take the locks.
@@ -325,18 +409,19 @@ internal sealed partial class RepoVariants
     {
         var fileGuid = fileId.Guid;
 
-        // The source is locked with the variants that the add creates, so that it cannot be retired while the pipelines read it.
+        // The source is locked with the variants that the add creates, so that it cannot be retired while the pipelines read it. A get-or-add and a
+        // replacement wait for the locks, so that neither fails for another operation on the same variants: the last of two replacements stands.
         var lockIds = new SortedSet<string>(declared, StringComparer.Ordinal);
 
         if (sourceVariantId is not null)
             lockIds.Add(sourceVariantId);
 
+        var wait = mode is AddMode.GetOrAdd or AddMode.Replace ? Timeout.InfiniteTimeSpan : TimeSpan.Zero;
         List<KeyLock<(Guid File, string Variant)>> locks;
 
         try
         {
-            locks = await LockVariantsAsync(fileGuid, lockIds, mode is AddMode.GetOrAdd ? Timeout.InfiniteTimeSpan : TimeSpan.Zero, cancellationToken)
-                .ConfigureAwait(false);
+            locks = await LockVariantsAsync(fileGuid, lockIds, wait, cancellationToken).ConfigureAwait(false);
         }
         catch (TimeoutException) when (mode is AddMode.Try)
         {
@@ -350,14 +435,18 @@ internal sealed partial class RepoVariants
 
             // The slots of the variants that the add creates: those that exist are kept by a get-or-add and collide otherwise, and two entries of one
             // generation fail the add before anything is written. A retired variant, and a malformed or dangling alias, are a variant that does not
-            // exist, which the add makes at its next generation; the tidy after it removes what that supersedes. The damage is noted for the add's own
-            // corruption event.
+            // exist, which the add makes at its next generation; the tidy after it removes what that supersedes. A replacement makes every one of them
+            // at its next generation, whatever its slot holds, two entries included (decision 174). The damage is noted for the add's own corruption
+            // event.
             Dictionary<string, RepoVariantSlot>? existing = null;
 
             foreach (string declaredId in declared)
             {
                 var slot = listing.GetSlot(declaredId);
                 var damage = RepoGroupDamage.AddFromSlot(found, fileId, declaredId, slot);
+
+                if (mode is AddMode.Replace)
+                    continue;
 
                 switch (slot.Kind)
                 {
@@ -412,7 +501,7 @@ internal sealed partial class RepoVariants
 
                 using (await LockFileAsync(fileGuid, cancellationToken).ConfigureAwait(false))
                 {
-                    if (!CheckLocked(fileId, add, listing))
+                    if (!CheckLocked(fileId, add, mode, listing))
                         return AddAttempt.Restart;
 
                     // From the listing read under the lock, before anything is written.
@@ -431,7 +520,7 @@ internal sealed partial class RepoVariants
 
                     StepHook?.Invoke(RepoVariantStep.AddTouched, fileGuid);
 
-                    add.MoveIn();
+                    add.MoveIn(StepHook is { } hook ? () => hook(RepoVariantStep.AddEntryMovedIn, fileGuid) : null);
 
                     StepHook?.Invoke(RepoVariantStep.AddMovedIn, fileGuid);
 
@@ -457,7 +546,8 @@ internal sealed partial class RepoVariants
     // written (the plan's 8.3). Returns false if the add has to start again from its source, which then gives the answer its start would have given: a
     // variant that it makes has come to exist, or holds two entries of one generation, a variant that it kept is no longer as it was read, or a data
     // file that one of its aliases names has gone or is another one by now, so that what the pipelines made of the old source says nothing about the new one.
-    private bool CheckLocked(FileId fileId, RepoVariantAdd add, RepoGroupListing listing)
+    // A replacement makes its variants whatever their slots hold by now, so only the last of those applies to it.
+    private bool CheckLocked(FileId fileId, RepoVariantAdd add, AddMode mode, RepoGroupListing listing)
     {
         if (listing.Read(_owner.Layout, fileId.Guid) is not RepoGroupState.Live)
             throw CreateGroupNotFoundException(fileId);
@@ -468,12 +558,15 @@ internal sealed partial class RepoVariants
                 return false;
         }
 
-        foreach (string variantId in add.GetNewVariantIds())
+        if (mode is not AddMode.Replace)
         {
-            var slot = listing.GetSlot(variantId);
+            foreach (string variantId in add.GetNewVariantIds())
+            {
+                var slot = listing.GetSlot(variantId);
 
-            if (slot.Exists || slot.Kind is RepoVariantSlotKind.Duplicate)
-                return false;
+                if (slot.Exists || slot.Kind is RepoVariantSlotKind.Duplicate)
+                    return false;
+            }
         }
 
         return add.HasAliasTargets(listing);

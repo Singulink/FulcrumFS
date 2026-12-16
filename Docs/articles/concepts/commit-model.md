@@ -105,7 +105,7 @@ Variant lifetimes are bound to the main file, not the transaction:
 - Variants added through <xref:FulcrumFS.FileProcessingPipeline.WithVariant*> *during* an add transaction are part of that add and share the fate of the main file: they are committed with it, and discarded with it if the transaction is rolled back.
 - Variants added later through the variant add APIs are committed individually as they are written.
 
-Like main files, variants are immutable once written. To swap a variant's content, give the new content a new variant ID rather than dropping and re-adding the same one. Content that needs to change repeatedly does not belong in a variant; it belongs in its own main file with its own transactional lifecycle. See [Thumbnails and Other Variants](../guides/file-variants.md) for the practical API.
+Like main files, variants are immutable once written. To generate a variant's content again, replace it with <xref:FulcrumFS.FileRepo.ReplaceVariantAsync*>, which keeps the old content readable until the new content takes its place, rather than retire it and add it again. Content that changes on its own, rather than being generated from the main file, does not belong in a variant; it belongs in its own main file with its own transactional lifecycle. See [Thumbnails and Other Variants](../guides/file-variants.md) for the practical API.
 
 ## Indeterminate State
 

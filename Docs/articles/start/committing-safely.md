@@ -74,7 +74,7 @@ A pass without a callback leaves those files exactly as they are. So a repositor
 
 ## Variants Are Outside the Transaction
 
-A variant, such as a thumbnail, belongs to its main file and is not referenced by the database, so the methods that add or retire variants later sit on <xref:FulcrumFS.FileRepo> and commit on their own. Variants that a pipeline produces while the main file is added are part of that add and share its transaction (see [Thumbnails and Other Variants](../guides/file-variants.md)).
+A variant, such as a thumbnail, belongs to its main file and is not referenced by the database, so the methods that add, replace or retire variants later sit on <xref:FulcrumFS.FileRepo> and commit on their own. Variants that a pipeline produces while the main file is added are part of that add and share its transaction (see [Thumbnails and Other Variants](../guides/file-variants.md)).
 
 ## Next Steps
 

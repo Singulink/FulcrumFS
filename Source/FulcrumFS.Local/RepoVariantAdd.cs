@@ -187,7 +187,7 @@ internal sealed class RepoVariantAdd : IAsyncDisposable
             {
                 throw new InvalidOperationException(
                     $"File ID '{_fileId}' variant '{node.VariantId}' has reached generation {RepoGroupEntryName.MaxGeneration}, the highest that the " +
-                    $"repository can give, so it cannot be added again until what is left of it in the group has been removed.");
+                    $"repository can give, so it cannot be stored again until it has been retired and what is left of it in the group has been removed.");
             }
         }
     }
@@ -195,7 +195,8 @@ internal sealed class RepoVariantAdd : IAsyncDisposable
     /// <summary>
     /// MUST BE CALLED WITH THE FILE'S LOCK HELD, once the generations are given (see <see cref="AssignGenerations"/>) and the touches of the new
     /// variants are written. Moves the new files into the group in the order the pipelines ran, so that a data file is in place before an alias that
-    /// names it, and flushes the group's directory. The move of the last file is the commit point of the add.
+    /// names it, and flushes the group's directory. The move of each file commits its variant, and the move of the last file is the commit point of the
+    /// add.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -205,8 +206,10 @@ internal sealed class RepoVariantAdd : IAsyncDisposable
     /// data file it names. A name that is taken throws too: its generation is above everything of its variant in the listing read under the lock, so
     /// only something outside the repository can have put it there.</para>
     /// </remarks>
+    /// <param name="movedHook">The test hook that is called after each move, before the next one (see <see cref="RepoVariants.StepHook"/>);
+    /// <see langword="null"/> in all production use.</param>
     /// <exception cref="IOException">A file could not be moved, or the group's directory could not be flushed.</exception>
-    public void MoveIn()
+    public void MoveIn(Action? movedHook = null)
     {
         bool isMoved = false;
 
@@ -223,13 +226,15 @@ internal sealed class RepoVariantAdd : IAsyncDisposable
             {
                 throw new IOException(
                     $"File ID '{_fileId}' has an entry named '{destination.Name}' that the repository did not write, so variant '{node.VariantId}' could " +
-                    $"not be added.");
+                    $"not be stored.");
             }
 
             result.ThrowIfFailed();
 
             node.Path = destination;
             isMoved = true;
+
+            movedHook?.Invoke();
         }
 
         // The entries in the group's directory are made durable before the add returns: the Unix half, since NTFS records them in its log.

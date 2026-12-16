@@ -6,7 +6,7 @@ FulcrumFS is designed so that a crash at any moment (a process killed with kill 
 
 ### Recovery philosophy
 
-<!-- TODO(format-v3): v3 replaces the markers of the cleanup directory with one shared journal, has one owner change a repository and removes promotion; rewrite this page -->
+<!-- TODO(format-v3): v3 replaces the markers of the cleanup directory with one shared journal and has one owner change a repository; rewrite this page -->
 
 There is no write-ahead log or index to replay. The set of files and markers on disk *is* the state. Every operation writes markers in an order chosen so that, no matter where a crash interrupts it, the surviving on-disk state is unambiguous: either the operation had not reached its commit point (and is rolled forward to "never happened") or it had (and is rolled forward to "fully done").
 
@@ -37,7 +37,7 @@ A cleanup hint with no matching in-group delete marker means the operation never
 
 #### Delete marker present
 
-An in-group delete marker means the deletion committed. The cleaner completes any remaining physical reclamation and survivor promotion, then removes the hint. Re-running this is idempotent because the survivor is chosen deterministically.
+An in-group delete marker means the deletion committed. The cleaner completes any remaining physical reclamation, then removes the hint. Re-running this is idempotent: what is left to remove is decided by what is on disk, and a data file that an alias still names is kept.
 
 ## Transactions That End Without a Commit
 
@@ -73,9 +73,9 @@ The deletion committed, and the journal is the delete record of every file it li
 
 A committed journal was complete and flushed to disk before it was renamed, so if it fails validation the storage was damaged or something outside the library changed it. The cleaner deletes nothing on its say-so: it leaves the journal in place, finishes the rest of the pass and then throws an <xref:System.IO.IOException> that names the journal.
 
-## Deterministic Recovery of Retirements
+## Interrupted Variant Operations
 
-A retirement can be interrupted midway through promoting a survivor and re-pointing siblings. Recovery is safe because the survivor-promotion rule is deterministic: the survivor is the earliest by `(CreationTimeUtc, VariantId)`, with the variant ID as a stable tiebreaker. A cleaner finishing an interrupted retirement therefore selects exactly the survivor the foreground operation would have, and the rebase plan marker pins the chosen root so the decision is not re-litigated. See [Retiring Variants](../guides/file-variants.md#retiring-variants) for the promotion rule in context.
+A variant add, replacement or retirement never renames or removes anything that is in use in order to commit. An add or a replacement moves each new file in at the next generation of its variant, and each move commits that variant; a retirement writes a delete marker at the highest generation. Whatever a crash interrupts, each variant is therefore whole, at its old content or its new one, and what is left of the generations below it is only removed, never moved or copied. Nothing is promoted: the data file of a retired or replaced variant stays for as long as an alias names it (see [Variant Aliasing](variant-aliasing.md#when-the-source-is-retired-or-replaced)).
 
 ## What the Cleaner Does
 
@@ -103,26 +103,26 @@ Journalled file systems (ext4, XFS, NTFS, APFS) apply metadata operations such a
 
 #### What is flushed
 
-- **Adds.** Before <xref:FulcrumFS.FileRepoTransaction.AddAsync*> returns, every data file it stored (the main file and the data files of its variants) is flushed at its final location, together with the directories that received it. A variant added later is flushed before it is moved into its file group.
+- **Adds.** Before <xref:FulcrumFS.FileRepoTransaction.AddAsync*> returns, every data file it stored (the main file and the data files of its variants) is flushed at its final location, together with the directories that received it. A variant added or replaced later is flushed before it is moved into its file group.
 - **File deletions.** The marker that records a pending deletion is flushed before <xref:FulcrumFS.FileRepoTransaction.DeleteAsync*> returns. In the deferred delete modes, <xref:FulcrumFS.FileRepoTransaction.CommitAsync*> flushes the record of the deletion before it removes that pending marker: the file's delete marker, or the delete journal of a transaction that commits two or more deletions on a version 2 repository, whose content is flushed before its rename to committed and the rename after it. The cleaner does the same with the delete marker when it resolves an indeterminate file to <xref:FulcrumFS.IndeterminateResolution.Delete> with a delete delay.
 - **Staged deletions.** The delete journal of a staged transaction is flushed, once for all of its files, before <xref:FulcrumFS.FileRepoStagedTransaction.StageAsync*> returns, and its rename to committed is flushed before <xref:FulcrumFS.FileRepoStage.CommitAsync*> goes on to commit anything else. On a version 1 repository, which has no journals, the marker of each file is flushed before staging returns and each deletion is committed as in an ordinary transaction.
-- **Variant retirements.** The in-group delete markers (the commit point) are flushed before anything else happens, and a promoted survivor's copy is flushed before it is renamed into a data file, so a survivor can never be a torn copy.
+- **Variant retirements.** The in-group delete markers (the commit point) are flushed before anything else happens.
 
-Temporary work files, cleanup hints written before a commit point, rebase plan markers and deletions themselves are not flushed. Recovery either recomputes what they record or, by the ordering above, they can only come back after a power loss together with a marker that leads the cleaner to finish the work.
+Temporary work files, cleanup hints written before a commit point and deletions themselves are not flushed. Recovery either recomputes what they record or, by the ordering above, they can only come back after a power loss together with a marker that leads the cleaner to finish the work.
 
 #### What a power loss can still do
 
 - **Undo a recent deletion.** A file or variant deleted shortly before the power loss can come back on disk. It only ever comes back together with the marker that records its deletion, so the cleaner deletes it again on its next pass.
-- **Lose a variant added in the last moments.** On Windows, a variant add flushes the variant's data before moving it into place but not the move itself, because a reader may already have the moved file open. A variant added just before a power loss can therefore be missing afterwards. Variants are recreatable, for example with <xref:FulcrumFS.FileRepo.GetOrAddVariantAsync*>, so this is accepted.
+- **Lose a variant added in the last moments.** On Windows, a variant add flushes the variant's data before moving it into place but not the move itself, because a reader may already have the moved file open. A variant added just before a power loss can therefore be missing afterwards, and one replaced just before it can be back at its old content. Variants are recreatable, for example with <xref:FulcrumFS.FileRepo.GetOrAddVariantAsync*> or <xref:FulcrumFS.FileRepo.ReplaceVariantAsync*>, so this is accepted.
 
 ## Summary
 
 The invariants that hold across any crash are straightforward to state:
 
 - On-disk markers fully describe intended state; there is no external index to desynchronize.
-- Writes are forward-only, so interrupted operations are completed, never undone.
+- Writes are forward-only, so what an interrupted operation has already committed is kept, never undone.
 - The commit point is a marker's existence, not byte deletion, so reclamation is lazy and idempotent.
-- Survivor selection is deterministic, so recovery reproduces the foreground decision exactly.
+- A variant operation commits each variant with one entry and never moves a file in use, so every variant is whole, old or new, after any crash.
 - What a returned call relies on is flushed to disk first, so the invariants hold across power loss and operating system crashes, not only process crashes.
 
 ## Further Reading

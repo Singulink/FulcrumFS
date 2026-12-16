@@ -120,6 +120,12 @@ internal sealed class RepoVariantsTestHarness : IAsyncDisposable
         return await Variants.GetOrAddAsync(fileId, variantId, source, pipeline ?? Data());
     }
 
+    public async Task<IReadOnlyList<RepoFileInfo>> ReplaceAsync(
+        FileId fileId, string variantId, FileProcessingPipeline? pipeline = null, string? source = null)
+    {
+        return await Variants.ReplaceAsync(fileId, variantId, source, pipeline ?? Data());
+    }
+
     public async Task<IReadOnlyList<string>> RetireAsync(FileId fileId, params string[] variantIds) => await Variants.RetireAsync(fileId, variantIds);
 
     public Task<RepoRunStepsResult> RunAsync() => Housekeeping.RunToCompletionAsync(RepoRunCutOff.None);
@@ -136,12 +142,14 @@ internal sealed class RepoVariantsTestHarness : IAsyncDisposable
 
     // Hooks
 
-    // Stops the operation where a crash would: from the first time the step is reached, that step throws.
-    public void CrashAt(RepoVariantStep where)
+    // Stops the operation where a crash would: from the time that the step is reached for the specified time, which counts from 1, that step throws.
+    public void CrashAt(RepoVariantStep where, int occurrence = 1)
     {
+        int reached = 0;
+
         Variants.StepHook = (step, _) =>
         {
-            if (step == where)
+            if (step == where && ++reached >= occurrence)
                 throw new SimulatedCrashException();
         };
     }

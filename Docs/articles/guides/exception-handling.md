@@ -86,6 +86,7 @@ Adding a variant that already exists with <xref:FulcrumFS.FileRepo.AddVariantAsy
 - <xref:FulcrumFS.FileRepo.AddVariantAsync*> when the variant is *required* to be new (caller error otherwise).
 - <xref:FulcrumFS.FileRepo.TryAddVariantAsync*> when you want to attempt the add and get `null` back on collision.
 - <xref:FulcrumFS.FileRepo.GetOrAddVariantAsync*> when you want "ensure this variant exists" semantics, for example a lazy thumbnail generator that runs on first request.
+- <xref:FulcrumFS.FileRepo.ReplaceVariantAsync*> when you want to generate the variant again, whether or not it exists.
 
 See [Thumbnails and Other Variants](file-variants.md).
 

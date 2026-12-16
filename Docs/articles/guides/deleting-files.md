@@ -6,7 +6,7 @@ Deletion in FulcrumFS is designed to be safe under concurrency and crashes. This
 
 ### Logical versus physical deletion
 
-<!-- TODO(format-v3): in v3 a deleted main file is removed by the removal rule, and a retired variant is unreadable at once with no grace period -->
+<!-- TODO(format-v3): in v3 a deleted main file is removed by the removal rule -->
 
 A deletion becomes *logically committed* the moment its delete marker is written. For a retired variant, fetches treat it as gone from that moment. A deleted main file is different, by design: it stays readable by its <xref:FulcrumFS.FileId> until the cleaner physically removes it, so a transaction or reader that still holds the ID, or a database snapshot taken before the delete, keeps working through the grace window. The bytes are reclaimed later by the cleaner. This separation is what lets concurrent readers, backups, and crash recovery all behave correctly: a stream a client started reading just before the delete keeps working until they close it, and a backup that ran during the grace window still captures the deleted content. See [Crash Recovery and Invariants](../concepts/crash-recovery.md).
 
@@ -94,10 +94,10 @@ Remove one or more variants from a single file group with <xref:FulcrumFS.FileRe
 ```csharp
 // Drop the old 128px thumbnails for every photo in a batch migration.
 foreach (var photo in await dbContext.Photos.ToListAsync())
-    await repo.DeleteVariantsAsync(photo.FileId, "thumbnail-128");   // a photo without the variant is skipped
+    await repo.DeleteVariantsAsync(photo.FileId, ["thumbnail-128"]);   // a photo without the variant is skipped
 ```
 
-This call is not part of a <xref:FulcrumFS.FileRepoTransaction>: the database does not reference variants, so the commit ordering rule applies to main-file adds and deletes, not to variants. [Retiring Variants](file-variants.md#retiring-variants) gives its rules.
+This call is not part of a <xref:FulcrumFS.FileRepoTransaction>: the database does not reference variants, so the commit ordering rule applies to main-file adds and deletes, not to variants. [Retiring Variants](file-variants.md#retiring-variants) gives its rules. To generate a variant again rather than drop it, replace it instead of retiring it and adding it again (see [Replacing Variants](file-variants.md#replacing-variants)).
 
 ## Choosing a Delete Mode
 

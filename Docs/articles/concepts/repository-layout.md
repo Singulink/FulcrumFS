@@ -53,9 +53,9 @@ Inside a group directory the following kinds of entries can appear as siblings.
 
 A data file is named `{variantId}[@{generation}].{ext}`. The main file uses a reserved `$main` sentinel as its variant ID, so a photo group typically contains a file like `$main.jpg` alongside variants such as `thumbnail.jpg`. Because normalized variant IDs cannot contain a period or an `@` and cannot equal `$main`, a caller can never collide with the main file or make a variant name ambiguous to parse.
 
-The *generation* is a number that tells the entries of one variant ID apart when the ID is retired and added again. The first generation, 0, is written without it, so `thumbnail.jpg` is generation 0 and `thumbnail@1.jpg` is generation 1; every other generation is written in decimal digits with no leading zero, so each generation has exactly one name. A name such as `thumbnail@0.jpg` or `thumbnail@01.jpg` is malformed. The main file has no generation. A repository of format version 2 has only generation 0, so its names are those of version 3 as they are.
+The *generation* is a number that tells the entries of one variant ID apart when the variant is replaced, or retired and added again. The first generation, 0, is written without it, so `thumbnail.jpg` is generation 0 and `thumbnail@1.jpg` is generation 1; every other generation is written in decimal digits with no leading zero, so each generation has exactly one name. A name such as `thumbnail@0.jpg` or `thumbnail@01.jpg` is malformed. The main file has no generation. A repository of format version 2 has only generation 0, so its names are those of version 3 as they are.
 
-Which entry of a variant counts is decided by its highest generation: of all the data files, alias markers and delete markers of a variant ID in the group, those of the highest generation present describe the variant, and those of lower generations are leftovers that a later step removes. Two entries of one variant ID in the same generation are corruption. Generations go up to 2,147,483,647; an add that would need a higher one is refused until what is left of the variant has been removed.
+Which entry of a variant counts is decided by its highest generation: of all the data files, alias markers and delete markers of a variant ID in the group, those of the highest generation present describe the variant, and those of lower generations are leftovers that a later step removes. Two entries of one variant ID in the same generation are corruption. Generations go up to 2,147,483,647; an add or a replacement that would need a higher one is refused until the variant has been retired and what is left of it has been removed.
 
 #### Alias markers
 
@@ -67,9 +67,7 @@ An in-group delete marker is named `{variantId}[@{generation}].del`. A retiremen
 
 #### Rebase plan markers
 
-<!-- TODO(format-v3): promotion goes in v3; rebase plan markers are only left over from version 2 -->
-
-A rebase plan marker is named `{sourceVariantId}.{chosenVariantId}.rebase`. It pins the chosen new root of a subtree once a retirement begins mutating the directory. See [Variant Aliasing](variant-aliasing.md) for how aliases and rebases work together.
+A rebase plan marker is named `{sourceVariantId}.{chosenVariantId}.rebase`. Only a repository that format version 2 used can hold one: version 2 promoted a variant to a data file of its own when the source of its alias was retired, and the marker pinned the variant it chose while it did. Version 3 does not promote, because the data file of a retired or replaced variant stays in place while an alias names it (see [Variant Aliasing](variant-aliasing.md#when-the-source-is-retired-or-replaced)). Nothing reads a rebase plan marker any more, and the repository removes one when it next tidies the group.
 
 ## Cleanup Directory
 

@@ -74,7 +74,7 @@ internal sealed record RepoGroupRead(
 /// <para>
 /// <b>What it races, and what each race can make it see.</b> It takes no lock, so each of these can change the group while it lists it. Every
 /// change of a group takes the file's lock, so no two of them overlap, and each is one of these. The answer is one that held at some moment during
-/// the call, but in the one case said with the retirement.</para>
+/// the call, but in the one window said with the retirement and the replacement.</para>
 /// <list type="bullet">
 /// <item><b>An add of a variant that moves its files in.</b> Each file takes one more than the highest generation of its variant in the group, so
 /// a listing reads the place of the new entry before its move, and the variant as it was, or after it, and the variant as added: nothing of the
@@ -82,6 +82,10 @@ internal sealed record RepoGroupRead(
 /// alias after its move and the place of its data file before that file's move: an alias without its data file. The steady read lists the group
 /// again (<see cref="RepoGroupListing.ReadSteady"/>), which by then shows the data file. So a variant is read as missing or retired, as damaged as it
 /// was, or as added, each of which it was at some moment, and damage is reported only when two listings in a row hold it, which no add makes.</item>
+/// <item><b>A replacement</b> moves its files in as an add does, each at one more than the highest generation of its variant, so a listing reads the
+/// variant as it was, or as replaced, and a variant of the tree whose move came first as replaced beside one whose move has not come yet, each whole.
+/// An alias of the tree that a listing reads after its move, and whose new data file it read the place of before that file's move, is listed again
+/// as above. The entries that the replacement superseded stay below the new ones until the tidy that follows removes them (below).</item>
 /// <item><b>A retirement, and the tidy that follows it.</b> The delete marker is written at the highest generation of the variant before anything
 /// of the variant is removed, and the tidy removes a marker only once nothing that it hides is left (see
 /// <see cref="RepoGroupTidy"/>). A listing that sees the marker reads the variant as retired, from the moment the marker is there. One that does not
@@ -91,12 +95,15 @@ internal sealed record RepoGroupRead(
 /// group of the usual size, listed in one call of the file system, does not allow. It can read as there a variant that was retired before the listing
 /// started. If that entry is its data file, the file is gone when it is opened, and the caller reads again (below); if it is an alias, the data file it
 /// names is there to open, unless the same tidy removed that too. The plan's 8.3 accepts this window (decision 143), and format version 2.3 has the same.</item>
-/// <item><b>The tidy that follows an add, and a tidy that a run makes,</b> remove leftovers by the same rule and in the same order, and rebase
-/// markers, which are not read: as above. The entries of a superseded generation are below the highest of their variant, which the add put there
-/// before the tidy and which the tidy never removes, so a listing that reads the new entry reads the variant as added. One that read the place of
-/// the new entry before the move reads the variant as not there, which it was before the add: an add makes only a variant that does not exist. The
-/// one window above is the only exception: a listing that reads the place of the new entry before the move, an entry of a retired generation before
-/// the tidy removes it, and the place of the marker that hides it after the tidy removed that.</item>
+/// <item><b>The tidy that follows an add or a replacement, and a tidy that a run makes,</b> remove leftovers by the same rule and in the same order,
+/// and rebase markers, which are not read: as above. The entries of a superseded generation are below the highest of their variant, which the add
+/// or the replacement put there before the tidy and which the tidy never removes, so a listing that reads the new entry reads the variant as added
+/// or replaced. One that read the place of the new entry before the move reads the variant as it was before: an add makes only a variant that does
+/// not exist, and a replacement leaves the entry that it supersedes in place until its tidy. The one window above is the only exception, in two
+/// forms. After an add: a listing that reads the place of the new entry before the move, an entry of a retired generation before the tidy removes
+/// it, and the place of the marker that hides it after the tidy removed that. After a replacement: a listing that reads the place of the new entry
+/// before the move and the place of the superseded entry after the tidy removed it misses both, and reads the variant as not there, or as an older
+/// generation that an alias keeps if one is left below them; the plan's 8.3 accepts this too (decision 143).</item>
 /// <item><b>A run that removes the group</b> moves it out of the files directory by one rename, under the file's lock, so the group does not change
 /// while it moves: a listing reads it as it was, or finds no group. A group that cannot be moved gets the whole-file delete marker. A listing that
 /// sees the marker reads the file as not there; one that does not see it read the group before the marker was written, and a deletion that is
@@ -107,11 +114,11 @@ internal sealed record RepoGroupRead(
 /// </list>
 /// <para>
 /// <b>A file that was read and is gone when it is opened.</b> A path that a read returns is valid when it is returned and not a name to keep (the
-/// plan's 8.1): a retirement, a tidy or the removal of the group can take the file away at any moment after the read, and only a handle that is
-/// already open goes on reading. The caller that fails to open the file reads it again once and goes by the second read: a file that is not there any
-/// more is not found, a variant that resolves to another data file is opened there, and one that resolves to the same path again is opened again,
-/// which fails with what that open throws. <see cref="RepoFileFetch"/> does that for the opens of a file and of a variant, and the file service of the
-/// plan's 8.2 is to do the same.</para>
+/// plan's 8.1): a retirement, a replacement, a tidy or the removal of the group can take the file away at any moment after the read, and only a
+/// handle that is already open goes on reading. The caller that fails to open the file reads it again once and goes by the second read: a file that
+/// is not there any more is not found, a variant that resolves to another data file is opened there, and one that resolves to the same path again is
+/// opened again, which fails with what that open throws. <see cref="RepoFileFetch"/> does that for the opens of a file and of a variant, and the file
+/// service of the plan's 8.2 is to do the same.</para>
 /// <para>
 /// Thread-safe: each read lists into a listing of its own.</para>
 /// </remarks>

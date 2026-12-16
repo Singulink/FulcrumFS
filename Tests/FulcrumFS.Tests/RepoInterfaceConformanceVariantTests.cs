@@ -3,8 +3,8 @@ using static FulcrumFS.FileRepoFetchTestHarness;
 
 namespace FulcrumFS;
 
-// The adds, the get-or-add and the retirement of variants, and the sizes of the variants an add stores, used only through IFileRepo (see
-// RepoInterfaceConformanceFetchTests for where the local FileRepo appears).
+// The adds, the get-or-add, the replacement and the retirement of variants, and the sizes of the variants an add stores, used only through IFileRepo
+// (see RepoInterfaceConformanceFetchTests for where the local FileRepo appears).
 [PrefixTestClass]
 public sealed class RepoInterfaceConformanceVariantTests
 {
@@ -84,6 +84,44 @@ public sealed class RepoInterfaceConformanceVariantTests
         (await ReadAllAsync(fromSource[0], TestContext.CancellationToken)).ShouldBe([1, 2, 3]);
 
         (await repo.GetGroupAsync(fileId, TestContext.CancellationToken)).VariantFiles.Select(v => v.VariantId).ShouldBe(["small", "thumb"]);
+    }
+
+    [TestMethod]
+    public async Task ReplaceVariant_StoresTheTreeAgain_LeavesAnAliasOutsideItOnTheOldContent_AndKnowsTheSizes()
+    {
+        var owners = new RepoOwnerTestHarness();
+        await using var local = await FileRepoTestHarness.CreateAsync(owners);
+        IFileRepo repo = local;
+        var fileId = (await AddFileThroughTheInterfaceAsync(local, [1], cancellationToken: TestContext.CancellationToken)).FileId;
+
+        await repo.AddVariantAsync(fileId, "thumb", VariantPipelines.RealData([1, 2, 3]), TestContext.CancellationToken);
+        await repo.AddVariantAsync(fileId, "copy", "thumb", VariantPipelines.Alias(), TestContext.CancellationToken);
+
+        // 'thumb' exists and 'small' does not: both are stored.
+        var tree = VariantPipelines.RealData([4, 5]).WithVariant("small", VariantPipelines.Alias());
+        var replaced = await repo.ReplaceVariantAsync(fileId, "thumb", tree, TestContext.CancellationToken);
+
+        replaced.Select(v => v.VariantId).ShouldBe(["thumb", "small"]);
+        (await ReadAllAsync(await repo.GetVariantAsync(fileId, "thumb", TestContext.CancellationToken), TestContext.CancellationToken)).ShouldBe([4, 5]);
+        (await ReadAllAsync(await repo.GetVariantAsync(fileId, "small", TestContext.CancellationToken), TestContext.CancellationToken)).ShouldBe([4, 5]);
+
+        // 'copy' is outside the tree: it goes on resolving to the old content.
+        (await ReadAllAsync(await repo.GetVariantAsync(fileId, "copy", TestContext.CancellationToken), TestContext.CancellationToken)).ShouldBe([1, 2, 3]);
+
+        // A source in the tree is refused.
+        await Should.ThrowAsync<ArgumentException>(async () =>
+            await repo.ReplaceVariantAsync(fileId, "thumb", "small", tree, TestContext.CancellationToken));
+
+        // The variants it stored know their sizes, without storage.
+        Group(local, fileId).Delete(recursive: true);
+
+        foreach (var file in replaced)
+        {
+            var length = file.GetLengthAsync(TestContext.CancellationToken);
+
+            length.IsCompletedSuccessfully.ShouldBeTrue(file.VariantId);
+            (await length).ShouldBe(2);
+        }
     }
 
     [TestMethod]

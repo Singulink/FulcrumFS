@@ -6,8 +6,9 @@ namespace FulcrumFS;
 /// <remarks>
 /// <para>
 /// An instance describes the file as it was when it was fetched. Stored files never change once they are added, so the description stays accurate for as long
-/// as the file exists, but the file can be deleted afterwards, after which <see cref="OpenReadAsync(FileAccessPattern, CancellationToken)"/> may fail, and so
-/// may <see cref="GetLengthAsync(CancellationToken)"/> if the instance does not know the size yet.</para>
+/// as the file exists, but the file can be deleted or replaced afterwards, after which
+/// <see cref="OpenReadAsync(FileAccessPattern, CancellationToken)"/> may fail, and so may
+/// <see cref="GetLengthAsync(CancellationToken)"/> if the instance does not know the size yet.</para>
 /// <para>
 /// The interface does not expose where or how the content is stored, since an implementation does not have to keep files in a local file system: the content is
 /// read through <see cref="OpenReadAsync(FileAccessPattern, CancellationToken)"/>. The local implementation, <c>RepoFileInfo</c>, also exposes the path
@@ -51,7 +52,8 @@ public interface IRepoFile
     /// Files returned by an add know their size. For every file in the result of
     /// <see cref="IFileRepoTransaction.AddAsync(Stream, string, bool, IFileProcessingPipelineSelector, CancellationToken)"/>,
     /// <see cref="IFileRepo.AddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>,
-    /// <see cref="IFileRepo.TryAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/> and
+    /// <see cref="IFileRepo.TryAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>,
+    /// <see cref="IFileRepo.ReplaceVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/> and
     /// <see cref="IFileRepo.GetOrAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/> (the variants it added; those
     /// that already existed may read their size on demand), this method completes synchronously and requires no storage access or network round trip. The add
     /// has just written the content, so the size is known where that happened (a remote implementation returns it in the add response), and an application

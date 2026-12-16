@@ -51,7 +51,7 @@ Everything that only reads works as it does with full access:
 Every member that would write throws an <xref:System.InvalidOperationException>:
 
 - <xref:FulcrumFS.FileRepo.BeginTransactionAsync*> and <xref:FulcrumFS.FileRepo.BeginStagedTransactionAsync*>.
-- <xref:FulcrumFS.FileRepo.AddVariantAsync*> and <xref:FulcrumFS.FileRepo.TryAddVariantAsync*>, and <xref:FulcrumFS.FileRepo.GetOrAddVariantAsync*> when a variant would have to be added.
+- <xref:FulcrumFS.FileRepo.AddVariantAsync*>, <xref:FulcrumFS.FileRepo.TryAddVariantAsync*> and <xref:FulcrumFS.FileRepo.ReplaceVariantAsync*>, and <xref:FulcrumFS.FileRepo.GetOrAddVariantAsync*> when a variant would have to be added.
 - <xref:FulcrumFS.FileRepo.DeleteVariantsAsync*>.
 - <xref:FulcrumFS.FileRepo.CleanAsync*>. Clean the repository from the writer or with a separate <xref:FulcrumFS.FileRepoCleaner> (see [Scheduling Cleanup](cleanup.md)).
 
@@ -59,7 +59,7 @@ Code that works with the <xref:FulcrumFS.IFileRepo> interface can check <xref:Fu
 
 ## Files That Vanish Under a Reader
 
-The writer keeps adding and deleting files while a reader is open, and a reader sees each change as soon as it is on disk. A deleted main file stays readable until it is physically removed: in the deferred delete modes that happens when a cleanup pass runs after the delete delay, and in <xref:FulcrumFS.DeleteMode.Immediate> mode it happens when the deletion commits. A retired variant can no longer be fetched as soon as it is retired.
+The writer keeps adding and deleting files while a reader is open, and a reader sees each change as soon as it is on disk. A deleted main file stays readable until it is physically removed: in the deferred delete modes that happens when a cleanup pass runs after the delete delay, and in <xref:FulcrumFS.DeleteMode.Immediate> mode it happens when the deletion commits. A retired variant can no longer be fetched as soon as it is retired, and a replaced variant is read at its new content as soon as it is replaced.
 
 Once a file has been removed, fetching it throws a <xref:FulcrumFS.RepoFileNotFoundException>, and opening a <xref:FulcrumFS.RepoFileInfo> that was fetched before the removal, or reading its <xref:FulcrumFS.RepoFileInfo.Length>, throws an <xref:System.IO.IOException>. A stream that was already open is not affected: repository streams allow the file to be deleted while they are open, so the reader keeps reading the file to the end.
 

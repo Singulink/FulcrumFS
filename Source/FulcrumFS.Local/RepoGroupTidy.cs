@@ -66,9 +66,11 @@ internal readonly record struct RepoGroupTidyResult(RepoGroupTidyOutcome Outcome
 /// <para>
 /// No removal changes what a reader reads: an entry below the highest generation of its variant is not read, and nor is an entry of a retired
 /// generation while its marker is there, which is kept while anything that it hides is left. So a crash between any two removals leaves a group that
-/// reads as before, and the next tidy finds the rest. A reader without the lock sees no other state either, but in the one case that the plan's 8.3
-/// accepts (decision 143): a listing that reads an entry before the tidy removes it, and the place of the delete marker that hides it after the
-/// tidy removed that, reads the entry as the variant (see <see cref="RepoGroupReader"/>).</para>
+/// reads as before, and the next tidy finds the rest. A reader without the lock sees no other state either, but in the one window that the plan's 8.3
+/// accepts (decision 143), a single listing that spans the removals of a tidy. A listing that reads an entry before the tidy removes it, and the place
+/// of the delete marker that hides it after the tidy removed that, reads the entry as the variant. After a replacement, a listing that reads the
+/// place of the new entry before the move and the place of the entry it superseded after the tidy removed that misses both: it reads the variant as
+/// not there, or as an older generation that an alias keeps (see <see cref="RepoGroupReader"/>).</para>
 /// <para>
 /// <b>A leftover that cannot be removed is left,</b> and counted: something holds it open, or on Windows its deletion is pending because something
 /// had it open, so its name is still there. The delete marker that hides it stays. The counts come from a listing made after the removals, so a

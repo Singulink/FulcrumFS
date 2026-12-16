@@ -553,6 +553,8 @@ public sealed class FileRepoReadOnlyTests
             ("TryAddVariantAsync", () => Await(view.TryAddVariantAsync(fileId, "new", "thumb", pipeline, token))),
             ("GetOrAddVariantAsync", () => Await(reader.GetOrAddVariantAsync(fileId, "thumb", pipeline, token))),
             ("GetOrAddVariantAsync", () => Await(view.GetOrAddVariantAsync(fileId, "thumb", null, pipeline, token))),
+            ("ReplaceVariantAsync", () => Await(reader.ReplaceVariantAsync(fileId, "thumb", pipeline, token))),
+            ("ReplaceVariantAsync", () => Await(view.ReplaceVariantAsync(fileId, "thumb", "new", pipeline, token))),
             ("DeleteVariantsAsync", () => reader.DeleteVariantsAsync(fileId, ["thumb"], token).AsTask()),
             ("DeleteVariantsAsync", () => view.DeleteVariantsAsync(fileId, ["thumb"], token).AsTask()),
             ("RunHousekeepingAsync", () => reader.RunHousekeepingAsync(token)),

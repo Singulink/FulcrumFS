@@ -4,10 +4,10 @@ using static FulcrumFS.FileRepoFetchTestHarness;
 
 namespace FulcrumFS;
 
-// The variant operations of the public class, which hand their work to RepoVariants: every form of an add and the retirement, the limit on the ID of a
-// new variant, cancellation, a disposed instance, the implicit open, and the events of the plan's 15.1: what is queued is raised by each operation,
-// and the corruption it found is its own, raised at its end. What RepoVariants does with a group is tested in the RepoVariant*Tests classes; these
-// check that the public class gets it.
+// The variant operations of the public class, which hand their work to RepoVariants: every form of an add, the replacement and the retirement, the
+// limit on the ID of a new variant, cancellation, a disposed instance, the implicit open, the floor of free space, and the events of the plan's 15.1:
+// what is queued is raised by each operation, and the corruption it found is its own, raised at its end. What RepoVariants does with a group is tested
+// in the RepoVariant*Tests classes; these check that the public class gets it.
 [PrefixTestClass]
 public sealed class FileRepoVariantTests
 {
@@ -17,6 +17,8 @@ public sealed class FileRepoVariantTests
     private const string TryAddFromSource = "try add from source";
     private const string GetOrAdd = "get or add";
     private const string GetOrAddFromSource = "get or add from source";
+    private const string Replace = "replace";
+    private const string ReplaceFromSource = "replace from source";
     private const string Delete = "delete";
 
     public required TestContext TestContext { get; set; }
@@ -103,6 +105,74 @@ public sealed class FileRepoVariantTests
     }
 
     [TestMethod]
+    public async Task ReplaceVariant_InEachForm_StoresTheTreeAgain_AndReturnsIt_WithItsProgress()
+    {
+        var owners = new RepoOwnerTestHarness();
+        await using var repo = await FileRepoTestHarness.CreateAsync(owners);
+        var fileId = CreateFile(repo);
+
+        await repo.AddVariantAsync(fileId, "thumb", Data("first").WithVariant("small", VariantPipelines.Alias()), TestContext.CancellationToken);
+
+        var pipeline = Data("second").WithVariant("small", VariantPipelines.Alias());
+        var replaceTask = repo.ReplaceVariantAsync(fileId, "Thumb", pipeline, TestContext.CancellationToken);
+        var progress = new List<ProgressValue>();
+
+        await foreach (var value in replaceTask.WithCancellation(TestContext.CancellationToken))
+            progress.Add(value);
+
+        var replaced = await replaceTask;
+
+        progress.ShouldBe([new("thumb", nameof(RewriteProcessor), 0.0), new("thumb", nameof(RewriteProcessor), 1.0)]);
+        replaced.Select(v => (v.VariantId, v.Path)).ShouldBe([("thumb", Entry(repo, fileId, "thumb@1.txt")), ("small", Entry(repo, fileId, "thumb@1.txt"))]);
+
+        // From a source, and through the interface, which returns the same.
+        IFileRepo view = repo;
+
+        var fromSource = await view.ReplaceVariantAsync(fileId, "copy", "small", VariantPipelines.Alias(), TestContext.CancellationToken);
+        fromSource.ShouldBeAssignableTo<IReadOnlyList<RepoFileInfo>>().ShouldHaveSingleItem().Path.ShouldBe(Entry(repo, fileId, "thumb@1.txt"));
+
+        (await view.ReplaceVariantAsync(fileId, "copy", Data("copy"), TestContext.CancellationToken)).ShouldHaveSingleItem().VariantId.ShouldBe("copy");
+
+        Entries(repo, fileId).ShouldBe(["$main.txt", "copy@1.txt", "small@1.thumb@1.txt.alias", "thumb@1.txt"]);
+        (await ReadTextAsync(await repo.GetVariantAsync(fileId, "small", TestContext.CancellationToken), TestContext.CancellationToken)).ShouldBe("second");
+        (await ReadTextAsync(await repo.GetVariantAsync(fileId, "copy", TestContext.CancellationToken), TestContext.CancellationToken)).ShouldBe("copy");
+    }
+
+    [TestMethod]
+    public async Task ReplaceVariant_FromASourceInItsTree_IsRefused_BeforeTheRepositoryIsOpened()
+    {
+        var owners = new RepoOwnerTestHarness();
+        await owners.CreateRepositoryAsync();
+
+        await using var repo = FileRepoTestHarness.NewRepo(owners);
+
+        var ex = await Should.ThrowAsync<ArgumentException>(async () =>
+            await repo.ReplaceVariantAsync(FileId.CreateSequential(), "thumb", "Thumb", Data(), TestContext.CancellationToken));
+
+        ex.ParamName.ShouldBe("sourceVariantId");
+        repo.Owner.IsLockHeld.ShouldBeFalse();
+    }
+
+    [TestMethod]
+    public async Task AddAndReplaceVariant_BelowTheFloorOfFreeSpace_AreRefused_AndWriteNothing()
+    {
+        var owners = new RepoOwnerTestHarness();
+        await using var repo = await FileRepoTestHarness.CreateAsync(owners, configure: o => o.MinimumFreeSpace = 1000);
+        var fileId = CreateFile(repo);
+
+        await repo.AddVariantAsync(fileId, "thumb", Data("first"), TestContext.CancellationToken);
+        repo.Owner.FreeSpaceHook = () => 999;
+        owners.Time.Advance(RepoOwner.FreeSpaceReadingAge);
+
+        await Should.ThrowAsync<RepoInsufficientFreeSpaceException>(async () =>
+            await repo.AddVariantAsync(fileId, "other", Data(), TestContext.CancellationToken));
+        await Should.ThrowAsync<RepoInsufficientFreeSpaceException>(async () =>
+            await repo.ReplaceVariantAsync(fileId, "thumb", Data("second"), TestContext.CancellationToken));
+
+        Entries(repo, fileId).ShouldBe(["$main.txt", "thumb.txt"]);
+    }
+
+    [TestMethod]
     public async Task DeleteVariants_RetiresTheListedVariantsThatExist_AndReturnsThem()
     {
         var owners = new RepoOwnerTestHarness();
@@ -165,6 +235,8 @@ public sealed class FileRepoVariantTests
     [DataRow(TryAddFromSource)]
     [DataRow(GetOrAdd)]
     [DataRow(GetOrAddFromSource)]
+    [DataRow(Replace)]
+    [DataRow(ReplaceFromSource)]
     public async Task Add_OfAVariantWhoseIdIsLongerThan100Characters_IsRefused_BeforeTheRepositoryIsOpened(string operation)
     {
         var owners = new RepoOwnerTestHarness();
@@ -183,6 +255,7 @@ public sealed class FileRepoVariantTests
     [DataRow(Add)]
     [DataRow(TryAdd)]
     [DataRow(GetOrAdd)]
+    [DataRow(Replace)]
     public async Task Add_WhosePipelineDeclaresAVariantWhoseIdIsLongerThan100Characters_IsRefused_AndAddsNothing(string operation)
     {
         var owners = new RepoOwnerTestHarness();
@@ -238,6 +311,8 @@ public sealed class FileRepoVariantTests
     [DataRow(TryAddFromSource)]
     [DataRow(GetOrAdd)]
     [DataRow(GetOrAddFromSource)]
+    [DataRow(Replace)]
+    [DataRow(ReplaceFromSource)]
     [DataRow(Delete)]
     public async Task VariantOperation_WithATokenThatIsCancelled_IsCancelled_AndDoesNothing(string operation)
     {
@@ -281,6 +356,8 @@ public sealed class FileRepoVariantTests
     [DataRow(TryAddFromSource)]
     [DataRow(GetOrAdd)]
     [DataRow(GetOrAddFromSource)]
+    [DataRow(Replace)]
+    [DataRow(ReplaceFromSource)]
     [DataRow(Delete)]
     public async Task VariantOperation_OnADisposedInstance_ThrowsObjectDisposed_ThroughWhatItReturns(string operation)
     {
@@ -300,6 +377,7 @@ public sealed class FileRepoVariantTests
     [DataRow(Add)]
     [DataRow(TryAdd)]
     [DataRow(GetOrAdd)]
+    [DataRow(Replace)]
     [DataRow(Delete)]
     public async Task VariantOperation_OnAnInstanceThatIsNotOpen_OpensIt_AndRaisesWhatTheOpenFound(string operation)
     {
@@ -345,6 +423,7 @@ public sealed class FileRepoVariantTests
     [TestMethod]
     [DataRow(Add)]
     [DataRow(GetOrAdd)]
+    [DataRow(Replace)]
     [DataRow(Delete)]
     public async Task VariantOperation_OnARepositoryThatCannotBeReached_TimesOut_EvenWithAPipelineChosenByTheSourcesExtension(string operation)
     {
@@ -417,6 +496,7 @@ public sealed class FileRepoVariantTests
     [DataRow(Add)]
     [DataRow(TryAdd)]
     [DataRow(GetOrAdd)]
+    [DataRow(Replace)]
     [DataRow(Delete)]
     public async Task Queued_IsRaisedByAVariantOperation_AndWhatItsHandlerThrowsIsListedInTheNextRunsResult(string operation)
     {
@@ -443,6 +523,7 @@ public sealed class FileRepoVariantTests
 
     [TestMethod]
     [DataRow(Add)]
+    [DataRow(Replace)]
     [DataRow(Delete)]
     public async Task VariantOperation_FromInsideACallbackOfARun_OnceTheSessionHasEnded_FailsAtOnce(string operation)
     {
@@ -488,7 +569,8 @@ public sealed class FileRepoVariantTests
 
     private static FileProcessingPipeline Data(string content = "thumb") => VariantPipelines.RealData(Encoding.UTF8.GetBytes(content));
 
-    // Each operation, by its name: an add of the variant from the main file, or from the variant 'source'; or the retirement of the variant.
+    // Each operation, by its name: an add or a replacement of the variant from the main file, or from the variant 'source'; or the retirement of the
+    // variant.
     private static async Task RunAsync(
         FileRepo repo, string operation, FileId fileId, string variantId, IFileProcessingPipelineSelector pipeline, CancellationToken cancellationToken = default)
     {
@@ -516,6 +598,14 @@ public sealed class FileRepoVariantTests
 
             case GetOrAddFromSource:
                 await repo.GetOrAddVariantAsync(fileId, variantId, "source", pipeline, cancellationToken);
+                break;
+
+            case Replace:
+                await repo.ReplaceVariantAsync(fileId, variantId, pipeline, cancellationToken);
+                break;
+
+            case ReplaceFromSource:
+                await repo.ReplaceVariantAsync(fileId, variantId, "source", pipeline, cancellationToken);
                 break;
 
             default:

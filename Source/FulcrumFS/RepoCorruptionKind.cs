@@ -35,8 +35,9 @@ public enum RepoCorruptionKind
     /// <summary>
     /// More than one entry in the group of a file maps to the same variant and generation (for example, two data files for the main file, or a data
     /// file and an alias of the same generation of one variant ID). Operations that need that variant throw <see cref="RepoCorruptedException"/>: it
-    /// cannot be read safely without manual intervention. Entries of one variant with different generations are not damage: they are what a variant
-    /// that was added again leaves until the repository has removed the older ones.
+    /// cannot be read safely without manual intervention, but for a replacement of the variant, which stores it anew in place of both. Entries of one
+    /// variant with different generations are not damage: they are what a variant that was added again or replaced leaves until the repository has
+    /// removed the older ones.
     /// </summary>
     DuplicateVariantEntry,
 

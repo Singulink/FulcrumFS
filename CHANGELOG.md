@@ -4,8 +4,16 @@
 
 In development on the `format-v3` branch. This section grows as the work lands.
 
+### Breaking changes
+
+- A variant whose pipeline makes no changes is always stored as an alias of its source. The option `AliasWhenVariantSourceUnchanged` of `FileProcessingPipeline` and the matching parameter of `FileProcessor.ToPipeline` are gone
+- `ThrowWhenMainSourceUnchanged` is now `UnchangedMainSourceMode`, an enum with the values `Store` (the default) and `Throw`, also as the parameter of `ToPipeline`
+- A `FileSourceUnchangedException` that a processor throws itself fails the add of a variant, where it stored an alias if the option was set. A processor reports that it made no changes through its result
+- `RepoVariantPendingCleanupException` is gone: a retired variant can be added again at once, whatever its retirement left on disk
+
 ### New
 
+- New `ReplaceVariantAsync` on `IFileRepo` and `FileRepo`, which generates a variant and the variants its pipeline declares again while the old content stays readable
 - New `FileId.TryFormat` overloads, and `ISpanFormattable` and `IUtf8SpanFormattable` on `FileId`, to write an ID into a buffer without allocating
 - New `FileId.IsValidGuid` to check a GUID without creating a `FileId`
 

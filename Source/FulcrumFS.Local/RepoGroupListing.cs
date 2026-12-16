@@ -246,9 +246,9 @@ internal readonly record struct RepoVariantSlot(
 /// <b>A reader lists the whole group once</b> and applies the rule to that listing, so it sees a delete marker without a second look. A listing is
 /// not one moment, though: it reads the entries one after another while the group can change. So a slot that looks damaged in one listing, an alias
 /// whose data file is not in it or two entries of one generation of a variant, is damage only if the next listing shows the same, as the fetch of
-/// format version 2.3 reads a slot until it is steady (see <see cref="ReadSteady"/>). An add makes a listing show an alias without its data file: it
-/// moves a data file in before the aliases that name it, so a listing can read the place of the data file before its move and the alias after its
-/// own. The next listing starts after both were read, and shows the data file. An add never makes two entries of one generation, since each move
+/// format version 2.3 reads a slot until it is steady (see <see cref="ReadSteady"/>). An add or a replacement makes a listing show an alias without
+/// its data file: it moves a data file in before the aliases that name it, so a listing can read the place of the data file before its move and the
+/// alias after its own. The next listing starts after both were read, and shows the data file. Neither makes two entries of one generation, since each move
 /// takes a generation that nothing of the variant has, and with no promotion in format version 3 nothing renames or removes the data file of an alias
 /// that is not leftover. So otherwise only damage, or another instance's change across a change of owner, makes two listings differ. A read-only
 /// instance also reads a repository of format version 2 beside the 2.x library that owns it, whose promotion does rename and remove such files; the

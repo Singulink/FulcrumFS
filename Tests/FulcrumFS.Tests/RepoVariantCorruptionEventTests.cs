@@ -131,6 +131,75 @@ public sealed class RepoVariantCorruptionEventTests
     }
 
     [TestMethod]
+    public async Task Replace_OfDamagedSlots_SupersedesTheDamage_AndRaisesEachOnce_AfterWhatIsQueued()
+    {
+        await using var h = await RepoVariantsTestHarness.CreateAsync();
+        var file = h.CreateFile();
+        var raised = new List<RepoCorruptionInfo>();
+
+        // Two entries of one generation, which an add fails on, a malformed alias, and an alias whose data file is gone, at a later generation.
+        h.WriteEntry(file, "thumb.txt", "one");
+        h.WriteEntry(file, "thumb.$main.txt.alias");
+        h.WriteEntry(file, "small.x.alias");
+        h.WriteEntry(file, "tiny@2.gone.txt.alias");
+
+        h.Owner.Events.CorruptionDetected = raised.Add;
+        h.Owner.ReportDamagedLostFile(NewLostName(h));
+
+        var infos = await h.ReplaceAsync(file, "thumb", DataWith("thumb", ("small", Alias()), ("tiny", Data("tiny"))));
+
+        infos.Select(i => i.Path.Name).ShouldBe(["thumb@1.txt", "thumb@1.txt", "tiny@3.txt"]);
+
+        raised.Select(n => n.Kind).ShouldBe([
+            RepoCorruptionKind.DamagedJournalFile,
+            RepoCorruptionKind.DuplicateVariantEntry,
+            RepoCorruptionKind.MalformedAlias,
+            RepoCorruptionKind.DanglingAlias,
+        ]);
+        raised.Skip(1).Select(Describe).ShouldBe([
+            Describe(new RepoGroupDamage(RepoGroupDamageKind.DuplicateEntry, file, "thumb", "thumb.$main.txt.alias", "thumb.txt")),
+            Describe(new RepoGroupDamage(RepoGroupDamageKind.MalformedAlias, file, "small", "small.x.alias")),
+            Describe(new RepoGroupDamage(
+                RepoGroupDamageKind.DanglingAlias, file, "tiny", "tiny@2.gone.txt.alias", SourceVariantId: "gone", SourceExtension: ".txt")),
+        ]);
+
+        // Each was superseded by the next generation, and the tidy of the replacement removed it.
+        h.Entries(file).ShouldBe(["$main.txt", "small@1.thumb@1.txt.alias", "thumb@1.txt", "tiny@3.txt"]);
+        (h.ReadVariant(file, "thumb"), h.ReadVariant(file, "small"), h.ReadVariant(file, "tiny")).ShouldBe(("thumb", "thumb", "tiny"));
+        (h.Owner.NoticeCount, h.Owner.Events.WaitingExceptionCount).ShouldBe((0, 0));
+    }
+
+    [TestMethod]
+    public async Task Replace_FromADamagedSource_FailsAsAnAddDoes_AndRaisesTheDamage()
+    {
+        await using var h = await RepoVariantsTestHarness.CreateAsync();
+        var file = h.CreateFile();
+        var raised = new List<RepoCorruptionInfo>();
+
+        h.WriteEntry(file, "dangling.gone.txt.alias");
+        h.WriteEntry(file, "broken.x.alias");
+        h.WriteEntry(file, "twice.txt");
+        h.WriteEntry(file, "twice.$main.txt.alias");
+
+        h.Owner.Events.CorruptionDetected = raised.Add;
+
+        (await Should.ThrowAsync<RepoFileNotFoundException>(() => h.ReplaceAsync(file, "thumb", source: "dangling")))
+            .Message.ShouldContain("alias points to missing data file");
+        await Should.ThrowAsync<RepoFileNotFoundException>(() => h.ReplaceAsync(file, "thumb", source: "broken"));
+        (await Should.ThrowAsync<RepoCorruptedException>(() => h.ReplaceAsync(file, "thumb", source: "twice")))
+            .Message.ShouldStartWith($"Multiple data files found for 'twice' in file group of file ID '{file}'");
+
+        raised.Select(d => (d.Kind, d.FileId, d.VariantId)).ShouldBe([
+            (RepoCorruptionKind.DanglingAlias, file, "dangling"),
+            (RepoCorruptionKind.MalformedAlias, file, "broken"),
+            (RepoCorruptionKind.DuplicateVariantEntry, file, "twice"),
+        ]);
+
+        h.Touches().ShouldBeEmpty();
+        h.Entries(file).ShouldNotContain(n => n.StartsWith("thumb", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
     public async Task Retire_OfDamagedSlots_RaisesTheDamageThatItRetires()
     {
         await using var h = await RepoVariantsTestHarness.CreateAsync();

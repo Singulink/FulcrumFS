@@ -169,6 +169,62 @@ public sealed class RepoVariantCrashTests
         h.Entries(file).ShouldBe(["$main.txt", "big.txt"]);
     }
 
+    // A replacement of a tree whose alias outside the tree names the old data file. Each move commits its own variant, so a stop between two moves
+    // leaves one variant new and the other old, each whole, and the next run tidies only what nothing reads.
+    [TestMethod]
+    [DataRow(nameof(RepoVariantStep.AddPipelinesCompleted), 1, false, 0)]
+    [DataRow(nameof(RepoVariantStep.AddFileLocked), 1, false, 0)]
+    [DataRow(nameof(RepoVariantStep.AddTouched), 1, true, 0)]
+    [DataRow(nameof(RepoVariantStep.AddEntryMovedIn), 1, true, 1)]
+    [DataRow(nameof(RepoVariantStep.AddEntryMovedIn), 2, true, 2)]
+    [DataRow(nameof(RepoVariantStep.AddMovedIn), 1, true, 2)]
+    public async Task Replacement_StoppedAtAStep_LeavesEachVariantOldOrNewAndWhole_AndTheNextRunTidiesWhatNothingReads(
+        string stepName, int occurrence, bool isTouched, int moved)
+    {
+        var step = Enum.Parse<RepoVariantStep>(stepName);
+
+        await using var h = await RepoVariantsTestHarness.CreateAsync();
+        var file = h.CreateFile();
+
+        await h.AddAsync(file, "big", DataWith("first", ("small", Alias())));
+        await h.AddAsync(file, "copy", Alias(), source: "big");
+        await h.RunAsync();
+
+        string[] before = ["$main.txt", "big.txt", "copy.big.txt.alias", "small.big.txt.alias"];
+        string[][] after = [
+            before,
+            ["$main.txt", "big.txt", "big@1.txt", "copy.big.txt.alias", "small.big.txt.alias"],
+            ["$main.txt", "big.txt", "big@1.txt", "copy.big.txt.alias", "small.big.txt.alias", "small@1.big@1.txt.alias"],
+        ];
+
+        h.CrashAt(step, occurrence);
+        await Should.ThrowAsync<SimulatedCrashException>(() => h.ReplaceAsync(file, "big", DataWith("second", ("small", Alias()))));
+
+        await h.RestartAsync();
+
+        // Big is new from its move on, and small from its own; the alias outside the tree reads the old content throughout.
+        h.Touches().ShouldBe(isTouched ? [TouchName(file, "big"), TouchName(file, "small")] : []);
+        h.Entries(file).ShouldBe(after[moved]);
+        (h.ReadVariant(file, "big"), h.ReadVariant(file, "small"), h.ReadVariant(file, "copy"))
+            .ShouldBe((moved >= 1 ? "second" : "first", moved >= 2 ? "second" : "first", "first"));
+
+        // The old alias of small goes once small is new. The old data file of big stays while an alias that is not leftover names it.
+        var touched = (await h.RunAsync()).TouchedGroups;
+
+        (touched.TouchesRemoved, touched.LeftoversRemoved, touched.LeftoversLeft).ShouldBe((isTouched ? 2 : 0, moved >= 2 ? 1 : 0, 0));
+        h.Touches().ShouldBeEmpty();
+        h.Entries(file).ShouldBe(moved >= 2 ? ["$main.txt", "big.txt", "big@1.txt", "copy.big.txt.alias", "small@1.big@1.txt.alias"] : after[moved]);
+
+        // The replacement can be made again, which replaces the whole tree.
+        await h.ReplaceAsync(file, "big", DataWith("third", ("small", Alias())));
+
+        string big = moved >= 1 ? "big@2" : "big@1";
+        string small = moved >= 2 ? "small@2" : "small@1";
+
+        h.Entries(file).ShouldBe(["$main.txt", "big.txt", $"{big}.txt", "copy.big.txt.alias", $"{small}.{big}.txt.alias"]);
+        (h.ReadVariant(file, "big"), h.ReadVariant(file, "small"), h.ReadVariant(file, "copy")).ShouldBe(("third", "third", "first"));
+    }
+
     [TestMethod]
     public async Task Add_StoppedAfterItsMoveIntoASlotWithALeftover_IsTidiedByTheNextRun()
     {
