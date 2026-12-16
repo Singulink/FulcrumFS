@@ -175,7 +175,7 @@ public sealed class RepoHousekeepingTouchedTests
         h.WriteTouch(file, "thumb");
 
         // What a file system does that keeps the name of a deleted file while a reader has it open: the removal succeeds, and the variant still has an
-        // entry in the next listing.
+        // entry in the next listing, which is a leftover that is left.
         h.Owner.LeftoverRemovingHook = (_, name) =>
         {
             if (name is "thumb.txt")
@@ -184,7 +184,7 @@ public sealed class RepoHousekeepingTouchedTests
 
         var touched = (await h.RunAsync()).TouchedGroups;
 
-        (touched.LeftoversRemoved, touched.LeftoversLeft, touched.GroupsLeftForNextRun).ShouldBe((0, 1, 1));
+        (touched.LeftoversRemoved, touched.LeftoversLeft, touched.GroupsLeftForNextRun).ShouldBe((1, 1, 1));
         h.Entries(file).ShouldBe(["$main.txt", "thumb.del", "thumb.png"]);
         h.ReadVariant(file, "thumb").ShouldBeNull();
         h.Touches().ShouldBe([TouchName(file)]);

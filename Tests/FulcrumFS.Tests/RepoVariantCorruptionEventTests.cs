@@ -37,8 +37,8 @@ public sealed class RepoVariantCorruptionEventTests
             Describe(new RepoGroupDamage(RepoGroupDamageKind.MalformedAlias, file, "small", "small.x.alias")),
         ]);
 
-        // The broken aliases were replaced.
-        h.Entries(file).ShouldBe(["$main.txt", "small.thumb.txt.alias", "thumb.txt"]);
+        // The broken aliases were superseded by the next generation, and the tidy of the add removed them.
+        h.Entries(file).ShouldBe(["$main.txt", "small@1.thumb@1.txt.alias", "thumb@1.txt"]);
         (h.Owner.NoticeCount, h.Owner.Events.WaitingExceptionCount).ShouldBe((0, 0));
     }
 
@@ -103,7 +103,7 @@ public sealed class RepoVariantCorruptionEventTests
     }
 
     [TestMethod]
-    public async Task Add_IntoASlotWhoseBrokenAliasIsRetiredBeforeTheFilesLock_StartsAgain_MovesNothingIn_AndRaisesTheDamageOnce()
+    public async Task Add_IntoASlotWhoseBrokenAliasIsRetiredBeforeTheFilesLock_TakesTheGenerationAfterTheMarker_AndRaisesTheDamageOnce()
     {
         await using var h = await RepoVariantsTestHarness.CreateAsync();
         var file = h.CreateFile();
@@ -116,16 +116,18 @@ public sealed class RepoVariantCorruptionEventTests
 
         h.Owner.Events.CorruptionDetected = raised.Add;
 
-        await Should.ThrowAsync<RepoVariantPendingCleanupException>(() => h.AddAsync(file, "thumb", Data()));
+        await h.AddAsync(file, "thumb", Data());
 
-        // The slot was read twice with the alias in it, and once more retired, after the add had started again.
+        // The slot was read with the alias in it, and under the file's lock retired, which a new variant can be added over.
         raised.Select(Describe).ShouldBe([
             Describe(new RepoGroupDamage(
                 RepoGroupDamageKind.DanglingAlias, file, "thumb", "thumb.gone.txt.alias", SourceVariantId: "gone", SourceExtension: ".txt")),
         ]);
 
-        h.Touches().ShouldBeEmpty();
-        h.Entries(file).ShouldBe(["$main.txt", "thumb.del", "thumb.gone.txt.alias"]);
+        // The tidy of the add removed the alias and the marker, which the new generation superseded.
+        h.Touches().ShouldBe([TouchName(file, "thumb")]);
+        h.Entries(file).ShouldBe(["$main.txt", "thumb@1.txt"]);
+        h.ReadVariant(file, "thumb").ShouldBe("thumb");
     }
 
     [TestMethod]

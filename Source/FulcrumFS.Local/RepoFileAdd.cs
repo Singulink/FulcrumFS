@@ -23,10 +23,10 @@ namespace FulcrumFS;
 /// owner, whose session start and runs clear whatever they have not reserved themselves, and deleting it removes nothing that anyone else made.
 /// What gives the files a meaning is the move into the group, which has its cover (see <see cref="MoveIn"/>).</para>
 /// <para>
-/// <b>What is written into the group</b> is what format version 2 writes for a new file, which are the generation 0 names of format version 3: the
-/// main file <c>$main{ext}</c>, a data file <c>{variant}{ext}</c> for each variant, and an alias <c>{variant}.{source}.{sourceExt}.alias</c> for
-/// a variant whose pipeline left its source unchanged, which is always stored as one. The generations of format version 3 come with the variants;
-/// an add of a new file needs none, because nothing of the file exists yet.</para>
+/// <b>What is written into the group</b> are the generation 0 names of format version 3 (see <see cref="RepoGroupEntryName"/>), which are what format
+/// version 2 writes for a new file: the main file <c>$main{ext}</c>, a data file <c>{variant}{ext}</c> for each variant, and an alias
+/// <c>{variant}.{source}.{sourceExt}.alias</c> for a variant whose pipeline left its source unchanged, which is always stored as one. Nothing of
+/// the file exists yet, so every variant of it starts at generation 0.</para>
 /// <para>
 /// Not thread-safe: one add uses one instance, under the lock of its transaction.</para>
 /// </remarks>
@@ -237,15 +237,18 @@ internal sealed class RepoFileAdd : IAsyncDisposable
         }
     }
 
-    // The name of a node in the group: "$main{ext}" or "{variant}{ext}" for a data file, and "{variant}.{source}.{sourceExt}.alias" for an alias,
-    // where the source is "$main" or the ID of the variant whose data file the alias resolves to, and its extension is written without its dot.
+    // The name of a node in the group, at generation 0: "$main{ext}" or "{variant}{ext}" for a data file, and "{variant}.{source}.{sourceExt}.alias"
+    // for an alias, where the source is "$main" or the ID of the variant whose data file the alias resolves to (see RepoGroupEntryName).
     private static string GetGroupEntryName(Node node)
     {
-        if (!node.IsAlias)
-            return (node.VariantId ?? FileRepoPaths.MainFileName) + node.Extension;
+        if (node.VariantId is null)
+            return FileRepoPaths.MainFileName + node.Extension;
 
-        string sourceExtension = node.RootExtension.Length is 0 ? string.Empty : node.RootExtension[1..];
-        return $"{node.VariantId}.{node.RootVariantId}.{sourceExtension}{FileRepoPaths.AliasMarkerExtension}";
+        if (!node.IsAlias)
+            return RepoGroupEntryName.Data(node.VariantId, 0, node.Extension);
+
+        string? sourceVariantId = node.RootVariantId is FileRepoPaths.MainFileName ? null : node.RootVariantId;
+        return RepoGroupEntryName.Alias(node.VariantId, 0, sourceVariantId, 0, node.RootExtension);
     }
 
     // Runs the pipeline of one node, the main file or a variant, and then those of the variants it declares, which take its result as their

@@ -13,7 +13,7 @@ internal enum RepoVariantStep
     AddPipelinesCompleted,
 
     /// <summary>
-    /// An add holds the file's lock and has read its slots again, and has written no touch yet.
+    /// An add holds the file's lock, has read its slots again and given its files their generations, and has written no touch yet.
     /// </summary>
     AddFileLocked,
 
@@ -44,13 +44,17 @@ internal enum RepoVariantStep
 }
 
 /// <summary>
-/// The variant operations of a format version 3 repository in phase 1: the add of a variant in its three forms, the retirement of variants, and the read
-/// of a variant (the plan's section 6, 7.5 and 8.3).
+/// The variant operations of a format version 3 repository: the add of a variant in its three forms, the retirement of variants, and the read of a
+/// variant (the plan's section 6, 7.5 and 8.3).
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>What they are.</b> Format version 2's variant operations, changed as the plan's 7.5 says for phase 1:</para>
+/// <b>What they are.</b> Format version 2's variant operations, changed as the plan's 7.5 and 8.3 say:</para>
 /// <list type="bullet">
+/// <item><b>Variants have generations</b> (see <see cref="RepoGroupListing"/>). An add moves each file in at one more than the highest generation of
+/// its variant in the group, delete markers included, or at 0 if nothing of the variant is there; a retirement writes its delete marker at the
+/// highest generation present. So a retired ID can be added again at once, whatever its retirement left, and nothing in use is renamed or removed to
+/// commit either.</item>
 /// <item><b>They write touches</b> (<c>touched/{file-id} {variant-id}</c>, see <see cref="TouchMarker"/>), one for each variant they create or retire,
 /// before they change anything in the group, in place of format version 2's hints in its cleanup directory. A touch is one create, and is not
 /// flushed: the file system's ordering keeps it ahead of the change.</item>
@@ -83,9 +87,10 @@ internal enum RepoVariantStep
 /// could not retire either: its hint in the cleanup directory, <c>{fileId} {variantId}.del</c>, has room for 214 characters of it.</para>
 /// <para>
 /// <b>Damage that an operation finds in the group is its own corruption event</b> (the plan's 15.1 rule 4): a malformed or dangling alias, or two
-/// entries of one variant (see <see cref="RepoGroupDamage"/>), in a slot that the operation reads to decide what it does, each once however often it
-/// reads the slot. An add over a malformed or dangling alias removes it and goes on; two entries make it fail with a
-/// <see cref="RepoCorruptedException"/>; a source that is damaged is one that is not found; and a retirement retires a damaged slot as any other. Once
+/// entries of one generation of a variant (see <see cref="RepoGroupDamage"/>), in a slot that the operation reads to decide what it does, each once
+/// however often it reads the slot. An add over a malformed or dangling alias makes the variant at its next generation, and the tidy after it removes
+/// the alias; two entries make it fail with a <see cref="RepoCorruptedException"/>; a source that is damaged is one that is not found; and a
+/// retirement retires a damaged slot as any other. Once
 /// its own work is done, its locks are given up and what the owner has queued has been raised, the operation raises its damage (see
 /// <see cref="RepoEvents.RaiseOwnCorruption"/>): what a handler throws comes out of the operation if it succeeded, and is listed in the next run's
 /// result if it failed.</para>
@@ -127,7 +132,7 @@ internal sealed partial class RepoVariants
     internal Action<RepoVariantStep, Guid>? StepHook { get; set; }
 
     /// <summary>
-    /// Reads a variant of a file by the rule of the plan's 8.3 for phase 1, through the reader of the groups (see
+    /// Reads a variant of a file by the rule of the plan's 8.3, through the reader of the groups (see
     /// <see cref="RepoGroupReader.ReadVariant"/>). Takes no lock and raises nothing: the damage it finds is in what it returns.
     /// </summary>
     /// <param name="fileId">The ID of the file.</param>

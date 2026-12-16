@@ -76,22 +76,27 @@ internal sealed record RepoGroupRead(
 /// change of a group takes the file's lock, so no two of them overlap, and each is one of these. The answer is one that held at some moment during
 /// the call, but in the one case said with the retirement.</para>
 /// <list type="bullet">
-/// <item><b>An add of a variant that moves its files in.</b> It moves a data file in before the aliases that name it, and removes a malformed or
-/// dangling alias from a slot before it moves the new entry in. A listing can read an alias after its move and the place of its data file before that
-/// file's move, or the old entry of a slot before its removal and the new one after its move: an alias without its data file, or two entries of one
-/// variant. The steady read lists the group again (<see cref="RepoGroupListing.ReadSteady"/>), which by then shows the data file, or the new entry
-/// alone. So a variant is read as missing, as damaged as it was, or as added, each of which it was at some moment, and damage is reported only when
-/// two listings in a row hold it, which no add makes.</item>
-/// <item><b>A retirement, and the tidy that follows it.</b> The delete marker is written before anything of the variant is removed, and removed after
-/// everything else of it is gone. A listing that sees the marker reads the variant as retired, from the moment the marker is there. One that does
-/// not see it read the marker's place before the marker was written, when the variant was there with everything a listing found of it, or after the
-/// tidy, when nothing of it is left to find. The one case that is not so: a listing that reads an entry of the variant before the tidy removes it,
-/// and the marker's place after the tidy has removed it, spans the commit point and the whole tidy, which a group of the usual size, listed in one
-/// call of the file system, does not allow. It reads as there a variant that was retired before the listing read its entry. If that entry is its data
-/// file, the file is gone when it is opened, and the caller reads again (below); if it is an alias, the data file it names is there to open. The
-/// plan's 8.3 has a reader list the group once and look no further, and format version 2.3 has the same window.</item>
-/// <item><b>A tidy that a run makes</b> removes only the leftovers of retired variants, in the same order, and rebase markers, which are not read: as
-/// above.</item>
+/// <item><b>An add of a variant that moves its files in.</b> Each file takes one more than the highest generation of its variant in the group, so
+/// a listing reads the place of the new entry before its move, and the variant as it was, or after it, and the variant as added: nothing of the
+/// variant is renamed or removed to make the add. An add moves a data file in before the aliases that name it, though, so a listing can read an
+/// alias after its move and the place of its data file before that file's move: an alias without its data file. The steady read lists the group
+/// again (<see cref="RepoGroupListing.ReadSteady"/>), which by then shows the data file. So a variant is read as missing or retired, as damaged as it
+/// was, or as added, each of which it was at some moment, and damage is reported only when two listings in a row hold it, which no add makes.</item>
+/// <item><b>A retirement, and the tidy that follows it.</b> The delete marker is written at the highest generation of the variant before anything
+/// of the variant is removed, and the tidy removes a marker only once nothing that it hides is left (see
+/// <see cref="RepoGroupTidy"/>). A listing that sees the marker reads the variant as retired, from the moment the marker is there. One that does not
+/// see it read the marker's place before the marker was written, when the variant was there with everything a listing found of it, or after the
+/// tidy, when nothing that the marker hid is left to find. The one case that is not so: a listing that reads an entry of the variant before the
+/// tidy removes it, and the marker's place after the tidy has removed it, spans the removals of the tidy and the listing it makes between them, which a
+/// group of the usual size, listed in one call of the file system, does not allow. It can read as there a variant that was retired before the listing
+/// started. If that entry is its data file, the file is gone when it is opened, and the caller reads again (below); if it is an alias, the data file it
+/// names is there to open, unless the same tidy removed that too. The plan's 8.3 accepts this window (decision 143), and format version 2.3 has the same.</item>
+/// <item><b>The tidy that follows an add, and a tidy that a run makes,</b> remove leftovers by the same rule and in the same order, and rebase
+/// markers, which are not read: as above. The entries of a superseded generation are below the highest of their variant, which the add put there
+/// before the tidy and which the tidy never removes, so a listing that reads the new entry reads the variant as added. One that read the place of
+/// the new entry before the move reads the variant as not there, which it was before the add: an add makes only a variant that does not exist. The
+/// one window above is the only exception: a listing that reads the place of the new entry before the move, an entry of a retired generation before
+/// the tidy removes it, and the place of the marker that hides it after the tidy removed that.</item>
 /// <item><b>A run that removes the group</b> moves it out of the files directory by one rename, under the file's lock, so the group does not change
 /// while it moves: a listing reads it as it was, or finds no group. A group that cannot be moved gets the whole-file delete marker. A listing that
 /// sees the marker reads the file as not there; one that does not see it read the group before the marker was written, and a deletion that is

@@ -6,7 +6,7 @@ namespace FulcrumFS;
 // Writes a repository of format version 1 or 2 to disk by itself, as the library of that version leaves it: the info file, the groups of the files
 // directory and their entries, and the entries of the cleanup directory, each with the content that the library gives it. It runs no code of those
 // libraries; the names of the cleanup directory and the format of its journals are those that format version 3 reads them by (CleanupDirectoryFormat,
-// CleanupJournalFormat, RepoGroupMarkerName).
+// CleanupJournalFormat, RepoGroupEntryName).
 //
 // Each method says what of the library it stands for, with where in the code of FulcrumFS 2.x that comes from. A repository of format version 1 is
 // written as the library of format version 2 writes one, which is also how FulcrumFS 1.0.x wrote it: the same names, the same info file and the same log
@@ -132,7 +132,7 @@ internal sealed class EarlierFormatRepoWriter
     // the promotion and deleted once it is complete (RepoFileSystem.RebaseSubtreeAsync). A stop in between leaves it.
     public IAbsoluteFilePath WriteRebaseMarker(FileId fileId, string sourceVariantId, string chosenVariantId)
     {
-        string name = $"{sourceVariantId}.{chosenVariantId}{RepoGroupMarkerName.RebaseMarkerExtension}";
+        string name = $"{sourceVariantId}.{chosenVariantId}{RepoGroupEntryName.RebaseMarkerExtension}";
         return WriteGroupEntry(fileId, name, GetMarkerContent(RebaseEntry));
     }
 

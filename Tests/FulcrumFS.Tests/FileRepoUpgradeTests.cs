@@ -1,4 +1,5 @@
 using FulcrumFS.Journal;
+using static FulcrumFS.FileRepoFetchTestHarness;
 
 namespace FulcrumFS;
 
@@ -558,6 +559,51 @@ public sealed class FileRepoUpgradeTests
 
         Should.Throw<ArgumentOutOfRangeException>(() => dryRun.GetCount((RepoUpgradeEntryKind)(-1))).ParamName.ShouldBe("kind");
         Should.Throw<ArgumentOutOfRangeException>(() => dryRun.GetCount((RepoUpgradeEntryKind)100)).ParamName.ShouldBe("kind");
+    }
+
+    // The groups
+
+    // The upgrade leaves the groups as they are: format version 2 wrote only the names of generation 0, which format version 3 reads as they stand
+    // (the plan's 8.3). A variant that version 2 retired is added again at the generation after its delete marker, and the tidy of that add removes
+    // what the retirement left.
+    [TestMethod]
+    public async Task Upgrade_LeavesAGroupOfFormatVersion2ReadingAsItDid_AndAVariantThatItRetiredIsAddedAgainAtTheNextGeneration()
+    {
+        var h = new RepoUpgradeTestHarness(RepoFormatVersion.Version2);
+        var fileId = h.AddFiles(1)[0];
+        var group = h.Writer.GetGroupDirectory(fileId);
+        byte[] main = await File.ReadAllBytesAsync(group.CombineFile("$main.jpg", PathOptions.None).PathExport, TestContext.CancellationToken);
+
+        h.Writer.WriteVariant(fileId, "thumb", ".bin", "thumb"u8);
+        h.Writer.WriteAlias(fileId, "same", sourceVariantId: null, ".jpg");
+        h.Writer.WriteAlias(fileId, "small", "thumb", ".bin");
+        h.Writer.WriteVariant(fileId, "old", ".bin", "old"u8);
+        h.Writer.WriteRetiredVariantMarker(fileId, "old");
+
+        List<string> Names() => [.. group.GetChildFiles().Select(f => f.Name).Order(StringComparer.Ordinal)];
+        var before = Names();
+
+        await using var repo = FileRepoTestHarness.NewRepo(h.Owners);
+        await repo.EnsureInitializedAsync(TestContext.CancellationToken);
+
+        h.ReadInfo().Versions.ShouldBe(new InfoFileVersions(3, 3, 3));
+        Names().ShouldBe(before);
+
+        (await repo.GetGroupAsync(fileId, TestContext.CancellationToken)).VariantFiles.Select(v => v.VariantId)
+            .ShouldBe(["same", "small", "thumb"], ignoreOrder: true);
+        (await ReadTextAsync(await repo.GetVariantAsync(fileId, "thumb", TestContext.CancellationToken), TestContext.CancellationToken)).ShouldBe("thumb");
+        (await ReadTextAsync(await repo.GetVariantAsync(fileId, "small", TestContext.CancellationToken), TestContext.CancellationToken)).ShouldBe("thumb");
+        (await ReadAllAsync(await repo.GetVariantAsync(fileId, "same", TestContext.CancellationToken), TestContext.CancellationToken)).ShouldBe(main);
+        await Should.ThrowAsync<RepoFileNotFoundException>(async () => await repo.GetVariantAsync(fileId, "old", TestContext.CancellationToken));
+
+        await repo.AddVariantAsync(fileId, "old", VariantPipelines.RealData("again"u8.ToArray()), TestContext.CancellationToken);
+
+        Names().ShouldBe(["$main.jpg", "old@1.jpg", "same.$main.jpg.alias", "small.thumb.bin.alias", "thumb.bin"]);
+        (await ReadTextAsync(await repo.GetVariantAsync(fileId, "old", TestContext.CancellationToken), TestContext.CancellationToken)).ShouldBe("again");
+
+        // A variant that is new to the group starts at generation 0.
+        await repo.AddVariantAsync(fileId, "new", VariantPipelines.RealData("new"u8.ToArray()), TestContext.CancellationToken);
+        Names().ShouldBe(["$main.jpg", "new.jpg", "old@1.jpg", "same.$main.jpg.alias", "small.thumb.bin.alias", "thumb.bin"]);
     }
 
     // What says what to do

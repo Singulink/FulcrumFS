@@ -102,12 +102,12 @@ public interface IFileRepo : IReadOnlyFileRepo
     /// The returned variants know their sizes without storage access or a network round trip (see
     /// <see cref="IRepoFile.GetLengthAsync(CancellationToken)"/>).</para>
     /// <para>
+    /// A variant that was retired can be added again at once under the same ID, whatever its retirement left in the repository.</para>
+    /// <para>
     /// Damage that the add finds in the group it reads, such as an alias whose source data file is missing, is reported through
     /// <see cref="IReadOnlyFileRepo.CorruptionDetected"/> at the end of the call.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">A variant in the requested tree already exists.</exception>
-    /// <exception cref="RepoVariantPendingCleanupException">A variant in the requested tree was retired and what it left has not been removed yet (a
-    /// subtype of <see cref="InvalidOperationException"/>).</exception>
     /// <exception cref="RepoFileNotFoundException">The file or the source variant does not exist.</exception>
     /// <exception cref="FileProcessingException">A processor in the pipeline rejected or failed to process the source.</exception>
     /// <exception cref="ArgumentException">A variant ID is empty, contains characters that are not allowed, or is longer than 100 characters.</exception>
@@ -141,8 +141,6 @@ public interface IFileRepo : IReadOnlyFileRepo
     /// <remarks>
     /// The returned variants know their sizes without storage access or a network round trip (see <see cref="IRepoFile.GetLengthAsync(CancellationToken)"/>).
     /// </remarks>
-    /// <exception cref="RepoVariantPendingCleanupException">A variant in the requested tree was retired and what it left has not been removed yet.
-    /// </exception>
     /// <exception cref="RepoFileNotFoundException">The file or the source variant does not exist.</exception>
     /// <exception cref="FileProcessingException">A processor in the pipeline rejected or failed to process the source.</exception>
     /// <exception cref="ArgumentException">A variant ID is empty, contains characters that are not allowed, or is longer than 100 characters.</exception>
@@ -178,8 +176,6 @@ public interface IFileRepo : IReadOnlyFileRepo
     /// The variants this call added know their sizes without storage access or a network round trip, while those that already existed may read theirs on
     /// demand (see <see cref="IRepoFile.GetLengthAsync(CancellationToken)"/>).</para>
     /// </remarks>
-    /// <exception cref="RepoVariantPendingCleanupException">A variant in the requested tree was retired and what it left has not been removed yet.
-    /// </exception>
     /// <exception cref="RepoFileNotFoundException">The file or the source variant does not exist.</exception>
     /// <exception cref="FileProcessingException">A processor in the pipeline rejected or failed to process the source.</exception>
     /// <exception cref="ArgumentException">A variant ID is empty, contains characters that are not allowed, or is that of a variant to add and longer

@@ -8,6 +8,11 @@ namespace FulcrumFS;
 [PrefixTestClass]
 public sealed class RepoVariantAddTests
 {
+    private const string Add = "add";
+    private const string TryAdd = "try add";
+    private const string GetOrAdd = "get or add";
+    private const string Nested = "nested in big";
+
     // What format version 2 does
 
     [TestMethod]
@@ -312,7 +317,11 @@ public sealed class RepoVariantAddTests
     }
 
     [TestMethod]
-    public async Task Add_OfARetiredVariantThatIsNotTidied_ThrowsPendingCleanup_UntilARunHasTidiedIt()
+    [DataRow(Add)]
+    [DataRow(TryAdd)]
+    [DataRow(GetOrAdd)]
+    [DataRow(Nested)]
+    public async Task Add_OfARetiredVariantThatIsNotTidied_TakesTheNextGeneration_AndTheLeftoversGoWhenTheyCan(string form)
     {
         await using var h = await CreateAsync();
         var file = h.CreateFile();
@@ -320,27 +329,51 @@ public sealed class RepoVariantAddTests
         await h.AddAsync(file, "thumb", Data("first"));
         await h.RunAsync();
 
-        // The retirement could not remove the data file.
         using (h.HoldLeftover(file, "thumb.txt"))
+        {
+            // The retirement could not remove the data file.
             (await h.RetireAsync(file, "thumb")).ShouldBe(["thumb"]);
+            h.Entries(file).ShouldBe(["$main.txt", "thumb.del", "thumb.txt"]);
 
-        h.Entries(file).ShouldBe(["$main.txt", "thumb.del", "thumb.txt"]);
+            // Nor could the tidy of the add, which keeps the delete marker above it too.
+            var added = await AddInFormAsync(h, form, file, Data("second"));
 
-        var ex = await Should.ThrowAsync<RepoVariantPendingCleanupException>(() => h.AddAsync(file, "thumb", Data("second")));
-        ex.Message.ShouldContain($"File ID '{file}' variant 'thumb' is retired, and what its retirement left in the group has not been removed yet");
-        await Should.ThrowAsync<RepoVariantPendingCleanupException>(() => h.TryAddAsync(file, "thumb", Data("second")));
-        await Should.ThrowAsync<RepoVariantPendingCleanupException>(() => h.GetOrAddAsync(file, "thumb", Data("second")));
-        await Should.ThrowAsync<RepoVariantPendingCleanupException>(() => h.AddAsync(file, "big", DataWith("big", ("thumb", Data("second")))));
+            added.ShouldNotBeNull().Select(i => i.VariantId).ShouldContain("thumb");
+            h.Entries(file).ShouldBe(["$main.txt", .. NestedEntries(form), "thumb.del", "thumb.txt", "thumb@1.txt"]);
+            h.ReadVariant(file, "thumb").ShouldBe("second");
+        }
 
-        // The run that the retirement's touch brings removes the leftovers, and the ID is free again.
+        // The run that the touches bring removes the leftovers.
         (await h.RunAsync()).TouchedGroups.LeftoversRemoved.ShouldBe(2);
 
-        await h.AddAsync(file, "thumb", Data("second"));
+        h.Entries(file).ShouldBe(["$main.txt", .. NestedEntries(form), "thumb@1.txt"]);
         h.ReadVariant(file, "thumb").ShouldBe("second");
     }
 
     [TestMethod]
-    public async Task Add_IntoASlotThatHoldsAMalformedOrDanglingAlias_ReplacesTheAlias()
+    public async Task Add_OfARetiredVariant_ThatIsTidied_TakesTheGenerationAfterTheOneItHad()
+    {
+        await using var h = await CreateAsync();
+        var file = h.CreateFile();
+
+        await h.AddAsync(file, "thumb", Data("first"));
+        await h.RetireAsync(file, "thumb");
+        h.Entries(file).ShouldBe(["$main.txt"]);
+
+        // With nothing of the variant left, the add starts again at generation 0.
+        await h.AddAsync(file, "thumb", Data("second"));
+        h.Entries(file).ShouldBe(["$main.txt", "thumb.txt"]);
+
+        // A delete marker counts as much as a data file does.
+        h.WriteEntry(file, "thumb@4.del");
+        await h.AddAsync(file, "thumb", Data("third"));
+
+        h.Entries(file).ShouldBe(["$main.txt", "thumb@5.txt"]);
+        h.ReadVariant(file, "thumb").ShouldBe("third");
+    }
+
+    [TestMethod]
+    public async Task Add_IntoASlotThatHoldsAMalformedOrDanglingAlias_TakesTheNextGeneration_AndItsTidyRemovesTheAlias()
     {
         await using var h = await CreateAsync();
         var file = h.CreateFile();
@@ -352,8 +385,84 @@ public sealed class RepoVariantAddTests
         (await h.GetOrAddAsync(file, "thumb", Data("thumb"))).ShouldHaveSingleItem();
         await h.AddAsync(file, "small", Alias());
 
-        h.Entries(file).ShouldBe(["$main.txt", "small.$main.txt.alias", "thumb.txt"]);
+        h.Entries(file).ShouldBe(["$main.txt", "small@1.$main.txt.alias", "thumb@1.txt"]);
         h.ReadVariant(file, "thumb").ShouldBe("thumb");
+        h.ReadVariant(file, "small").ShouldBe(h.ReadEntry(file, "$main.txt"));
+    }
+
+    [TestMethod]
+    public async Task Add_OfAVariantAtTheHighestGeneration_IsRefused_BeforeItWritesAnything()
+    {
+        await using var h = await CreateAsync();
+        var file = h.CreateFile();
+
+        h.WriteEntry(file, $"thumb@{int.MaxValue}.del");
+
+        var ex = await Should.ThrowAsync<InvalidOperationException>(() => h.AddAsync(file, "thumb", Data("thumb")));
+
+        ex.Message.ShouldContain($"File ID '{file}' variant 'thumb' has reached generation {int.MaxValue}");
+        h.Entries(file).ShouldBe(["$main.txt", $"thumb@{int.MaxValue}.del"]);
+        h.Touches().ShouldBeEmpty();
+
+        // Once what is left of it is gone, the ID starts again at generation 0.
+        h.DeleteEntry(file, $"thumb@{int.MaxValue}.del");
+        await h.AddAsync(file, "thumb", Data("thumb"));
+        h.Entries(file).ShouldBe(["$main.txt", "thumb.txt"]);
+    }
+
+    [TestMethod]
+    public async Task Add_OfAVariantWhoseOldGenerationAnAliasNames_KeepsTheOldDataFile_ForTheAlias()
+    {
+        await using var h = await CreateAsync();
+        var file = h.CreateFile();
+
+        await h.AddAsync(file, "big", DataWith("first", ("small", Alias())));
+        await h.RetireAsync(file, "big");
+
+        h.Entries(file).ShouldBe(["$main.txt", "big.del", "big.txt", "small.big.txt.alias"]);
+
+        // The new generation of big is a data file of its own, and the alias that names the old one reads it still.
+        await h.AddAsync(file, "big", DataWith("second", ("tiny", Alias())));
+
+        h.Entries(file).ShouldBe(["$main.txt", "big.del", "big.txt", "big@1.txt", "small.big.txt.alias", "tiny.big@1.txt.alias"]);
+        (h.ReadVariant(file, "big"), h.ReadVariant(file, "small"), h.ReadVariant(file, "tiny")).ShouldBe(("second", "first", "second"));
+
+        // The old data file goes with the last alias that names it, and the marker above it then too.
+        await h.RetireAsync(file, "small");
+
+        h.Entries(file).ShouldBe(["$main.txt", "big@1.txt", "tiny.big@1.txt.alias"]);
+        (h.ReadVariant(file, "big"), h.ReadVariant(file, "tiny")).ShouldBe(("second", "second"));
+    }
+
+    [TestMethod]
+    public async Task Add_FromAVariantOfALaterGeneration_NamesItsDataFile_AndAnAliasOfAnAliasNamesTheSame()
+    {
+        await using var h = await CreateAsync();
+        var file = h.CreateFile();
+
+        h.WriteEntry(file, "big@3.txt", "big");
+        h.WriteEntry(file, "mid@2.big@3.txt.alias");
+
+        await h.AddAsync(file, "small", Alias(), source: "big");
+        await h.AddAsync(file, "tiny", Alias(), source: "mid");
+
+        h.Entries(file).ShouldBe(["$main.txt", "big@3.txt", "mid@2.big@3.txt.alias", "small.big@3.txt.alias", "tiny.big@3.txt.alias"]);
+        (h.ReadVariant(file, "small"), h.ReadVariant(file, "tiny")).ShouldBe(("big", "big"));
+    }
+
+    [TestMethod]
+    public async Task GetOrAdd_ThatKeepsAVariantOfALaterGeneration_NamesItsDataFile_InTheAliasesNestedUnderIt()
+    {
+        await using var h = await CreateAsync();
+        var file = h.CreateFile();
+
+        h.WriteEntry(file, "big@2.txt", "big");
+
+        var infos = await h.GetOrAddAsync(file, "big", DataWith("other", ("small", Alias())));
+
+        infos.Select(i => (i.VariantId, i.Path.Name)).ShouldBe([("big", "big@2.txt"), ("small", "big@2.txt")]);
+        h.Entries(file).ShouldBe(["$main.txt", "big@2.txt", "small.big@2.txt.alias"]);
+        h.ReadVariant(file, "small").ShouldBe("big");
     }
 
     [TestMethod]
@@ -452,6 +561,57 @@ public sealed class RepoVariantAddTests
         (info.Path.Name, h.ReadVariant(file, "copy")).ShouldBe(("small.txt", "small"));
         h.Entries(file).ShouldBe(["$main.txt", "copy.small.txt.alias", "small.txt"]);
         h.Touches().ShouldBe([TouchName(file, "copy")]);
+    }
+
+    [TestMethod]
+    public async Task Add_WhoseAliasTargetIsAnotherFileOfTheSameNameByThen_StartsAgainFromTheSource()
+    {
+        await using var h = await CreateAsync();
+        var file = h.CreateFile();
+
+        await h.AddAsync(file, "big", Data("big"));
+        await h.RunAsync();
+
+        // Another instance retires the source, which leaves nothing of it, and adds it again, so that it has generation 0 and the same name again.
+        h.At(RepoVariantStep.AddPipelinesCompleted, () =>
+        {
+            RepoOwnerTestHarness.FailHealthCheck(h.Owner);
+            h.DeleteEntry(file, "big.txt");
+            h.WriteEntry(file, "big.txt", "other content");
+        });
+
+        // The pipeline found nothing to change in the old source. It has to look at the new one before the variant can be an alias of it.
+        var processor = new NoChangeCountingProcessor();
+        await h.AddAsync(file, "copy", processor.ToPipeline(), source: "big");
+
+        processor.InvocationCount.ShouldBe(2);
+        h.Entries(file).ShouldBe(["$main.txt", "big.txt", "copy.big.txt.alias"]);
+        h.ReadVariant(file, "copy").ShouldBe("other content");
+    }
+
+    [TestMethod]
+    public async Task GetOrAdd_WhoseKeptVariantHasAnotherGenerationByThen_StartsAgain_AndMakesItsVariantsFromThatOne()
+    {
+        await using var h = await CreateAsync();
+        var file = h.CreateFile();
+
+        await h.AddAsync(file, "big", Data("big"));
+        await h.RunAsync();
+
+        // Another instance retires the variant and adds it again while an alias of its own keeps the old data file.
+        h.At(RepoVariantStep.AddPipelinesCompleted, () =>
+        {
+            RepoOwnerTestHarness.FailHealthCheck(h.Owner);
+            h.WriteEntry(file, "big.del");
+            h.WriteEntry(file, "big@1.txt", "new");
+            h.WriteEntry(file, "keeps.big.txt.alias");
+        });
+
+        var pipeline = Data("not used").WithVariant("longer", new AppendingProcessor("!"u8.ToArray()));
+        var infos = await h.GetOrAddAsync(file, "big", pipeline);
+
+        infos.Select(i => i.Path.Name).ShouldBe(["big@1.txt", "longer.txt"]);
+        h.ReadVariant(file, "longer").ShouldBe("new!");
     }
 
     [TestMethod]
@@ -616,6 +776,21 @@ public sealed class RepoVariantAddTests
     }
 
     private static Task<RepoVariantsTestHarness> CreateAsync() => RepoVariantsTestHarness.CreateAsync();
+
+    // Adds thumb with the pipeline in one of the forms, the last of which adds it nested in a new variant big.
+    private static async Task<IReadOnlyList<RepoFileInfo>?> AddInFormAsync(RepoVariantsTestHarness h, string form, FileId fileId, FileProcessingPipeline pipeline)
+    {
+        return form switch
+        {
+            Add => await h.AddAsync(fileId, "thumb", pipeline),
+            TryAdd => await h.TryAddAsync(fileId, "thumb", pipeline),
+            GetOrAdd => await h.GetOrAddAsync(fileId, "thumb", pipeline),
+            _ => await h.AddAsync(fileId, "big", DataWith("big", ("thumb", pipeline))),
+        };
+    }
+
+    // The entries that the form adds besides those of thumb.
+    private static string[] NestedEntries(string form) => form is Nested ? ["big.txt"] : [];
 
     private static List<RepoVariantStep> RecordSteps(RepoVariantsTestHarness h)
     {

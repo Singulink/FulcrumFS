@@ -12,7 +12,7 @@ Commit and rollback failures are different. The affected files stay readable, an
 
 ## Exceptions at a Glance
 
-<!-- TODO(format-v3): RepoFileBusyException and RepoVariantPendingCleanupException are no longer thrown in v3, a full volume refuses adds with an exception of its own, and a commit throws only before the database commit; update this table -->
+<!-- TODO(format-v3): RepoFileBusyException is no longer thrown in v3, a full volume refuses adds with an exception of its own, and a commit throws only before the database commit; update this table -->
 
 | Exception | Thrown by | Means | What to do |
 |---|---|---|---|
@@ -21,7 +21,6 @@ Commit and rollback failures are different. The affected files stay readable, an
 | <xref:FulcrumFS.FileProcessingException> | Adds, through their pipeline | The upload was rejected: wrong format, an extension no pipeline accepts, or content a processor cannot read. | Return a "bad request". See [Processing Errors](#processing-errors). |
 | <xref:FulcrumFS.FileSourceUnchangedException> | Adds whose main pipeline's <xref:FulcrumFS.FileProcessingPipeline.UnchangedMainSourceMode> is <xref:FulcrumFS.UnchangedMainSourceMode.Throw> | Processing left the main source unchanged. It is a <xref:FulcrumFS.FileProcessingException>. | See [Unchanged main sources](#unchanged-main-sources). |
 | <xref:System.InvalidOperationException> | <xref:FulcrumFS.FileRepo.AddVariantAsync*>; every member that writes, on a read-only repository | The variant already exists, or the repository was opened read-only. | See [Variant Collision Errors](#variant-collision-errors). |
-| <xref:FulcrumFS.RepoVariantPendingCleanupException> | The variant add methods | The variant ID was retired and the cleaner has not removed what is left of it yet. It is an <xref:System.InvalidOperationException>. | Add the variant under a new ID, or after the next cleanup pass. |
 | <xref:FulcrumFS.RepoFileBusyException> | <xref:FulcrumFS.FileRepoTransaction.DeleteAsync*>, <xref:FulcrumFS.FileRepoTransaction.TryDeleteAsync*> | Another transaction is still adding the file. It is an <xref:System.IO.IOException>. | Roll back and try again. See [Delete Errors](#delete-errors). |
 | <xref:FulcrumFS.RepoCorruptedException> | Fetches and other operations that find damage they cannot resolve | The repository was damaged outside the library. | See [Corruption Detection](#corruption-detection). |
 

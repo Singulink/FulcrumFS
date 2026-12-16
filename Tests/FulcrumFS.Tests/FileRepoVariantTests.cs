@@ -139,21 +139,21 @@ public sealed class FileRepoVariantTests
     }
 
     [TestMethod]
-    public async Task AddVariant_OfAVariantThatIsRetired_AndNotTidiedAwayYet_ThrowsPendingCleanup_WithAMessageThatSaysWhatIsLeftToDo()
+    public async Task AddVariant_OfAVariantThatIsRetired_AndNotTidiedAwayYet_AddsItAgainAtOnce()
     {
         var owners = new RepoOwnerTestHarness();
         await using var repo = await FileRepoTestHarness.CreateAsync(owners);
         var fileId = CreateFile(repo);
 
-        WriteEntry(repo, fileId, "thumb.txt", "thumb");
+        WriteEntry(repo, fileId, "thumb.txt", "old");
         WriteEntry(repo, fileId, "thumb.del");
 
-        var ex = await Should.ThrowAsync<RepoVariantPendingCleanupException>(async () =>
-            await repo.AddVariantAsync(fileId, "thumb", Data(), TestContext.CancellationToken));
+        await Should.ThrowAsync<RepoFileNotFoundException>(async () => await repo.GetVariantAsync(fileId, "thumb", TestContext.CancellationToken));
 
-        ex.Message.ShouldBe(
-            $"File ID '{fileId}' variant 'thumb' is retired, and what its retirement left in the group has not been removed yet, which the next " +
-            "housekeeping run does. The ID cannot be added again until then.");
+        (await repo.AddVariantAsync(fileId, "thumb", Data("new"), TestContext.CancellationToken)).ShouldHaveSingleItem();
+
+        (await ReadTextAsync(await repo.GetVariantAsync(fileId, "thumb", TestContext.CancellationToken), TestContext.CancellationToken)).ShouldBe("new");
+        Group(repo, fileId).CombineFile("thumb@1.txt", PathOptions.None).Exists.ShouldBeTrue();
     }
 
     // The limit on the ID of a new variant (decisions 81 and 145)
@@ -381,10 +381,10 @@ public sealed class FileRepoVariantTests
         (await Should.ThrowAsync<InvalidOperationException>(async () => await repo.AddVariantAsync(fileId, "thumb", Data(), TestContext.CancellationToken)))
             .ShouldBeSameAs(thrown);
 
-        // Raised once, after the add had replaced the alias.
+        // Raised once, after the add had superseded the alias with the next generation and its tidy had removed the alias.
         var (kind, entries) = raised.ShouldHaveSingleItem();
         kind.ShouldBe(RepoCorruptionKind.DanglingAlias);
-        entries.ShouldBe(["$main.txt", "thumb.txt"]);
+        entries.ShouldBe(["$main.txt", "thumb@1.txt"]);
         (await ReadTextAsync(await repo.GetVariantAsync(fileId, "thumb", TestContext.CancellationToken), TestContext.CancellationToken)).ShouldBe("thumb");
         (await repo.RunHousekeepingAsync(TestContext.CancellationToken)).EventHandlerExceptions.ShouldBeEmpty();
     }

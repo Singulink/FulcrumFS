@@ -21,8 +21,9 @@ internal sealed partial class RepoVariants
     /// <para>
     /// In order: the instance must not be disposed, the IDs are checked, the lock is made sure of unless no ID is listed, the locks of the variants
     /// are taken in ordinal order, ownership is confirmed and the file's lock taken. Under it the group is read; then a touch is written for each
-    /// variant that it retires, and a delete marker, <c>{variant}.del</c>, which is flushed with the group's directory: that is the commit point. The
-    /// group is tidied, and the file's lock given back.</para>
+    /// variant that it retires, and a delete marker at the highest generation of the variant in the group, <c>{variant}[@{g}].del</c>, which retires
+    /// every generation up to it and is flushed with the group's directory: that is the commit point. The group is tidied, and the file's lock given
+    /// back. The ID can be added again at once: the add takes the next generation, whatever the retirement left (the plan's 8.3).</para>
     /// <para>
     /// <b>Nothing is promoted</b> (decision 30). A variant that is not listed and is an alias of a listed one goes on resolving to the retired variant's
     /// data file, which stays for as long as an alias names it.</para>
@@ -114,9 +115,9 @@ internal sealed partial class RepoVariants
             return [];
         }
 
-        // A variant is retired if anything of it is in the group and it has no delete marker: a data file, an alias, a malformed or dangling one, or two
-        // entries.
-        var retiring = new List<string>();
+        // A variant is retired if its highest generation in the group is not retired already: a data file, an alias, a malformed or dangling one, or
+        // two entries. Its delete marker takes that generation.
+        var retiring = new List<(string VariantId, int Generation)>();
 
         foreach (string variantId in listed)
         {
@@ -126,30 +127,30 @@ internal sealed partial class RepoVariants
                 continue;
 
             RepoGroupDamage.AddFromSlot(found, fileId, variantId, slot);
-            retiring.Add(variantId);
+            retiring.Add((variantId, slot.Generation));
         }
 
         if (retiring.Count is 0)
-            return retiring;
+            return [];
 
         StepHook?.Invoke(RepoVariantStep.RetirementFileLocked, fileGuid);
 
         var touches = new List<TouchMarker>(retiring.Count);
 
-        foreach (string variantId in retiring)
+        foreach (var (variantId, _) in retiring)
             touches.Add(TouchMarker.ForVariant(fileGuid, variantId));
 
         WriteTouches(touches);
 
         StepHook?.Invoke(RepoVariantStep.RetirementTouched, fileGuid);
 
-        // The commit point: each delete marker is written and flushed, and then the group's directory. A marker that is there already, which only a crash
-        // between this and an earlier write can leave, is one.
+        // The commit point: each delete marker is written and flushed, and then the group's directory. A marker that is there already is taken for
+        // one: the listing read under the lock would have shown the variant as retired, so only something outside the repository can have put it there.
         var group = _owner.Layout.GetGroupDirectory(fileGuid);
 
-        foreach (string variantId in retiring)
+        foreach (var (variantId, generation) in retiring)
         {
-            var marker = group.CombineFile(variantId + FileRepoPaths.DeleteMarkerExtension, PathOptions.None);
+            var marker = group.CombineFile(RepoGroupEntryName.DeleteMarker(variantId, generation), PathOptions.None);
             var result = marker.TryCreateNew();
 
             if (result.Status is not FileCreateStatus.AlreadyExists)
@@ -165,6 +166,6 @@ internal sealed partial class RepoVariants
         // Straight after the commit point, under the file's lock (decision 66). What it cannot remove waits for the run that the touches bring.
         RepoGroupTidy.TidyLocked(_owner, fileGuid, listing);
 
-        return retiring;
+        return retiring.ConvertAll(static r => r.VariantId);
     }
 }

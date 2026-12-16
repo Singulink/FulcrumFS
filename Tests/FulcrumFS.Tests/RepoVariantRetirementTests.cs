@@ -123,10 +123,6 @@ public sealed class RepoVariantRetirementTests
         h.Entries(file).ShouldBe(["$main.txt", "big.del", "big.txt", "small.big.txt.alias"]);
         (h.ReadVariant(file, "big"), h.ReadVariant(file, "small")).ShouldBe((null, "big"));
 
-        // The ID is not free while its data file is there, and the exception names the variant whose retirement frees it.
-        var ex = await Should.ThrowAsync<RepoVariantPendingCleanupException>(() => h.AddAsync(file, "big"));
-        ex.Message.ShouldContain("'small'");
-
         // A run leaves both, and has nothing that it could not remove.
         var touched = (await h.RunAsync()).TouchedGroups;
 

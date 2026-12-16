@@ -22,9 +22,10 @@ internal enum RepoGroupDamageKind : byte
     MalformedAlias,
 
     /// <summary>
-    /// Two entries of one variant that are not its delete marker, or two main files, in two listings in a row. The slot cannot be read. The public
-    /// kind <see cref="RepoCorruptionKind.DuplicateVariantEntry"/>: with no generations in phase 1, the two are of the same generation, which is what
-    /// that kind means in format version 3 (the plan's section 13).
+    /// Two entries of one variant of the same generation, its highest, that are not its delete marker, or two main files, in two listings in a row.
+    /// The slot cannot be read. The public kind <see cref="RepoCorruptionKind.DuplicateVariantEntry"/>, which means that in format version 3 (the plan's
+    /// section 13): entries of different generations are the normal state of a variant that was added again after its retirement, and two entries of a lower
+    /// generation are leftover, which nothing reads.
     /// </summary>
     DuplicateEntry,
 }

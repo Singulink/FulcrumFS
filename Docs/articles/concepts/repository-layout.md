@@ -51,15 +51,19 @@ Inside a group directory the following kinds of entries can appear as siblings.
 
 #### Data files
 
-A data file is named `{variantId}.{ext}`. The main file uses a reserved `$main` sentinel as its variant ID, so a photo group typically contains a file like `$main.jpg` alongside variants such as `thumbnail.jpg`. Because normalized variant IDs cannot contain a period and cannot equal `$main`, a caller can never collide with the main file or make a variant name ambiguous to parse.
+A data file is named `{variantId}[@{generation}].{ext}`. The main file uses a reserved `$main` sentinel as its variant ID, so a photo group typically contains a file like `$main.jpg` alongside variants such as `thumbnail.jpg`. Because normalized variant IDs cannot contain a period or an `@` and cannot equal `$main`, a caller can never collide with the main file or make a variant name ambiguous to parse.
+
+The *generation* is a number that tells the entries of one variant ID apart when the ID is retired and added again. The first generation, 0, is written without it, so `thumbnail.jpg` is generation 0 and `thumbnail@1.jpg` is generation 1; every other generation is written in decimal digits with no leading zero, so each generation has exactly one name. A name such as `thumbnail@0.jpg` or `thumbnail@01.jpg` is malformed. The main file has no generation. A repository of format version 2 has only generation 0, so its names are those of version 3 as they are.
+
+Which entry of a variant counts is decided by its highest generation: of all the data files, alias markers and delete markers of a variant ID in the group, those of the highest generation present describe the variant, and those of lower generations are leftovers that a later step removes. Two entries of one variant ID in the same generation are corruption. Generations go up to 2,147,483,647; an add that would need a higher one is refused until what is left of the variant has been removed.
 
 #### Alias markers
 
-An alias marker is a zero-byte file named `{variantId}.{sourceVariantId}.{sourceExt}.alias`. All of its information lives in the file name. An alias lets a variant resolve transparently to another variant's data file instead of storing a duplicate copy. A data file and an alias marker for the same variant ID are mutually exclusive; the add path enforces this before any rename.
+An alias marker is a zero-byte file named `{variantId}[@{generation}].{sourceVariantId}[@{sourceGeneration}].{sourceExt}.alias`. All of its information lives in the file name, which names the exact data file that the alias resolves to, generation included (`$main` has none). An alias lets a variant resolve transparently to another variant's data file instead of storing a duplicate copy. A data file and an alias marker for the same variant ID and generation are mutually exclusive; the add path enforces this before any rename.
 
 #### In-group delete markers
 
-An in-group delete marker is named `{variantId}.del`. It is the authoritative "pending cleanup" marker: fetch operations read it so that they fail fast while the underlying data file may still linger on disk.
+An in-group delete marker is named `{variantId}[@{generation}].del`. A retirement writes it at the highest generation of the variant, which retires the variant at once: fetch operations read it, so they report the variant missing while the data file of that generation may still linger on disk, kept by an alias that names it or by a handle that holds it open. The ID can be added again at once; the add takes the next generation, and the leftovers below it are removed as soon as nothing needs them.
 
 #### Rebase plan markers
 

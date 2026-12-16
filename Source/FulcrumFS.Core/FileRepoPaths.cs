@@ -33,8 +33,9 @@ public static class FileRepoPaths
     public const string TempDirectoryName = "temp";
 
     /// <summary>
-    /// The file extension used for delete markers in the repository, which go in a file group's directory: <c>{variantId}.del</c> marks a variant as
-    /// retired until the rest of its files are removed.
+    /// The file extension used for delete markers in the repository, which go in a file group's directory: <c>{variantId}[@{generation}].del</c> marks
+    /// a variant as retired at that generation, so that the files that are left of it are not read, and the variant ID can be added again at the next
+    /// generation at once.
     /// </summary>
     public const string DeleteMarkerExtension = ".del";
 
@@ -43,9 +44,11 @@ public static class FileRepoPaths
     /// </summary>
     /// <remarks>
     /// An alias marker stands in for a variant whose pipeline produced no changes, which is always stored as one in format version 3; the marker
-    /// filename encodes a pointer to the resolved source data file in the form <c>{variantId}.{sourceVariantId}.{sourceExt}.alias</c>, where
-    /// <c>sourceVariantId</c> is either a normalized variant ID or the literal <see cref="MainFileName"/> sentinel (<c>$main</c>) and <c>sourceExt</c> is the
-    /// data extension without a leading dot. Aliases always point to real data files (never to other aliases) so resolution is a single direct lookup.
+    /// filename encodes a pointer to the resolved source data file in the form
+    /// <c>{variantId}[@{generation}].{sourceVariantId}[@{sourceGeneration}].{sourceExt}.alias</c>, where <c>sourceVariantId</c> is either a normalized
+    /// variant ID or the literal <see cref="MainFileName"/> sentinel (<c>$main</c>), which has no generation, and <c>sourceExt</c> is the data extension
+    /// without a leading dot. A generation is written only when it is above 0. Aliases always point to real data files (never to other aliases) so
+    /// resolution is a single direct lookup.
     /// </remarks>
     public const string AliasMarkerExtension = ".alias";
 

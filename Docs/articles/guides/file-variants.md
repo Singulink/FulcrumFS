@@ -82,7 +82,7 @@ Retire one or more variants from a file group with <xref:FulcrumFS.FileRepo.Dele
 var retired = await repo.DeleteVariantsAsync(photo.FileId, ["thumbnail-128"]);
 ```
 
-<!-- TODO(format-v3): promotion goes in v3 (a retired file stays in place while an alias names it), a retired variant has no grace period, and RepoVariantPendingCleanupException is no longer thrown -->
+<!-- TODO(format-v3): promotion goes in v3 (a retired file stays in place while an alias names it), and a retired variant has no grace period -->
 
 The call has a few properties worth relying on:
 

@@ -9,7 +9,7 @@ namespace FulcrumFS;
 // opened and cleaned. They passed for the last time at commit aee98db, the last that held that code.
 //
 // These tests hold both to what they were then. The writer shares its names with the reader of the upgrade (CleanupDirectoryFormat, FileRepoPaths,
-// RepoGroupMarkerName, CleanupJournalFormat), so a name that changed would change in both and no test of the upgrade would notice: here the names and
+// RepoGroupEntryName, CleanupJournalFormat), so a name that changed would change in both and no test of the upgrade would notice: here the names and
 // the trees are literals.
 [PrefixTestClass]
 public sealed partial class EarlierFormatRepoWriterTests
@@ -245,7 +245,7 @@ public sealed partial class EarlierFormatRepoWriterTests
         (FileRepoPaths.MainFileName, FileRepoPaths.DeleteMarkerExtension, FileRepoPaths.AliasMarkerExtension, FileRepoPaths.RebaseMarkerExtension)
             .ShouldBe(("$main", ".del", ".alias", ".rebase"));
 
-        RepoGroupMarkerName.RebaseMarkerExtension.ShouldBe(".rebase");
+        RepoGroupEntryName.RebaseMarkerExtension.ShouldBe(".rebase");
 
         (CleanupDirectoryFormat.DirectoryName, CleanupDirectoryFormat.LockFileName).ShouldBe(("cleanup", "cleanup.lock"));
         (CleanupDirectoryFormat.IndeterminateMarkerExtension, CleanupDirectoryFormat.DeleteMarkerExtension).ShouldBe((".ind", ".del"));

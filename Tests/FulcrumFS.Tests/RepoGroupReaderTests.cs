@@ -45,7 +45,7 @@ public sealed class RepoGroupReaderTests
     }
 
     [TestMethod]
-    public async Task ReadVariant_FollowsTheRuleOfThePhase()
+    public async Task ReadVariant_FollowsTheReadingRule()
     {
         await using var h = await RepoVariantsTestHarness.CreateAsync();
         var reader = new RepoGroupReader(h.Layout);
