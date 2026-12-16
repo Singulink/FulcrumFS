@@ -515,6 +515,15 @@ partial class Tests
         "video159.ts",
     ];
 
+    // Files whose audio is so short (under about 32 samples) that ffmpeg's resampler gives nothing for it. The native AAC encoder, which debug mode forces in
+    // some tests, then gets no samples, and ffmpeg leaves the audio stream out of the result. (libfdk_aac writes its priming packet even then.)
+    public static FrozenSet<string> VideoFilesWithAudioTooShortForNativeAAC => field ??=
+    [
+#if DEBUG
+        "video81.mp4",
+#endif
+    ];
+
     public static FrozenSet<string> VideoFilesWithMP4IncompatibleStreams => field ??=
     [
         .. VideoFilesWithMP4IncompatibleStreamsAfterProcessing,

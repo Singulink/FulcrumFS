@@ -331,7 +331,8 @@ partial class Tests
 #endif
         };
 
-        if (!VideoFilesWithMP4IncompatibleStreamsAfterProcessing.Contains(fileName) && !VideoFilesWithThumbnails.Contains(fileName))
+        if (!VideoFilesWithMP4IncompatibleStreamsAfterProcessing.Contains(fileName) && !VideoFilesWithThumbnails.Contains(fileName) &&
+            !VideoFilesWithAudioTooShortForNativeAAC.Contains(fileName))
         {
             int oldCount = await GetStreamCount(_videoFilesDir.CombineFile(fileName).PathExport, TestContext.CancellationToken);
 
@@ -429,7 +430,8 @@ partial class Tests
             TryPreserveUnrecognizedStreams = true, // Allows us to use the same list as for TestStandardizedOptions
         };
 
-        bool removeStreams = VideoFilesWithMP4IncompatibleStreamsAfterProcessing.Contains(fileName) || VideoFilesWithThumbnails.Contains(fileName);
+        bool removeStreams = VideoFilesWithMP4IncompatibleStreamsAfterProcessing.Contains(fileName) || VideoFilesWithThumbnails.Contains(fileName) ||
+            VideoFilesWithAudioTooShortForNativeAAC.Contains(fileName);
         if (VideoFilesWithMP4IncompatibleAudioStreamsAfterOnlyReencoding.Contains(fileName) ||
             VideoFilesWithMP4IncompatibleAudioStreamsAfterOnlyReencodingWithNativeAAC.Contains(fileName))
         {
