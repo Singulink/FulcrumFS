@@ -1,5 +1,10 @@
 # FulcrumFS Version History
 
+## Version 2.3.2
+
+- Videos with rotation metadata are no longer rotated twice when they are processed with hardware acceleration on FFmpeg 9.1 or later, which keeps that metadata on hardware decoded frames. This affected every `HardwareAccelerationKind` other than `None` (the default) and `DecodeOnly`
+- Earlier FFmpeg versions are still supported. An app that uses hardware acceleration should update FulcrumFS before it moves to FFmpeg 9.1
+
 ## Version 2.3.1
 
 - The assemblies are built with the Singulink.CodeAnalysis analyzer, so a project that uses the analyzer no longer gets warning SCA1025 for them
