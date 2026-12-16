@@ -264,6 +264,12 @@ public sealed class RepoUpgradeResult
     internal int TouchesCreated { get; set; }
 
     /// <summary>
+    /// Gets a value indicating whether the upgrade converted something that a housekeeping run acts on: deletions, indeterminate files or the variant
+    /// hints of retired variants. Such an upgrade brings the first run forward (see <see cref="RepoSessionStart.LeftUnfinishedWork"/>).
+    /// </summary>
+    internal bool LeftWorkForRun => LostFiles > 0 || WaitingFiles > 0 || GetCount(RepoUpgradeEntryKind.VariantHint) > 0;
+
+    /// <summary>
     /// Gets the number of entries of a kind that the upgrade converted or took out of the cleanup directory, or that a dry run found.
     /// </summary>
     /// <param name="kind">The kind of entry.</param>

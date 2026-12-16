@@ -241,6 +241,49 @@ public sealed class RepoHousekeepingScheduleTests
     }
 
     [TestMethod]
+    [DataRow("deletion", true)]
+    [DataRow("committed journal", true)]
+    [DataRow("staged journal", true)]
+    [DataRow("indeterminate file", true)]
+    [DataRow("variant hint", true)]
+    [DataRow("unrecognized entry", false)]
+    [DataRow("nothing", false)]
+    public async Task Open_ThatUpgradesTheRepository_MakesTheFirstRunDueAfterTheSettlingTime_IfTheUpgradeConvertedSomething(string entry, bool isPrompt)
+    {
+        var h = new RepoUpgradeTestHarness();
+
+        _ = entry switch
+        {
+            "deletion" => h.WriteDeleteMarker(out _),
+            "committed journal" => h.WriteCommittedJournal(),
+            "staged journal" => h.WriteStagedJournal(),
+            "indeterminate file" => h.WriteIndeterminateMarker(out _),
+            "variant hint" => h.WriteVariantHint(),
+            "unrecognized entry" => h.WriteUnrecognized("notes.txt"),
+            _ => null,
+        };
+
+        var time = h.Owners.Time;
+        var start = time.GetUtcNow();
+        var owner = h.Owners.NewOwner(allowUpgrade: true, schedule: HousekeepingSchedule.Every(Interval));
+        var run = new RepoHousekeeping(owner, time, scheduler: new RepoHousekeepingScheduler(time, time.ManualTimers));
+
+        await using (owner)
+        {
+            await owner.OpenAsync(create: false);
+
+            // The upgrade records its own time as that of the last run, which the first run is otherwise one interval behind.
+            var sessionStart = owner.LastSessionStart.ShouldNotBeNull();
+            (sessionStart.Upgrades.Count, sessionStart.LastCompletedRun, sessionStart.LeftUnfinishedWork).ShouldBe((1, start, isPrompt));
+
+            if (isPrompt)
+                run.NextRunDue.ShouldBe(start + Settling);
+            else
+                ShouldBeSpread(run.NextRunDue, start, Interval);
+        }
+    }
+
+    [TestMethod]
     public async Task Housekeeping_MadeOverAnOwnerThatIsOpenAlready_IsScheduledAsItsSessionStartMadeIt()
     {
         await using var h = await RepoHousekeepingTestHarness.CreateAsync(schedule: HousekeepingSchedule.Every(Interval));

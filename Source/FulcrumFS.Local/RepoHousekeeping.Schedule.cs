@@ -264,7 +264,7 @@ internal sealed partial class RepoHousekeeping
 
     // The first two rows of the plan's table: a session start that completed makes a run due one interval after the last completed run that the
     // repository records, or after the settling time if that has passed, if no time is recorded, or if the start left something it could not
-    // finish. What was due sooner stands, and what fell due while the lock was not held (rule 3) is made after the settling time.
+    // finish or an upgrade converted something. What was due sooner stands, and what fell due while the lock was not held (rule 3) is made after the settling time.
     private void MakeDueAfterSessionStart(RepoRunDue reason, long now)
     {
         long settled = now + GetLength(HousekeepingSchedule.SettlingTime);

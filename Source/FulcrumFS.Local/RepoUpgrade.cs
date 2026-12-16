@@ -577,7 +577,8 @@ internal sealed class RepoUpgrade
     // The time of the upgrade stands in for the last completed housekeeping run of a repository that records none (decision 169): otherwise the
     // creation time in the info file, which is that of the repository of the earlier format, would stand in, and a repository that was just upgraded
     // would be reported overdue at once. A time that the repository records already stays, whether an earlier open of this upgrade or a run wrote it:
-    // an upgrade that takes many opens must not keep the housekeeping from being found overdue. Written as a run writes it, in place and without a
+    // an upgrade that takes many opens must not keep the housekeeping from being found overdue. It does not hold back the first run, which an upgrade
+    // that converted something makes due after the settling time (see RepoSessionStart.LeftUnfinishedWork). Written as a run writes it, in place and without a
     // flush, and never failing the upgrade (see RepoLastRunFile): a time that is lost costs what a lost time of a run costs.
     //
     // ACTS BY PATH: covered by the repository lock, as every write of the upgrade is (see PendingFile.Place).

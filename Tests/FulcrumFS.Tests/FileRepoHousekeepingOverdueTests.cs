@@ -115,7 +115,7 @@ public sealed class FileRepoHousekeepingOverdueTests
         raised.ShouldBeEmpty();
         h.ReadInfo().Created.ShouldBe(created.UtcDateTime);
 
-        // The upgrade's time is recorded as the last run, and the schedule counts from it.
+        // The upgrade's time is recorded as the last run.
         RepoLastRunFile.Read(h.Layout.LastRunFilePath, h.Owners.Time.GetUtcNow()).ShouldBe(Start);
         upgrading.Owner.LastSessionStart.ShouldNotBeNull().LastCompletedRun.ShouldBe(Start);
 

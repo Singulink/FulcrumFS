@@ -317,10 +317,10 @@ internal sealed class RepoSessionStart
     public RepoUpgradeResult? Upgrade => Upgrades.Count is 0 ? null : Upgrades[^1];
 
     /// <summary>
-    /// Gets a value indicating whether the start left something that it could not finish and that a run has to try again soon: a rollback that
-    /// it could not finish, or deleting that it cut short.
+    /// Gets a value indicating whether the start left something that a run has to act on soon: a rollback that it could not finish, deleting that it
+    /// cut short, or what an upgrade that it hands on converted (see <see cref="Upgrades"/>).
     /// </summary>
-    public bool LeftUnfinishedWork => Journal.RollbacksUnfinished > 0 || IsCleanupCutShort;
+    public bool LeftUnfinishedWork => Journal.RollbacksUnfinished > 0 || IsCleanupCutShort || Upgrades.Any(upgrade => upgrade.LeftWorkForRun);
 
     /// <summary>
     /// Gets the time of the last completed run, as the start read it from the repository (see <see cref="RepoLastRunFile"/>), or
@@ -367,7 +367,7 @@ internal enum RepoRunDue
     SessionStarted = 1,
 
     /// <summary>
-    /// A session start left something it could not finish, which brings the run forward (see <see cref="RepoSessionStart.LeftUnfinishedWork"/>).
+    /// A session start left something that brings the run forward (see <see cref="RepoSessionStart.LeftUnfinishedWork"/>).
     /// </summary>
     SessionStartLeftWork = 2,
 
