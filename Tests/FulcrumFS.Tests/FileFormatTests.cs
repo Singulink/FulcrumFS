@@ -1,4 +1,6 @@
-﻿using System.IO.Compression;
+﻿using System.Globalization;
+using System.IO.Compression;
+using System.Text;
 
 namespace FulcrumFS;
 
@@ -10,6 +12,9 @@ namespace FulcrumFS;
 [PrefixTestClass]
 public sealed class FileFormatTests
 {
+    private const string XlsxContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
+    private const string WorksheetContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
+
     private static readonly IAbsoluteDirectoryPath _sampleDir = DirectoryPath.GetAppBase().CombineDirectory("SampleFiles");
 
     public required TestContext TestContext { get; set; }
@@ -458,6 +463,131 @@ public sealed class FileFormatTests
         var result = await FileFormat.Odt.ValidateAsync(zip, TestContext.CancellationToken);
         result.IsValid.ShouldBeFalse();
         result.ErrorMessage.ShouldContain("application/epub+zip");
+    }
+
+    [TestMethod]
+    public async Task Xlsx_LargeContentTypesWithTypeAtEnd_Succeeds()
+    {
+        // Over a megabyte of overrides for other parts, far more than one read of the search, with the workbook's content type only at the very end.
+        string contentTypes = $"<Types>{GetWorksheetOverrides(10_000)}<Override PartName=\"/xl/workbook.xml\" ContentType=\"{XlsxContentType}\"/></Types>";
+
+        await using var zip = CreateXlsx(Encoding.UTF8.GetBytes(contentTypes));
+        var result = await FileFormat.Xlsx.ValidateAsync(zip, TestContext.CancellationToken);
+        result.IsValid.ShouldBeTrue(result.ErrorMessage);
+    }
+
+    [TestMethod]
+    public async Task Xlsx_ContentTypeAcrossReadBoundary_Succeeds()
+    {
+        // The search reads 16384 characters at a time, carrying the tail of each read over. A stored entry is read in full reads, so the content type
+        // straddles the first boundary at every one of these offsets.
+        for (int offset = 16384 - XlsxContentType.Length + 1; offset < 16384; offset++)
+        {
+            string contentTypes = new string(' ', offset) + XlsxContentType + new string(' ', 1000);
+
+            await using var zip = CreateXlsx(Encoding.UTF8.GetBytes(contentTypes), CompressionLevel.NoCompression);
+            var result = await FileFormat.Xlsx.ValidateAsync(zip, TestContext.CancellationToken);
+            result.IsValid.ShouldBeTrue($"Offset {offset}: {result.ErrorMessage}");
+        }
+    }
+
+    [TestMethod]
+    public async Task Xlsx_Utf16ContentTypes_Succeeds()
+    {
+        // The reader detects the byte order mark, as it did when the entry was read whole.
+        string contentTypes = $"<Types><Override PartName=\"/xl/workbook.xml\" ContentType=\"{XlsxContentType}\"/></Types>";
+
+        await using var zip = CreateXlsx([.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes(contentTypes)]);
+        var result = await FileFormat.Xlsx.ValidateAsync(zip, TestContext.CancellationToken);
+        result.IsValid.ShouldBeTrue(result.ErrorMessage);
+    }
+
+    [TestMethod]
+    public async Task Xlsx_ContentTypeMissingFromLargeContentTypes_Fails()
+    {
+        await using var zip = CreateXlsx(Encoding.UTF8.GetBytes($"<Types>{GetWorksheetOverrides(10_000)}</Types>"));
+        var result = await FileFormat.Xlsx.ValidateAsync(zip, TestContext.CancellationToken);
+        result.IsValid.ShouldBeFalse();
+        result.ErrorMessage.ShouldContain($"does not declare content type '{XlsxContentType}'");
+    }
+
+    [TestMethod]
+    public async Task Xlsx_ContentTypesOverSizeLimit_Fails()
+    {
+        // 65 MB of spaces (which compress to about 65 KB) before the content type: past the 64 MB limit, so the entry is invalid even though it declares it.
+        var ms = new MemoryStream();
+
+        using (var archive = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using (var s = archive.CreateEntry("[Content_Types].xml", CompressionLevel.Fastest).Open())
+            {
+                byte[] spaces = new byte[1024 * 1024];
+                spaces.AsSpan().Fill((byte)' ');
+
+                for (int i = 0; i < 65; i++)
+                    s.Write(spaces);
+
+                s.Write(Encoding.UTF8.GetBytes(XlsxContentType));
+            }
+
+            using (var s = archive.CreateEntry("xl/workbook.xml").Open())
+                s.Write("<workbook/>"u8);
+        }
+
+        ms.Position = 0;
+
+        var result = await FileFormat.Xlsx.ValidateAsync(ms, TestContext.CancellationToken);
+        result.IsValid.ShouldBeFalse();
+        result.ErrorMessage.ShouldContain("too large");
+    }
+
+    [TestMethod]
+    public async Task Epub_MimetypeAtLengthLimit_Succeeds()
+    {
+        // Surrounding whitespace is trimmed, as before, for an entry of up to 256 characters.
+        byte[] mimetype = Encoding.ASCII.GetBytes("application/epub+zip".PadRight(256));
+
+        await using var zip = CreateZip(("mimetype", mimetype));
+        var result = await FileFormat.Epub.ValidateAsync(zip, TestContext.CancellationToken);
+        result.IsValid.ShouldBeTrue(result.ErrorMessage);
+    }
+
+    [TestMethod]
+    public async Task Epub_MimetypeOverLengthLimit_Fails()
+    {
+        byte[] mimetype = Encoding.ASCII.GetBytes("application/epub+zip".PadRight(257));
+
+        await using var zip = CreateZip(("mimetype", mimetype));
+        var result = await FileFormat.Epub.ValidateAsync(zip, TestContext.CancellationToken);
+        result.IsValid.ShouldBeFalse();
+        result.ErrorMessage.ShouldContain("longer than 256 characters");
+    }
+
+    private static string GetWorksheetOverrides(int count)
+    {
+        var sb = new StringBuilder();
+
+        for (int i = 0; i < count; i++)
+            sb.Append(CultureInfo.InvariantCulture, $"<Override PartName=\"/xl/worksheets/sheet{i}.xml\" ContentType=\"{WorksheetContentType}\"/>");
+
+        return sb.ToString();
+    }
+
+    private static MemoryStream CreateXlsx(byte[] contentTypes, CompressionLevel compressionLevel = CompressionLevel.Optimal)
+    {
+        var ms = new MemoryStream();
+
+        using (var archive = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using (var s = archive.CreateEntry("[Content_Types].xml", compressionLevel).Open())
+                s.Write(contentTypes);
+
+            using (var s = archive.CreateEntry("xl/workbook.xml").Open())
+                s.Write("<workbook/>"u8);
+        }
+
+        ms.Position = 0;
+        return ms;
     }
 
     private static MemoryStream CreateZip(params (string Name, byte[] Content)[] entries)

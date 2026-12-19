@@ -1,7 +1,9 @@
+using System.Buffers.Binary;
 using PrefixClassName.MsTest;
 using Shouldly;
 using Singulink.IO;
 using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Formats.Bmp;
 using SixLabors.ImageSharp.Formats.Jpeg;
 using SixLabors.ImageSharp.PixelFormats;
 
@@ -60,6 +62,90 @@ public sealed class Tests
         });
 
         ex.Message.ShouldBe("The image is too large. Maximum size is 500x500.");
+    }
+
+    [TestMethod]
+    [DataRow(65536, 65536)] // 2^32 pixels, which is 0 when counted in an int.
+    [DataRow(46341, 46341)] // Just over int.MaxValue pixels, which is negative when counted in an int.
+    public async Task SourceValidation_PixelCountBeyondIntRange_IsTooLarge(int width, int height)
+    {
+        ResetRepository();
+
+        var pipeline = new ImageProcessor(new() {
+            Formats = [new(ImageFormat.Png)],
+            SourceValidation = new() {
+                MaxPixels = 100_000_000,
+            },
+        }).ToPipeline();
+
+        // Validation reads the size from the header and runs before anything is decoded, so a PNG with only a header is enough.
+        await using var stream = new MemoryStream(CreatePngHeaderOnly(width, height));
+
+        var ex = await Should.ThrowAsync<FileProcessingException>(async () => {
+            await using var txn = await _repo.BeginTransactionAsync();
+            await txn.AddAsync(stream, ".png", true, pipeline, TestContext.CancellationToken);
+        });
+
+        ex.Message.ShouldBe("The image is too large.");
+    }
+
+    [TestMethod]
+    [DataRow(3000, true)] // A 27 MB source, so the result is expected to be larger than the 20 MB kept in memory.
+    [DataRow(1000, false)]
+    public async Task Result_IsEncodedToWorkFileOnlyWhenLarge(int size, bool expectWorkFile)
+    {
+        using var sourceImage = CreatePatternImage(size, size);
+        var processor = new ImageProcessor(new() {
+            Formats = [new(ImageFormat.Bmp)],
+            ReencodeMode = ImageReencodeMode.Always,
+        });
+
+        var workDir = _appDir.CombineDirectory("Work").CombineDirectory(Guid.NewGuid().ToString("N"));
+        var source = new MemoryStream();
+        sourceImage.SaveAsBmp(source, new BmpEncoder { BitsPerPixel = BmpBitsPerPixel.Bit24 });
+        source.Position = 0;
+
+        await using var context = new FileProcessingContext(
+            FileId.CreateSecure(), null, workDir, source, ".bmp", leaveOpen: false, TestContext.CancellationToken);
+        await processor.ToPipeline().ExecuteAsync(context, progressCallback: null, knownRepoFileSource: false, isMainPipeline: true);
+
+        var result = await context.GetSourceAsSeekableStreamAsync(preferInMemory: false, maxInMemoryCopySize: 0);
+        (result is FileStream).ShouldBe(expectWorkFile);
+
+        using var resultImage = Image.Load<Rgb24>(result);
+        ShouldHaveSamePixels(resultImage, sourceImage);
+    }
+
+    [TestMethod]
+    public async Task LargeResult_StoredAsFileAndVariant()
+    {
+        ResetRepository();
+
+        // The main file (from a 27 MB source) and the variant (from the 36 MB main file) are both encoded to work files.
+        using var sourceImage = CreatePatternImage(3000, 3000);
+        using var source = new MemoryStream();
+        sourceImage.SaveAsBmp(source, new BmpEncoder { BitsPerPixel = BmpBitsPerPixel.Bit24 });
+        source.Position = 0;
+
+        var pipeline = new ImageProcessor(new() {
+            Formats = [new(ImageFormat.Bmp)],
+            ReencodeMode = ImageReencodeMode.Always,
+        }).ToPipeline();
+
+        FileId fileId;
+
+        await using (var txn = await _repo.BeginTransactionAsync())
+        {
+            fileId = (await txn.AddAsync(source, ".bmp", true, pipeline, TestContext.CancellationToken)).FileId;
+            await _repo.AddVariantAsync(fileId, "copy", pipeline, TestContext.CancellationToken);
+            await txn.CommitAsync(TestContext.CancellationToken);
+        }
+
+        using (var image = Image.Load<Rgb24>((await _repo.GetAsync(fileId)).Path.PathExport))
+            ShouldHaveSamePixels(image, sourceImage);
+
+        using (var variant = Image.Load<Rgb24>((await _repo.GetVariantAsync(fileId, "copy")).Path.PathExport))
+            ShouldHaveSamePixels(variant, sourceImage);
     }
 
     [TestMethod]
@@ -388,6 +474,82 @@ public sealed class Tests
     {
         Should.Throw<ArgumentOutOfRangeException>(() => ImageProcessingOptions.Preserve with { ReorientMode = (ImageReorientMode)42 });
         (ImageProcessingOptions.Preserve with { ReorientMode = ImageReorientMode.PreferNormal }).ReorientMode.ShouldBe(ImageReorientMode.PreferNormal);
+    }
+
+    private static Image<Rgb24> CreatePatternImage(int width, int height)
+    {
+        var image = new Image<Rgb24>(width, height);
+
+        image.ProcessPixelRows(accessor => {
+            for (int y = 0; y < accessor.Height; y++)
+            {
+                var row = accessor.GetRowSpan(y);
+
+                for (int x = 0; x < row.Length; x++)
+                    row[x] = new Rgb24((byte)x, (byte)y, (byte)(x + y));
+            }
+        });
+
+        return image;
+    }
+
+    private static void ShouldHaveSamePixels(Image<Rgb24> actual, Image<Rgb24> expected)
+    {
+        actual.Width.ShouldBe(expected.Width);
+        actual.Height.ShouldBe(expected.Height);
+
+        var actualPixels = new Rgb24[actual.Width * actual.Height];
+        var expectedPixels = new Rgb24[expected.Width * expected.Height];
+        actual.CopyPixelDataTo(actualPixels);
+        expected.CopyPixelDataTo(expectedPixels);
+
+        actualPixels.AsSpan().SequenceEqual(expectedPixels).ShouldBeTrue();
+    }
+
+    private static byte[] CreatePngHeaderOnly(int width, int height)
+    {
+        using var png = new MemoryStream();
+        png.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+
+        byte[] header = new byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(header, width);
+        BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), height);
+        header[8] = 8; // Bit depth
+        header[9] = 2; // Color type: RGB
+
+        WriteChunk("IHDR"u8, header);
+        WriteChunk("IDAT"u8, [0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]); // An empty zlib stream.
+        WriteChunk("IEND"u8, []);
+
+        return png.ToArray();
+
+        void WriteChunk(ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
+        {
+            Span<byte> buffer = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(buffer, data.Length);
+            png.Write(buffer);
+
+            byte[] typeAndData = [.. type, .. data];
+            png.Write(typeAndData);
+
+            BinaryPrimitives.WriteUInt32BigEndian(buffer, Crc32(typeAndData));
+            png.Write(buffer);
+        }
+
+        static uint Crc32(ReadOnlySpan<byte> data)
+        {
+            uint crc = 0xFFFFFFFF;
+
+            foreach (byte b in data)
+            {
+                crc ^= b;
+
+                for (int i = 0; i < 8; i++)
+                    crc = (crc & 1) is not 0 ? (crc >> 1) ^ 0xEDB88320 : crc >> 1;
+            }
+
+            return ~crc;
+        }
     }
 
     private static void ResetRepository()

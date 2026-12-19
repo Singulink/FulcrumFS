@@ -120,6 +120,43 @@ public sealed class Tests
     }
 
     [TestMethod]
+    public async Task ExtractLargePage()
+    {
+        ResetRepository();
+
+        // 4600x4600 pixels is over 20 million, so the image is expected to be larger than the 20 MB kept in memory and is written to a work file.
+        var fileId = await AddPdfAsync(TestPdf.Create(300, 300), "large", new PdfImageExtractionProcessor(new() {
+            MaxPixelSize = 4600,
+        }));
+
+        using var image = Image.Load<Rgba32>((await _repo.GetVariantAsync(fileId, "large")).Path.PathExport);
+        ShouldBeTestPage(image, 4600);
+    }
+
+    [TestMethod]
+    [DataRow(4600, true)]
+    [DataRow(800, false)]
+    public async Task Result_IsWorkFileOnlyWhenLarge(int maxPixelSize, bool expectWorkFile)
+    {
+        var processor = new PdfImageExtractionProcessor(new() {
+            MaxPixelSize = maxPixelSize,
+        });
+
+        var workDir = _appDir.CombineDirectory("Work").CombineDirectory(Guid.NewGuid().ToString("N"));
+        var source = new MemoryStream(TestPdf.Create(300, 300));
+
+        await using var context = new FileProcessingContext(
+            FileId.CreateSecure(), null, workDir, source, ".pdf", leaveOpen: false, TestContext.CancellationToken);
+        await processor.ToPipeline().ExecuteAsync(context, progressCallback: null, knownRepoFileSource: false, isMainPipeline: true);
+
+        var result = await context.GetSourceAsSeekableStreamAsync(preferInMemory: false, maxInMemoryCopySize: 0);
+        (result is FileStream).ShouldBe(expectWorkFile);
+
+        using var image = Image.Load<Rgba32>(result);
+        ShouldBeTestPage(image, maxPixelSize);
+    }
+
+    [TestMethod]
     public void NoDpiOrMaxPixelSize()
     {
         var ex = Should.Throw<ArgumentException>(() => new PdfImageExtractionProcessor(new() {
@@ -200,6 +237,17 @@ public sealed class Tests
 
         await txn.CommitAsync(TestContext.CancellationToken);
         return added.FileId;
+    }
+
+    // Checks a render of a square test page: white corners, and the gray rectangle drawn by TestPdf in the center.
+    private static void ShouldBeTestPage(Image<Rgba32> image, int size)
+    {
+        image.Width.ShouldBe(size);
+        image.Height.ShouldBe(size);
+
+        image[2, 2].ShouldBe(new Rgba32(255, 255, 255));
+        image[size - 3, size - 3].ShouldBe(new Rgba32(255, 255, 255));
+        image[size / 2, size / 2].R.ShouldBeInRange<byte>(120, 135);
     }
 
     private static void ResetRepository()

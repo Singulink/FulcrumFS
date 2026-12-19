@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.IO;
+using Singulink.IO;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats;
 using SixLabors.ImageSharp.Metadata;
@@ -16,6 +17,9 @@ namespace FulcrumFS.Images;
 /// </summary>
 public sealed class ImageProcessor : FileProcessor
 {
+    // Sources larger than this are copied to a work file, and results expected to be larger than this are encoded to one.
+    private const int MaxInMemorySize = 20 * 1024 * 1024; // 20 MB
+
     /// <inheritdoc/>
     public override IReadOnlyList<string> AllowedFileExtensions => field ??= [.. Options.Formats.SelectMany(format => format.SourceFormat.Extensions)];
 
@@ -35,8 +39,7 @@ public sealed class ImageProcessor : FileProcessor
     /// <inheritdoc/>
     protected override async Task<FileProcessingResult> ProcessAsync(FileProcessingContext context)
     {
-        const int MaxInMemoryCopySize = 20 * 1024 * 1024; // 20 MB
-        var stream = await context.GetSourceAsSeekableStreamAsync(preferInMemory: true, MaxInMemoryCopySize).ConfigureAwait(false);
+        var stream = await context.GetSourceAsSeekableStreamAsync(preferInMemory: true, MaxInMemorySize).ConfigureAwait(false);
 
         var sourceFormat = Image.DetectFormat(stream);
 
@@ -152,7 +155,19 @@ public sealed class ImageProcessor : FileProcessor
         {
             // Estimate output size based on (result pixels / source pixels) and a 20% compression factor.
             long estimatedOutputLength = stream.Length * image.Width / info.Width * image.Height / info.Height * 4 / 5;
-            var outputStream = new RecyclableMemoryStream(MemoryStreamManager, "FulcrumFS.Images", estimatedOutputLength);
+            Stream outputStream;
+            IAbsoluteFilePath? workFile = null;
+
+            if (estimatedOutputLength > MaxInMemorySize)
+            {
+                workFile = context.GetNewWorkFile(resultExtension);
+                workFile.ParentDirectory.Create();
+                outputStream = workFile.OpenStream(FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete);
+            }
+            else
+            {
+                outputStream = new RecyclableMemoryStream(MemoryStreamManager, "FulcrumFS.Images", estimatedOutputLength);
+            }
 
             try
             {
@@ -169,6 +184,7 @@ public sealed class ImageProcessor : FileProcessor
             if (discardIfLarger && outputStream.Length > stream.Length)
             {
                 outputStream.Dispose();
+                workFile?.Delete();
             }
             else
             {
@@ -197,7 +213,7 @@ public sealed class ImageProcessor : FileProcessor
     {
         (int width, int height) = swapDimensions ? (info.Height, info.Width) : (info.Width, info.Height);
 
-        int pixels = info.Width * info.Height;
+        long pixels = (long)info.Width * info.Height;
 
         if (width > validation.MaxWidth || height > validation.MaxHeight)
             throw new FileProcessingException($"The image is too large. Maximum size is {validation.MaxWidth}x{validation.MaxHeight}.");
