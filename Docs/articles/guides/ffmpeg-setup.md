@@ -1,5 +1,3 @@
-<div class="article">
-
 # Setting Up FFmpeg
 
 `Singulink.FulcrumFS.Videos` does its work by running the `ffmpeg` and `ffprobe` executables of an FFmpeg build you provide, and that build needs a few libraries that not every build has. This guide covers what a build needs, how to check one, and how to make one with the scripts in the repository's [`Tools/FFmpeg`](https://github.com/Singulink/FulcrumFS/tree/main/Tools/FFmpeg) folder. The scripts build a complete one on Windows, Linux or macOS without any configuration. Once you have a build, see [Video Processing](video-processing.md) for configuring the library with it.
@@ -161,5 +159,3 @@ If you need to distribute FFmpeg with your application, use a build without `lib
 ## Next Steps
 
 - [Video Processing](video-processing.md) - Configuring the library with your build, and the processors and their options.
-
-</div>

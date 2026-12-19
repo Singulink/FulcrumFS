@@ -1,5 +1,3 @@
-<div class="article">
-
 # Image Processing
 
 The `Singulink.FulcrumFS.Images` package adds an image processor built on ImageSharp that validates, reformats, resizes, reorients, and strips metadata from images as they are stored. This guide covers the processor and its main options, with practical examples for the most common scenarios: storing user-uploaded photos, generating gallery thumbnails, and normalizing avatars.
@@ -120,5 +118,3 @@ An already-small upload (256x256 or less, in this case) that the thumbnail proce
 - [Video Processing](video-processing.md) - The video and thumbnail processors.
 - [Thumbnails and Other Variants](file-variants.md) - Attaching variant pipelines.
 - [Processing Pipelines](processing-pipelines.md) - Routing images with a selector.
-
-</div>

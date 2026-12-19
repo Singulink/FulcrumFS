@@ -1,5 +1,3 @@
-<div class="article">
-
 # Before You Go Live
 
 Most mistakes with a repository pass every test and only show in production, as leaked storage or a row whose file is gone. This page gathers what to check before a repository goes live, and the mistakes that are easiest to make.
@@ -68,5 +66,3 @@ Here is where to go from here:
 - [Scheduling Cleanup](../guides/cleanup.md) - Running the cleaner with a resolution callback.
 - [Backups and Database Restores](../guides/backups-and-restores.md) - Backups, the delete delay and recovering after a database restore.
 - [Handling Errors and Failed Commits](../guides/exception-handling.md) - Every exception, and the failure events.
-
-</div>

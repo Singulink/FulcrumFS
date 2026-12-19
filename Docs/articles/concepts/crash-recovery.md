@@ -1,5 +1,3 @@
-<div class="article">
-
 # Crash Recovery and Invariants
 
 FulcrumFS is designed so that a crash at any moment (a process killed with kill -9, an operating system crash, a power loss, a host VM yanked out from under it) leaves the repository in a state that converges to correct once recovery runs. This article describes the forward-only write model, the commit point that defines durability, the flushes to disk that carry it through a power loss, and the rules the cleaner uses to finish interrupted work.
@@ -130,5 +128,3 @@ The invariants that hold across any crash are straightforward to state:
 - [Transactional Commit Model](commit-model.md) - Commit ordering and the indeterminate state.
 - [Repository Layout](repository-layout.md) - The markers referenced throughout this article.
 - [Scheduling Cleanup](../guides/cleanup.md) - Running and scheduling the cleaner.
-
-</div>

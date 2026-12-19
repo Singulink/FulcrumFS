@@ -1,5 +1,3 @@
-<div class="article">
-
 # Video Processing
 
 The `Singulink.FulcrumFS.Videos` package adds video processing built on FFmpeg and FFprobe. It can transcode uploads to a standardized, web-friendly format and extract poster-frame thumbnails. This guide covers configuring the executables, the video processor and the thumbnail processor, with a practical end-to-end example for a video upload endpoint. [Setting Up FFmpeg](ffmpeg-setup.md) covers getting a suitable build of the executables.
@@ -174,5 +172,3 @@ See [Processing Pipelines](processing-pipelines.md) for routing details.
 - [Image Processing](image-processing.md) - The image processor and its options.
 - [Thumbnails and Other Variants](file-variants.md) - Producing thumbnails and alternate renditions.
 - [Processing Pipelines](processing-pipelines.md) - Routing and composing processors.
-
-</div>

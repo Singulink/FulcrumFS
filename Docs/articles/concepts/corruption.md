@@ -1,5 +1,3 @@
-<div class="article">
-
 # Corruption Detection
 
 A repository that is only changed through the API is never corrupt. This page lists what the library reports when something outside it, such as a partial restore or a file deleted by hand, has damaged a repository, and what each kind of damage throws.
@@ -42,5 +40,3 @@ These pages cover the rest of error handling:
 
 - [Handling Errors and Failed Commits](../guides/exception-handling.md) - Every exception the repository throws, and the failure events.
 - [Variant Aliasing](variant-aliasing.md) - Aliases, and what makes one dangling.
-
-</div>

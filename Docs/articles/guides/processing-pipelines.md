@@ -1,5 +1,3 @@
-<div class="article">
-
 # Processing Pipelines
 
 A processing pipeline decides what happens to a source as it is added: validate it, transform it, leave it untouched, or fan it out into variants. This guide covers building pipelines, routing by file type so a single upload endpoint can accept images and videos, and the property switches that control buffering and change detection.
@@ -118,5 +116,3 @@ On a main-file pipeline, set <xref:FulcrumFS.FileProcessingPipeline.UnchangedMai
 - [Image Processing](image-processing.md) - The image processor and its options.
 - [Video Processing](video-processing.md) - The video and thumbnail processors.
 - [Thumbnails and Other Variants](file-variants.md) - Attaching variant pipelines.
-
-</div>

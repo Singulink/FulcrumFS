@@ -1,5 +1,3 @@
-<div class="article">
-
 # Backups and Database Restores
 
 A repository is a directory of plain files, so ordinary backup tools can back it up. This guide covers backing up a repository, choosing the delete delay to suit your backups, and bringing the repository back in line after the application database was restored to an earlier point.
@@ -67,5 +65,3 @@ Here is where to go from here:
 
 - [Scheduling Cleanup](cleanup.md) - Running the cleaner and resolving indeterminate files.
 - [Deleting Files](deleting-files.md) - The delete modes, and when deleted files are removed.
-
-</div>

@@ -1,5 +1,3 @@
-<div class="article">
-
 # Concurrent Adds and Deletes
 
 The database commits before the repository, so another part of the application can ask to delete a file whose add has not committed yet. This page states exactly what happens then. Most applications never meet the case; [Deleting Files](../guides/deleting-files.md) covers ordinary deletion.
@@ -26,5 +24,3 @@ These pages cover the rest of deletion:
 - [Deleting Files](../guides/deleting-files.md) - Deleting files in a transaction, and the delete modes.
 - [Transactional Commit Model](commit-model.md) - Staged transactions and the commit ordering rule.
 - [Handling Errors and Failed Commits](../guides/exception-handling.md) - Catching a deletion that was refused.
-
-</div>

@@ -1,5 +1,3 @@
-<div class="article">
-
 # Coding Against the Repository Interface
 
 <xref:FulcrumFS.FileRepo> stores a repository in a local directory and implements <xref:FulcrumFS.IFileRepo>, an interface that covers everything an application does with a repository once it exists. This article explains why application code should depend on the interface, and what the interface covers and what stays on the local class.
@@ -134,5 +132,3 @@ These articles describe the behavior that every implementation keeps:
 - [Transactional Commit Model](commit-model.md) - Commit ordering, staged transactions and the indeterminate state.
 - [Crash Recovery and Invariants](crash-recovery.md) - What the cleaner finishes after a crash.
 - [Fetching Files](../guides/fetching-files.md) - Reading files and variants with the local types.
-
-</div>

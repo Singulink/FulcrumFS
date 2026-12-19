@@ -1,5 +1,3 @@
-<div class="article">
-
 # Variant Aliasing
 
 When a variant pipeline leaves its source unchanged, storing a second copy is wasted disk space. FulcrumFS handles that case by always writing a zero-byte *alias* marker instead of a duplicate data file, then resolving reads through the marker transparently. This article explains the aliasing model: how alias markers are written, what happens to them when their source is retired or replaced, and what an unhealthy repository would look like.
@@ -52,5 +50,3 @@ The repository surfaces dangling aliases consistently:
 - [Thumbnails and Other Variants](../guides/file-variants.md) - Declaring, adding, replacing and retiring variants.
 - [Repository Layout](repository-layout.md) - How alias markers and data files are named on disk.
 - [Crash Recovery and Invariants](crash-recovery.md) - How an interrupted variant operation converges.
-
-</div>

@@ -1,5 +1,3 @@
-<div class="article">
-
 # FulcrumFS
 
 **FulcrumFS** is a high-performance file processing pipeline and storage engine that layers on top of any file system, transforming standard directories into transactional file repositories with database-aligned commit semantics and file variant management.
@@ -46,5 +44,3 @@ Here are some additional links to get you started:
 - [API Documentation](api/index.html) - Browse the fully documented API here.
 - [Chat on Discord](https://discord.gg/EkQhJFsBu6) - Have questions or want to discuss the library? This is the place for all Singulink project discussions.
 - [Github Repo](https://github.com/Singulink/FulcrumFS) - File issues, contribute pull requests or check out the code for yourself!
-
-</div>

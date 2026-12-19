@@ -1,5 +1,3 @@
-<div class="article">
-
 # Scheduling Cleanup
 
 Cleanup is the background maintenance pass that reclaims deferred deletions, sweeps stray markers, completes interrupted operations, and resolves files left in an indeterminate state. This guide covers running and scheduling the cleaner. Auditing a repository against the application's database is in [Backups and Database Restores](backups-and-restores.md).
@@ -130,5 +128,3 @@ Here is where to go from here:
 - [Deleting Files](deleting-files.md) - What cleanup reclaims.
 - [Transactional Commit Model](../concepts/commit-model.md) - The indeterminate state.
 - [Crash Recovery and Invariants](../concepts/crash-recovery.md) - What the cleaner completes after a crash.
-
-</div>

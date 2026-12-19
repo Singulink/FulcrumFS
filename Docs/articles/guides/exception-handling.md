@@ -1,5 +1,3 @@
-<div class="article">
-
 # Handling Errors and Failed Commits
 
 This guide covers the exceptions FulcrumFS raises, when they occur, and the events that report commit and rollback failures, which are not thrown.
@@ -168,5 +166,3 @@ Here is where to go from here:
 - [Transactional Commit Model](../concepts/commit-model.md) - The indeterminate state in depth.
 - [Scheduling Cleanup](cleanup.md) - Resolving indeterminate files.
 - [Adding and Committing Files](adding-files.md) - Where commit failures originate.
-
-</div>

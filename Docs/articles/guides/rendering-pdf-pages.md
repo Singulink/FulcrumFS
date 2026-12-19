@@ -1,5 +1,3 @@
-<div class="article">
-
 # Rendering PDF Pages
 
 The `Singulink.FulcrumFS.Pdf` package renders a page of a PDF document to a PNG image. It uses the PDFium renderer, through the PDFtoImage library. The usual use is a thumbnail of the first page, stored as a variant of the PDF. This guide covers the processor, a thumbnail example and the options.
@@ -90,5 +88,3 @@ Here is where to go from here:
 - [Image Processing](image-processing.md) - Resizing and converting the rendered page.
 - [Thumbnails and Other Variants](file-variants.md) - Producing variants when a file is added, or later.
 - [Converting Documents to PDF](document-pdf-conversion.md) - PDF previews of word processing documents, spreadsheets and presentations.
-
-</div>

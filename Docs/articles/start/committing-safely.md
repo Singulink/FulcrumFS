@@ -1,5 +1,3 @@
-<div class="article">
-
 # Committing Safely
 
 A file and the database row that references it are committed separately, and either commit can fail. Three rules keep the two in step without a distributed transaction. Code that breaks them still passes its tests, so they are worth learning before anything else.
@@ -83,5 +81,3 @@ Here is where to go from here:
 - [Before You Go Live](before-going-live.md) - What to check before a repository goes into production.
 - [Adding and Committing Files](../guides/adding-files.md) - Transactions, commits and rollbacks in detail.
 - [Scheduling Cleanup](../guides/cleanup.md) - Running the cleaner with a resolution callback.
-
-</div>

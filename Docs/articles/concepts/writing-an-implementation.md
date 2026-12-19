@@ -1,5 +1,3 @@
-<div class="article">
-
 # Writing a Repository Implementation
 
 This page is for the author of another implementation of <xref:FulcrumFS.IFileRepo>, such as a repository server. Application code does not need it: [Coding Against the Repository Interface](repository-abstraction.md) covers using the interface.
@@ -54,5 +52,3 @@ These articles describe the behavior that every implementation keeps:
 - [Transactional Commit Model](commit-model.md) - Commit ordering, staged transactions and the indeterminate state.
 - [When a Commit Fails](failed-commits.md) - What each outcome of a commit must leave behind.
 - [Crash Recovery and Invariants](crash-recovery.md) - What the cleaner finishes after a crash.
-
-</div>

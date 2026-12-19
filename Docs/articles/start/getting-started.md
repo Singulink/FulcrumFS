@@ -1,5 +1,3 @@
-<div class="article">
-
 # Getting Started
 
 This page installs FulcrumFS in an ASP.NET Core app, creates a repository, stores an uploaded photo together with the database row that references it, and serves the photo back.
@@ -133,5 +131,3 @@ Here is where to go from here:
 - [Before You Go Live](before-going-live.md) - What to check before a repository goes into production.
 - [Processing Pipelines](../guides/processing-pipelines.md) - Validating uploads, thumbnails and other processing.
 - [Configuring a Repository](../guides/configuring-a-repository.md) - The options, configuration files and the format version.
-
-</div>

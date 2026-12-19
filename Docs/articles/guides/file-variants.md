@@ -1,5 +1,3 @@
-<div class="article">
-
 # Thumbnails and Other Variants
 
 A variant is an alternate rendition of a file stored in the same group: a thumbnail for a photo, a transcoded MP4 for a video upload, an optimized JPEG alongside a PNG original. This guide covers declaring variants on a pipeline so they are produced at add time, and adding variants after the fact when you need to generate a new rendition lazily or backfill an existing repository.
@@ -138,5 +136,3 @@ Here is where to go from here:
 - [Video Processing](video-processing.md) - Producing transcodes and poster frames.
 - [Deleting Files](deleting-files.md) - Deleting a main file with its variants.
 - [Variant Aliasing](../concepts/variant-aliasing.md) - How identical variants are stored as zero-byte aliases.
-
-</div>

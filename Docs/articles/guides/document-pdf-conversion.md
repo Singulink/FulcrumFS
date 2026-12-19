@@ -1,5 +1,3 @@
-<div class="article">
-
 # Converting Documents to PDF
 
 The `Singulink.FulcrumFS.Documents` package adds document to PDF conversion built on LibreOffice. It converts word processing documents, spreadsheets and presentations, such as `.docx`, `.xlsx` and `.pptx` files and their legacy and OpenDocument counterparts, to PDF. The PDF is typically stored as a variant of the original document, so that it can be previewed in a browser or archived in a stable format. This guide covers installing and configuring LibreOffice, the conversion processor, and a practical end-to-end example for a document upload endpoint.
@@ -104,5 +102,3 @@ The application can then serve the original document for download, the PDF varia
 - [Validating File Formats](file-formats.md) - Validating uploads against their declared format.
 - [Thumbnails and Other Variants](file-variants.md) - Producing alternate renditions alongside the main file.
 - [Processing Pipelines](processing-pipelines.md) - Routing and composing processors.
-
-</div>

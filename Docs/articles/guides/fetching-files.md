@@ -1,5 +1,3 @@
-<div class="article">
-
 # Fetching Files
 
 Once a file is committed, you read it back by its <xref:FulcrumFS.FileId>. This guide covers fetching the main file, opening streams for HTTP responses, retrieving variants such as thumbnails, and reading an entire group at once.
@@ -79,5 +77,3 @@ foreach (var variant in group.VariantFiles)
 - [Thumbnails and Other Variants](file-variants.md) - How variants are produced and addressed.
 - [Deleting Files](deleting-files.md) - Removing files and variants.
 - [Handling Errors and Failed Commits](exception-handling.md) - Handling not-found and other errors.
-
-</div>

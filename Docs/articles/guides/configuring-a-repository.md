@@ -1,5 +1,3 @@
-<div class="article">
-
 # Configuring a Repository
 
 [Getting Started](../start/getting-started.md) creates a repository with the options it needs. This guide covers the rest: the options, registering a repository with dependency injection, binding the options from configuration, the format version, file IDs and where to put the repository.
@@ -154,5 +152,3 @@ Here is where to go from here:
 - [Adding and Committing Files](adding-files.md) - Transactions, commits and rollbacks.
 - [Repository Format Versions](../concepts/format-versions.md) - What each format version contains, and upgrading.
 - [Reading From Another Process](read-only-repositories.md) - Opening a repository read-only.
-
-</div>

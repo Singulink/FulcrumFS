@@ -1,5 +1,3 @@
-<div class="article">
-
 # Transactional Commit Model
 
 FulcrumFS gives file storage database-aligned commit semantics without requiring distributed transactions. This article explains the transaction lifecycle, the commit ordering rule that coordinates a repository with a database, and the indeterminate state that makes crash recovery safe.
@@ -132,5 +130,3 @@ Because the commit ordering rule can intentionally leave orphans, and a transact
 - [When a Commit Fails](failed-commits.md) - What each outcome of a commit leaves behind.
 - [Crash Recovery and Invariants](crash-recovery.md) - What states a crash can leave and how they converge.
 - [Scheduling Cleanup](../guides/cleanup.md) - Running the cleaner and resolving indeterminate files.
-
-</div>

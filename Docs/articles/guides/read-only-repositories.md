@@ -1,5 +1,3 @@
-<div class="article">
-
 # Reading From Another Process
 
 A <xref:FulcrumFS.FileRepo> opened read-only reads files from a repository without ever writing to it, while another process uses the same repository as its writer. This guide covers when to use read-only mode, what it allows, and what a reader has to expect from files that the writer deletes.
@@ -73,5 +71,3 @@ These articles cover the rest of what a reader interacts with:
 - [Fetching Files](fetching-files.md) - Fetching files and variants and opening their content.
 - [Repository Layout](../concepts/repository-layout.md) - The format version and what each version contains.
 - [Deleting Files](deleting-files.md) - When deleted files are physically removed.
-
-</div>

@@ -1,5 +1,3 @@
-<div class="article">
-
 # Adding and Committing Files
 
 Files enter a repository through a transaction. This guide covers the add APIs, the transaction lifecycle, rollback behavior, and how to coordinate a repository commit with a database commit so a user-uploaded file and the database row that references it stay consistent.
@@ -142,5 +140,3 @@ Here is where to go from here:
 - [Fetching Files](fetching-files.md) - Read files and variants back out.
 - [Processing Pipelines](processing-pipelines.md) - Validate and transform during add.
 - [Handling Errors and Failed Commits](exception-handling.md) - Commit and rollback failure events.
-
-</div>

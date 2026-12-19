@@ -1,5 +1,3 @@
-<div class="article">
-
 # Repository Format Versions
 
 A repository records the version of its on-disk format, and every process that uses or cleans it must support that version. This page describes the versions, how to choose one, and how repositories move to a newer one.
@@ -74,5 +72,3 @@ These pages cover what the format versions affect:
 - [Configuring a Repository](../guides/configuring-a-repository.md) - Setting the minimum format version.
 - [Repository Layout](repository-layout.md) - The info file and the rest of the directory tree.
 - [Reading From Another Process](../guides/read-only-repositories.md) - Reading a repository whose format is newer.
-
-</div>

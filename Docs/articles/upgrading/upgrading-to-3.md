@@ -1,5 +1,3 @@
-<div class="article">
-
 # Upgrading to 3.0
 
 This guide covers upgrading an app from 2.x to 3.0.
@@ -23,5 +21,3 @@ This guide covers upgrading an app from 2.x to 3.0.
 ## How Version 2 Worked
 
 <!-- TODO(format-v3): a brief account of the 2.x format (the cleanup directory, its markers and the delete journals, format versions 1 and 2) and of the 2.x behaviour that the other articles no longer describe once they are updated for v3, since the site is not versioned -->
-
-</div>

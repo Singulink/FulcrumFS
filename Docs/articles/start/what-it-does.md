@@ -1,5 +1,3 @@
-<div class="article">
-
 # What FulcrumFS Does
 
 FulcrumFS stores files, such as user uploads, next to the database rows that reference them, and keeps the two consistent through crashes and failed requests. This page shows the problem it solves, what a repository is, what is guaranteed, and what the packages and the host need.
@@ -80,5 +78,3 @@ Here is where to go from here:
 
 - [Getting Started](getting-started.md) - Install the packages and store a first file.
 - [Committing Safely](committing-safely.md) - The three rules that keep files and rows in step.
-
-</div>

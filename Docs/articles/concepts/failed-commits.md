@@ -1,5 +1,3 @@
-<div class="article">
-
 # When a Commit Fails
 
 This page states exactly what each outcome of a repository commit leaves behind: a database commit whose outcome is unknown, an exception from the repository commit, the failures that are not reported, and a staging that fails. [Committing Safely](../start/committing-safely.md) gives the rules that follow from it in short.
@@ -92,5 +90,3 @@ These pages cover what the outcomes above lead to:
 - [Transactional Commit Model](commit-model.md) - The commit ordering rule and the indeterminate state.
 - [Scheduling Cleanup](../guides/cleanup.md) - Resolving the indeterminate files that a failed commit leaves.
 - [Handling Errors and Failed Commits](../guides/exception-handling.md) - The events that report a failed commit.
-
-</div>

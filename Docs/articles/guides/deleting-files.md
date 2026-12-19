@@ -1,5 +1,3 @@
-<div class="article">
-
 # Deleting Files
 
 Deletion in FulcrumFS is designed to be safe under concurrency and crashes. This guide covers deleting whole files inside a transaction (for example when a user deletes a document), retiring individual variants (for example dropping a thumbnail size that is no longer needed), and choosing when deletions take physical effect.
@@ -137,5 +135,3 @@ Here is where to go from here:
 - [Scheduling Cleanup](cleanup.md) - Reclaiming deferred deletions and resolving indeterminate files.
 - [Retiring Variants](file-variants.md#retiring-variants) - The variant retirement model.
 - [Transactional Commit Model](../concepts/commit-model.md) - Commit ordering for deletions.
-
-</div>

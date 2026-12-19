@@ -1,5 +1,3 @@
-<div class="article">
-
 # Validating File Formats
 
 FulcrumFS can verify that a file's actual content matches its claimed type before it is stored, rejecting mismatched or malformed uploads. This guide covers the format validation processor and the standalone <xref:FulcrumFS.FileFormat> API.
@@ -94,5 +92,3 @@ This makes it possible to share the same format definitions between client-side 
 - [Processing Pipelines](processing-pipelines.md) - Where validation fits in a pipeline.
 - [Image Processing](image-processing.md) - Image-specific validation and transformation.
 - [Handling Errors and Failed Commits](exception-handling.md) - Handling validation failures.
-
-</div>

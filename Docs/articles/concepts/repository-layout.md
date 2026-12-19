@@ -1,5 +1,3 @@
-<div class="article">
-
 # Repository Layout
 
 A FulcrumFS repository is a normal directory tree. This article describes how that tree is organized, how a <xref:FulcrumFS.FileId> maps to a path, and what each kind of on-disk marker means. Understanding the layout helps when inspecting a repository in a file manager, reasoning about backups, or building a side script that walks the directory directly.
@@ -96,5 +94,3 @@ Continue with the conceptual articles that build on this layout:
 - [Transactional Commit Model](commit-model.md) - How adds and deletes commit and recover.
 - [Variant Aliasing](variant-aliasing.md) - Aliases and chain compression.
 - [Crash Recovery and Invariants](crash-recovery.md) - The forward-only state machine and cleaner recovery rules.
-
-</div>

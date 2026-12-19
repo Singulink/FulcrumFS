@@ -1,5 +1,3 @@
-<div class="article">
-
 # Setting Up LibreOffice
 
 `Singulink.FulcrumFS.Documents` converts documents to PDF by running LibreOffice, which you install on the host. This page covers installing it, the fonts it needs and a container image. Once it is installed, see [Converting Documents to PDF](document-pdf-conversion.md) for configuring the library with it.
@@ -50,5 +48,3 @@ Point the library at the directory that the table above gives for your platform,
 Here is where to go from here:
 
 - [Converting Documents to PDF](document-pdf-conversion.md) - Configuring the library, the conversion processor and a document upload example.
-
-</div>
