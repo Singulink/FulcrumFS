@@ -17,6 +17,16 @@ In development on the `format-v3` branch. This section grows as the work lands.
 - New `FileId.TryFormat` overloads, and `ISpanFormattable` and `IUtf8SpanFormattable` on `FileId`, to write an ID into a buffer without allocating
 - New `FileId.IsValidGuid` to check a GUID without creating a `FileId`
 
+## Version 2.3.3
+
+- On Linux and macOS, processing a video could hang forever: the output of ffprobe and of FFmpeg's stream compatibility checks was only read once the program had exited, so a program that wrote more than 64 KB of it (such as ffprobe's description of a file with a few dozen streams or one large tag, or FFmpeg's warnings about a damaged file) blocked and never exited. The output is now read while the program runs, as it already was on Windows, and the output of the compatibility checks is no longer kept
+- When FFmpeg or ffprobe fails, the exception keeps only the last 256 K characters of its standard error instead of all of it
+- XLSX and XLSM validation read the whole `[Content_Types].xml` entry into memory, so a small file that inflates to a huge entry could use hundreds of MB. The entry is now searched as it is read, and one larger than 64 MB is invalid
+- ODT, ODS, ODP and EPUB validation reads at most 256 characters of the `mimetype` entry, and a longer entry is invalid
+- An image whose pixel count is above about 2.1 billion (65536 x 65536, for example) passed `MaxPixels` and could fail `MinPixels`, because the count wrapped around. It is now counted correctly
+- Images and PDF pages that are expected to encode to more than 20 MB are encoded to a work file instead of memory
+- The memory stream pool that the processors share keeps at most 64 MB of free small blocks and 128 MB of free large buffers, so it shrinks back after a burst of work instead of keeping the most it ever handed out
+
 ## Version 2.3.2
 
 - Videos with rotation metadata are no longer rotated twice when they are processed with hardware acceleration on FFmpeg 9.1 or later, which keeps that metadata on hardware decoded frames. This affected every `HardwareAccelerationKind` other than `None` (the default) and `DecodeOnly`

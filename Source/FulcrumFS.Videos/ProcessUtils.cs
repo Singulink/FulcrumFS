@@ -11,6 +11,12 @@ namespace FulcrumFS.Videos;
 /// </summary>
 internal static class ProcessUtils
 {
+    /// <summary>
+    /// The number of characters at the end of a process's standard error that the methods with error handling keep for the exception they throw. The
+    /// error that made the process fail is reported at the end, and a long run can write far more than is useful to keep.
+    /// </summary>
+    internal const int MaxKeptStandardErrorLength = 256 * 1024;
+
     private static readonly SemaphoreSlim _shortLivedProcessesSemaphore = new(1, 1);
     private static readonly SemaphoreSlim _mediumLivedProcessesSemaphore = new(1, 1);
     private static readonly SemaphoreSlim _cheapLongLivedProcessesSemaphore = new(1, 1);
@@ -148,29 +154,17 @@ internal static class ProcessUtils
     }
 #endif
 
-    private static async ValueTask RedirectStreamAsync(StreamReader reader, TextWriter writer, bool runAsynchronously, CancellationToken cancellationToken)
+    private static async ValueTask RedirectStreamAsync(StreamReader reader, TextWriter writer, CancellationToken cancellationToken)
     {
         // Rent a buffer that we can use for reading/writing:
         char[] buffer = ArrayPool<char>.Shared.Rent(4096);
 
         // Perform the redirection:
         int read;
-        if (runAsynchronously)
+        while ((read = await reader.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false)) > 0)
         {
-            while ((read = await reader.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false)) > 0)
-            {
-                await writer.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
-            }
-        }
-        else
-        {
-            while ((read = reader.Read(buffer.AsSpan(0, buffer.Length))) > 0)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                writer.Write(buffer.AsSpan(0, read));
-                writer.Flush();
-            }
+            await writer.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+            await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
 
         // Return the buffer:
@@ -183,18 +177,18 @@ internal static class ProcessUtils
         TextWriter? standardOutputWriter,
         TextWriter? standardErrorWriter,
         ProcessLifetime lifetime,
-        bool redirectOutputContinually,
         bool runAsynchronously,
         Func<bool, ValueTask>? queueingCallback,
         CancellationToken cancellationToken)
     {
-        List<Task>? redirectTasks = null;
         Process? process = null;
         cancellationToken.ThrowIfCancellationRequested();
 
         try
         {
             var semaphore = await JoinProcessSemaphoreAsync(lifetime, runAsynchronously, queueingCallback, cancellationToken).ConfigureAwait(false);
+            Task redirectTask;
+
             try
             {
                 process = new Process
@@ -238,32 +232,18 @@ internal static class ProcessUtils
                     Timeout.InfiniteTimeSpan);
 #endif
 
-                if (OperatingSystem.IsWindows())
-                {
-                    // On Windows, processes will not exit until their output streams are read, so we must redirect continually always.
-                    redirectOutputContinually = true;
-                }
-
-                if (redirectOutputContinually)
-                {
-                    if (standardOutputWriter != null)
-                    {
-                        (redirectTasks ??= []).Add(Task.Run(async () => await RedirectStreamAsync(
-                            process.StandardOutput,
-                            standardOutputWriter,
-                            runAsynchronously: true,
-                            cancellationToken).ConfigureAwait(false), cancellationToken));
-                    }
-
-                    if (standardErrorWriter != null)
-                    {
-                        (redirectTasks ??= []).Add(Task.Run(async () => await RedirectStreamAsync(
-                            process.StandardError,
-                            standardErrorWriter,
-                            runAsynchronously: true,
-                            cancellationToken).ConfigureAwait(false), cancellationToken));
-                    }
-                }
+                // The output streams must be read while the process runs: a process that fills the buffer of a pipe nobody reads (64 KiB on Linux and macOS)
+                // blocks until it is read, and on Windows processes will not exit until their output streams are read. A stream without a writer is read and
+                // discarded.
+                redirectTask = Task.WhenAll(
+                    Task.Run(
+                        async () => await RedirectStreamAsync(process.StandardOutput, standardOutputWriter ?? TextWriter.Null, cancellationToken)
+                            .ConfigureAwait(false),
+                        cancellationToken),
+                    Task.Run(
+                        async () => await RedirectStreamAsync(process.StandardError, standardErrorWriter ?? TextWriter.Null, cancellationToken)
+                            .ConfigureAwait(false),
+                        cancellationToken));
 
                 try
                 {
@@ -293,23 +273,7 @@ internal static class ProcessUtils
                 semaphore.Release();
             }
 
-            if (!redirectOutputContinually)
-            {
-                if (standardOutputWriter != null)
-                {
-                    await RedirectStreamAsync(process.StandardOutput, standardOutputWriter, runAsynchronously, cancellationToken).ConfigureAwait(false);
-                }
-
-                if (standardErrorWriter != null)
-                {
-                    await RedirectStreamAsync(process.StandardError, standardErrorWriter, runAsynchronously, cancellationToken).ConfigureAwait(false);
-                }
-            }
-
-            if (redirectTasks != null)
-            {
-                await Task.WhenAll(redirectTasks).ConfigureAwait(false);
-            }
+            await redirectTask.ConfigureAwait(false);
 
             cancellationToken.ThrowIfCancellationRequested();
             return process.ExitCode;
@@ -323,6 +287,27 @@ internal static class ProcessUtils
     // Note about queueingCallback: true means queued, false means dequeued - not called when never queued, and always called with false, even when throwing.
     // - Throwing from queueingCallback results in undefined behavior.
     // - If runAsynchronously is false, the callback should not yield (not a correctness issue though, just means we run on the thread pool instead).
+
+    /// <summary>
+    /// Runs a process for its exit code only: what it writes to standard output and standard error is read and discarded.
+    /// </summary>
+    public static ValueTask<int> RunProcessForExitCodeAsync(
+        IAbsoluteFilePath fileName,
+        IEnumerable<string> arguments,
+        ProcessLifetime lifetime = ProcessLifetime.LongLived,
+        Func<bool, ValueTask>? queueingCallback = null,
+        CancellationToken cancellationToken = default)
+    {
+        return RunProcessAsyncImpl(
+            fileName,
+            arguments,
+            standardOutputWriter: null,
+            standardErrorWriter: null,
+            lifetime,
+            runAsynchronously: true,
+            queueingCallback,
+            cancellationToken);
+    }
 
     public static async ValueTask<(string Output, string Error, int ReturnCode)> RunProcessToStringAsync(
         IAbsoluteFilePath fileName,
@@ -341,7 +326,6 @@ internal static class ProcessUtils
             standardOutputWriter,
             standardErrorWriter,
             lifetime,
-            redirectOutputContinually: false,
             runAsynchronously,
             queueingCallback,
             cancellationToken).ConfigureAwait(false);
@@ -358,7 +342,7 @@ internal static class ProcessUtils
         bool runAsynchronously = true)
     {
         using StringWriter standardOutputWriter = new();
-        using StringWriter standardErrorWriter = new();
+        using TailStringWriter standardErrorWriter = new(MaxKeptStandardErrorLength);
 
         int returnCode = await RunProcessAsyncImpl(
             fileName,
@@ -366,7 +350,6 @@ internal static class ProcessUtils
             standardOutputWriter,
             standardErrorWriter,
             lifetime,
-            redirectOutputContinually: false,
             runAsynchronously,
             queueingCallback,
             cancellationToken).ConfigureAwait(false);
@@ -407,7 +390,7 @@ internal static class ProcessUtils
         Func<bool, ValueTask>? queueingCallback = null,
         CancellationToken cancellationToken = default)
     {
-        using StringWriter standardErrorWriter = new();
+        using TailStringWriter standardErrorWriter = new(MaxKeptStandardErrorLength);
 
         int returnCode = await RunProcessAsyncImpl(
             fileName,
@@ -415,7 +398,6 @@ internal static class ProcessUtils
             standardOutputWriter,
             standardErrorWriter,
             lifetime,
-            redirectOutputContinually: true,
             runAsynchronously,
             queueingCallback,
             cancellationToken).ConfigureAwait(false);
@@ -439,6 +421,50 @@ internal static class ProcessUtils
             err.Data["Arguments"] = arguments;
             err.Data["StandardError"] = standardErrorWriter.ToString();
             throw err;
+        }
+    }
+
+    /// <summary>
+    /// A text writer that keeps only the last characters written to it, up to a maximum length.
+    /// </summary>
+    private sealed class TailStringWriter(int maxLength) : TextWriter
+    {
+        private readonly StringBuilder _builder = new();
+
+        public override Encoding Encoding => Encoding.Unicode;
+
+        public override void Write(char value)
+        {
+            _builder.Append(value);
+            TrimIfNeeded();
+        }
+
+        public override void Write(char[] buffer, int index, int count) => Write(buffer.AsSpan(index, count));
+
+        public override void Write(ReadOnlySpan<char> buffer)
+        {
+            if (buffer.Length > maxLength)
+                buffer = buffer[^maxLength..];
+
+            _builder.Append(buffer);
+            TrimIfNeeded();
+        }
+
+        public override Task WriteAsync(ReadOnlyMemory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            Write(buffer.Span);
+            return Task.CompletedTask;
+        }
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public override string ToString() => _builder.Length > maxLength ? _builder.ToString(_builder.Length - maxLength, maxLength) : _builder.ToString();
+
+        // Trimming back to the maximum length only once twice that is reached moves each character at most once on average.
+        private void TrimIfNeeded()
+        {
+            if (_builder.Length >= 2 * maxLength)
+                _builder.Remove(0, _builder.Length - maxLength);
         }
     }
 }

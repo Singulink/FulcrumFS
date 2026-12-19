@@ -1109,7 +1109,7 @@ public sealed class VideoProcessor : FileProcessor
 
                 // Run the test command:
                 // Note: we use cheap long lived as this is a cheap copy-based test run that shouldn't have to queue behind unrelated long renders.
-                var (_, _, returnCode) = await ProcessUtils.RunProcessToStringAsync(
+                int returnCode = await ProcessUtils.RunProcessForExitCodeAsync(
                     FFmpegExePath,
                     testCommand,
                     lifetime: ProcessLifetime.CheapLongLived,
@@ -1126,7 +1126,7 @@ public sealed class VideoProcessor : FileProcessor
 
                     // Run the test command:
                     // Note: we use cheap long lived as this is a cheap short-segment test run that shouldn't have to queue behind unrelated long renders.
-                    (_, _, returnCode) = await ProcessUtils.RunProcessToStringAsync(
+                    returnCode = await ProcessUtils.RunProcessForExitCodeAsync(
                         FFmpegExePath,
                         testCommand,
                         lifetime: ProcessLifetime.CheapLongLived,
@@ -1142,7 +1142,7 @@ public sealed class VideoProcessor : FileProcessor
 
                         // Run the test command:
                         // Note: we use cheap long lived as this is a cheap short-segment test run that shouldn't have to queue behind unrelated long renders.
-                        (_, _, returnCode) = await ProcessUtils.RunProcessToStringAsync(
+                        returnCode = await ProcessUtils.RunProcessForExitCodeAsync(
                             FFmpegExePath,
                             testCommand,
                             lifetime: ProcessLifetime.CheapLongLived,

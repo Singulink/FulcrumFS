@@ -28,7 +28,17 @@ public abstract class FileProcessor : IFileProcessingPipelineProvider, IFileProc
     /// Gets the <see cref="RecyclableMemoryStreamManager"/> shared by all processors for in-memory work and result streams, so that every processing
     /// pipeline in the process draws its memory streams from a single pool.
     /// </summary>
-    protected internal static RecyclableMemoryStreamManager MemoryStreamManager { get; } = new();
+    /// <remarks>
+    /// The pool keeps at most 64 MB of free small blocks and 128 MB of free large buffers, so that it shrinks back after a burst of work instead of holding on
+    /// to the most it ever handed out.
+    /// </remarks>
+    protected internal static RecyclableMemoryStreamManager MemoryStreamManager { get; } = new(new RecyclableMemoryStreamManager.Options {
+        // Enough free blocks for about three source copies or results at once, each of which is up to 20 MB in memory.
+        MaximumSmallPoolFreeBytes = 64 * 1024 * 1024,
+
+        // Large buffers are only made when a stream is asked for one contiguous buffer, and are pooled up to 128 MB each: room for one of the largest.
+        MaximumLargePoolFreeBytes = 128 * 1024 * 1024,
+    });
 
     /// <summary>
     /// Creates a <see cref="FileProcessingPipeline"/> that contains this processor.

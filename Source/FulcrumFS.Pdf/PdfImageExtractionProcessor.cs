@@ -18,7 +18,8 @@ namespace FulcrumFS.Pdf;
 [SupportedOSPlatform("Android31.0")]
 public sealed class PdfImageExtractionProcessor : FileProcessor
 {
-    private const int MaxInMemoryCopySize = 20 * 1024 * 1024;
+    // A source that has to be copied is copied to a work file if it is larger than this, and an image expected to be larger than this is written to one.
+    private const int MaxInMemorySize = 20 * 1024 * 1024;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PdfImageExtractionProcessor"/> class with the specified options.
@@ -53,12 +54,12 @@ public sealed class PdfImageExtractionProcessor : FileProcessor
     /// <inheritdoc/>
     protected override async Task<FileProcessingResult> ProcessAsync(FileProcessingContext context)
     {
-        var pdfStream = await context.GetSourceAsSeekableStreamAsync(preferInMemory: false, MaxInMemoryCopySize).ConfigureAwait(false);
+        var pdfStream = await context.GetSourceAsSeekableStreamAsync(preferInMemory: false, MaxInMemorySize).ConfigureAwait(false);
 
         context.CancellationToken.ThrowIfCancellationRequested();
 
         // PDFium rendering is synchronous (and serialized process-wide by PDFtoImage since PDFium is not thread-safe), so run it on the thread pool.
-        var outputStream = await Task.Run(() => ExtractImage(pdfStream), context.CancellationToken).ConfigureAwait(false);
+        var outputStream = await Task.Run(() => ExtractImage(pdfStream, context), context.CancellationToken).ConfigureAwait(false);
 
         if (outputStream.Length is 0)
         {
@@ -70,7 +71,7 @@ public sealed class PdfImageExtractionProcessor : FileProcessor
         return FileProcessingResult.Stream(outputStream, ".png", hasChanges: true);
     }
 
-    private RecyclableMemoryStream ExtractImage(Stream pdfStream)
+    private Stream ExtractImage(Stream pdfStream, FileProcessingContext context)
     {
         int pageIndex = Options.PageNumber - 1;
         System.Drawing.SizeF pageSize;
@@ -137,8 +138,18 @@ public sealed class PdfImageExtractionProcessor : FileProcessor
 
         // Estimate output length from the output pixel dimensions with a ~1 byte/pixel PNG compression factor.
         long estimatedOutputLength = estimatedWidth * estimatedHeight;
+        Stream outputStream;
 
-        var outputStream = new RecyclableMemoryStream(MemoryStreamManager, "FulcrumFS.Pdf", estimatedOutputLength);
+        if (estimatedOutputLength > MaxInMemorySize)
+        {
+            var workFile = context.GetNewWorkFile(".png");
+            workFile.ParentDirectory.Create();
+            outputStream = workFile.OpenStream(FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete);
+        }
+        else
+        {
+            outputStream = new RecyclableMemoryStream(MemoryStreamManager, "FulcrumFS.Pdf", estimatedOutputLength);
+        }
 
         try
         {
