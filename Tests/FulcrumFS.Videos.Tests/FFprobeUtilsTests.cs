@@ -13,6 +13,10 @@ public sealed class FFprobeUtilsTests
 {
     public TestContext TestContext { get; set; }
 
+    // FFmpeg versions differ by a sample or two in the duration they report for some audio streams (22 to 46 microseconds in these files), so a duration
+    // this close to the expected one counts as equal to it.
+    private const double DurationTolerance = 0.0001;
+
     private static readonly IAbsoluteDirectoryPath _appDir = DirectoryPath.GetAppBase();
     private static readonly IAbsoluteDirectoryPath _videosDir = _appDir.CombineDirectory("Videos");
 
@@ -28,6 +32,7 @@ public sealed class FFprobeUtilsTests
     internal async Task ValidateReading(string file, FFprobeUtils.VideoFileInfo expectedInfo)
     {
         var actualInfo = await FFprobeUtils.GetVideoFileAsync(_videosDir.CombineFile(file), TestContext.CancellationToken);
+        actualInfo = WithExpectedDurationsWhereClose(actualInfo, expectedInfo);
         actualInfo.FormatName.ShouldBe(expectedInfo.FormatName);
         if (actualInfo.FormatName != expectedInfo.FormatName ||
             actualInfo.Duration != expectedInfo.Duration ||
@@ -39,6 +44,33 @@ public sealed class FFprobeUtilsTests
             // Otherwise, just fail the test
             throw new ShouldAssertException("Video file info does not match expected values.");
         }
+    }
+
+    private static FFprobeUtils.VideoFileInfo WithExpectedDurationsWhereClose(FFprobeUtils.VideoFileInfo actual, FFprobeUtils.VideoFileInfo expected)
+    {
+        var streams = actual.Streams;
+
+        if (streams.Length == expected.Streams.Length)
+        {
+            var builder = streams.ToBuilder();
+
+            for (int i = 0; i < builder.Count; i++)
+            {
+                builder[i] = (builder[i], expected.Streams[i]) switch
+                {
+                    (FFprobeUtils.VideoStreamInfo a, FFprobeUtils.VideoStreamInfo e) => a with { Duration = ExpectedIfClose(a.Duration, e.Duration) },
+                    (FFprobeUtils.AudioStreamInfo a, FFprobeUtils.AudioStreamInfo e) => a with { Duration = ExpectedIfClose(a.Duration, e.Duration) },
+                    var (a, _) => a,
+                };
+            }
+
+            streams = builder.ToImmutable();
+        }
+
+        return new(actual.FormatName, ExpectedIfClose(actual.Duration, expected.Duration), streams);
+
+        static double? ExpectedIfClose(double? actual, double? expected) =>
+            actual is { } a && expected is { } e && Math.Abs(a - e) <= DurationTolerance ? expected : actual;
     }
 
     private static string ToPrettyString(FFprobeUtils.VideoFileInfo info)
