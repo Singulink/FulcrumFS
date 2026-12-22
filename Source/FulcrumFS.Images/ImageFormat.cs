@@ -83,5 +83,12 @@ public abstract partial class ImageFormat
 
     internal virtual bool HasExtraStrippableMetadata(LibMetadata.ImageMetadata metadata) => false;
 
+    /// <summary>
+    /// Gets the number of bytes that a pixel takes in memory once an image with the specified metadata is decoded. This is not what
+    /// <see cref="SixLabors.ImageSharp.ImageInfo.PixelType"/> and <see cref="SixLabors.ImageSharp.ImageInfo.GetPixelMemorySize"/> describe, which is the
+    /// pixels as the file stores them.
+    /// </summary>
+    internal abstract int GetDecodedBytesPerPixel(LibMetadata.ImageMetadata metadata);
+
     internal abstract LibFormats.IImageEncoder GetEncoder(ImageCompressionLevel compressionLevel, int quality, ImageMetadataStrippingMode stripMetadataMode);
 }

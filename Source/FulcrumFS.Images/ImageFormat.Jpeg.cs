@@ -32,6 +32,9 @@ public abstract partial class ImageFormat
             return metadata.GetJpegMetadata().Quality;
         }
 
+        // Every JPEG is decoded to 24-bit RGB, also a grayscale or a CMYK one.
+        internal override int GetDecodedBytesPerPixel(LibMetadata.ImageMetadata metadata) => 3;
+
         internal override LibFormats.IImageEncoder GetEncoder(ImageCompressionLevel compressionLevel, int quality, ImageMetadataStrippingMode stripMetadataMode)
         {
             return new LibFormats.Jpeg.JpegEncoder { Quality = quality };

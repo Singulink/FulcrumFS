@@ -16,6 +16,12 @@ In development on the `format-v3` branch. This section grows as the work lands.
 - New `ReplaceVariantAsync` on `IFileRepo` and `FileRepo`, which generates a variant and the variants its pipeline declares again while the old content stays readable
 - New `FileId.TryFormat` overloads, and `ISpanFormattable` and `IUtf8SpanFormattable` on `FileId`, to write an ID into a buffer without allocating
 - New `FileId.IsValidGuid` to check a GUID without creating a `FileId`
+- New `ImageSourceValidationOptions.MaxDecodedSize`, which limits the total size in bytes of the decoded pixels of an image over all the frames that are kept. The other maximums apply to each frame, so a small animated PNG could decode to hundreds of MB within them
+
+### Fixes
+
+- `ImageProcessingOptions.MaxFrames` kept one frame too many of an animated PNG whose default image is not part of the animation
+- With `ImageReorientMode.PreferNormal`, reorienting an image made the processor forget that `MaxFrames` had removed frames, so `AvoidReencoding` kept the source with all its frames
 
 ## Version 2.3.3
 

@@ -90,6 +90,19 @@ A couple of options control orientation and metadata:
 
 Set <xref:FulcrumFS.Images.ImageProcessingOptions.SourceValidation> to an <xref:FulcrumFS.Images.ImageSourceValidationOptions> to reject images that exceed limits (such as maximum width and height) before processing. This rejects abusive inputs early, before any decode or resize work.
 
+The width, height and pixel limits apply to each frame, so they do not stop an animated PNG with thousands of frames. <xref:FulcrumFS.Images.ImageSourceValidationOptions.MaxDecodedSize> limits the decoded pixels of all the frames together, in bytes:
+
+```csharp
+SourceValidation = new ImageSourceValidationOptions {
+    MaxPixels = 40_000_000,               // each frame
+    MaxDecodedSize = 256 * 1024 * 1024,   // all frames together: 256 MB is 64 frames of 1000x1000 at 4 bytes per pixel
+},
+```
+
+Frames that are not kept, because of <xref:FulcrumFS.Images.ImageProcessingOptions.MaxFrames> or because the result format has a single frame, do not count. The limit is on the decoded pixels and not on the peak memory of processing, which is higher: a resize, for example, holds the source and the result at the same time.
+
+<xref:FulcrumFS.Images.ImageProcessingOptions.MaxFrames> by itself does not limit memory: a PNG can be made to hold frames that the decoder loads without counting them. Set `MaxDecodedSize` wherever the images are not trusted.
+
 > [!IMPORTANT]
 > Always configure <xref:FulcrumFS.Images.ImageProcessingOptions.SourceValidation> for endpoints that accept arbitrary uploads. A "decompression bomb" image (a tiny file that decodes to billions of pixels) can exhaust memory in the decoder long before any resize step gets a chance to bound it.
 

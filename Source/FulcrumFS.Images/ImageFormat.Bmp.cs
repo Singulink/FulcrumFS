@@ -1,4 +1,5 @@
 using LibFormats = SixLabors.ImageSharp.Formats;
+using LibMetadata = SixLabors.ImageSharp.Metadata;
 
 namespace FulcrumFS.Images;
 
@@ -22,6 +23,9 @@ public abstract partial class ImageFormat
         public override bool SupportsQuality => false;
 
         public override bool SupportsMultipleFrames => false;
+
+        // Every BMP is decoded to 32-bit RGBA, whatever its bit depth.
+        internal override int GetDecodedBytesPerPixel(LibMetadata.ImageMetadata metadata) => 4;
 
         internal override LibFormats.IImageEncoder GetEncoder(ImageCompressionLevel compressionLevel, int quality, ImageMetadataStrippingMode stripMetadataMode)
         {

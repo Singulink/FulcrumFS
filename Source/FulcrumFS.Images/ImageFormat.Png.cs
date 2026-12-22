@@ -33,6 +33,22 @@ public abstract partial class ImageFormat
             return pngMetadata.TextData.Count > 0;
         }
 
+        internal override int GetDecodedBytesPerPixel(ImageMetadata metadata)
+        {
+            // These are the pixel types that the PNG decoder picks. A transparent color adds an alpha channel, a palette is decoded to 32-bit RGBA, and bit
+            // depths below 8 are decoded to 8.
+            var pngMetadata = metadata.GetPngMetadata();
+            int bytesPerChannel = pngMetadata.BitDepth is PngBitDepth.Bit16 ? 2 : 1;
+            bool hasTransparentColor = pngMetadata.TransparentColor is not null;
+
+            return pngMetadata.ColorType switch {
+                PngColorType.Grayscale => (hasTransparentColor ? 2 : 1) * bytesPerChannel,
+                PngColorType.GrayscaleWithAlpha => 2 * bytesPerChannel,
+                PngColorType.Rgb => (hasTransparentColor ? 4 : 3) * bytesPerChannel,
+                _ => 4 * bytesPerChannel,
+            };
+        }
+
         internal override IImageEncoder GetEncoder(ImageCompressionLevel compressionLevel, int quality, ImageMetadataStrippingMode stripMetadataMode)
         {
             return new PngEncoder {

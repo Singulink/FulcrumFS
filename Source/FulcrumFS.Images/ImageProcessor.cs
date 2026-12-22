@@ -3,6 +3,7 @@ using Microsoft.IO;
 using Singulink.IO;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats;
+using SixLabors.ImageSharp.Memory;
 using SixLabors.ImageSharp.Metadata;
 using SixLabors.ImageSharp.Metadata.Profiles.Exif;
 using SixLabors.ImageSharp.PixelFormats;
@@ -54,26 +55,19 @@ public sealed class ImageProcessor : FileProcessor
 
         (ushort orientation, bool swapDimensions) = GetOrientationInfo(info.Metadata);
 
+        int maxFrames = formatMapping.ResultFormat.SupportsMultipleFrames ? Options.MaxFrames : 1;
+
         if (Options.SourceValidation is not null)
-            Validate(info, Options.SourceValidation, swapDimensions);
+            Validate(info, Options.SourceValidation, swapDimensions, formatMapping.SourceFormat, maxFrames);
 
         stream.Position = 0;
 
-        // Load 1 extra frame so we can check if we had to remove any frames later.
-
-        uint maxLoadFrames;
-
-        if (!formatMapping.ResultFormat.SupportsMultipleFrames)
-            maxLoadFrames = 2;
-        else
-            maxLoadFrames = (uint)(Options.MaxFrames < int.MaxValue ? Options.MaxFrames + 1 : Options.MaxFrames);
-
-        using var image = Image.Load(new DecoderOptions { MaxFrames = maxLoadFrames }, stream);
+        using var image = Load(stream, info, formatMapping.SourceFormat, maxFrames, Options.SourceValidation?.MaxDecodedSize);
         bool hasRequiredChange = false;
 
-        // Max frames
+        // Max frames. The PNG decoder can load more than the one extra frame it is asked for (see Load).
 
-        if (Options.MaxFrames < int.MaxValue && image.Frames.Count > Options.MaxFrames)
+        while (image.Frames.Count > maxFrames)
         {
             image.Frames.RemoveFrame(image.Frames.Count - 1);
             hasRequiredChange = true;
@@ -87,7 +81,7 @@ public sealed class ImageProcessor : FileProcessor
             image.Metadata.ExifProfile!.SetValue(ExifTag.Orientation, orientation = 1);
 
             swapDimensions = false;
-            hasRequiredChange = Options.ReorientMode is ImageReorientMode.RequireNormal;
+            hasRequiredChange |= Options.ReorientMode is ImageReorientMode.RequireNormal;
         }
 
         // Metadata stripping
@@ -209,7 +203,12 @@ public sealed class ImageProcessor : FileProcessor
         };
     }
 
-    private static void Validate(ImageInfo info, ImageSourceValidationOptions validation, bool swapDimensions)
+    private static void Validate(
+        ImageInfo info,
+        ImageSourceValidationOptions validation,
+        bool swapDimensions,
+        ImageFormat sourceFormat,
+        int maxFrames)
     {
         (int width, int height) = swapDimensions ? (info.Height, info.Width) : (info.Width, info.Height);
 
@@ -221,11 +220,91 @@ public sealed class ImageProcessor : FileProcessor
         if (pixels > validation.MaxPixels)
             throw new FileProcessingException("The image is too large.");
 
+        if (validation.MaxDecodedSize is long maxDecodedSize)
+        {
+            // Formats that have a single frame report no frames.
+            int frames = Math.Clamp(info.FrameCount, 1, maxFrames);
+
+            if (frames > GetFramesWithinSize(maxDecodedSize, info.Size, sourceFormat.GetDecodedBytesPerPixel(info.Metadata)))
+                throw CreateDecodedSizeException(maxDecodedSize);
+        }
+
         if (width < validation.MinWidth || height < validation.MinHeight)
             throw new FileProcessingException($"The image is too small. Minimum size is {validation.MinWidth}x{validation.MinHeight}.");
 
         if (pixels < validation.MinPixels)
             throw new FileProcessingException("The image is too small.");
+    }
+
+    /// <summary>
+    /// Decodes an image that passed validation, with at least one frame more than <paramref name="maxFrames"/> if there are more, so that the caller can tell
+    /// that frames have to be removed.
+    /// </summary>
+    private static Image Load(Stream stream, ImageInfo info, ImageFormat sourceFormat, int maxFrames, long? maxDecodedSizeOrNull)
+    {
+        if (maxDecodedSizeOrNull is not long maxDecodedSize)
+            return Image.Load(new DecoderOptions { MaxFrames = (uint)maxFrames + 1 }, stream);
+
+        // Validation refused what the file reports to be too large. This does not rely on that: it stops the decoder at one frame more than fits, and then
+        // checks what was decoded.
+
+        int bytesPerPixel = sourceFormat.GetDecodedBytesPerPixel(info.Metadata);
+        uint maxLoadFrames = (uint)Math.Min(maxFrames, GetFramesWithinSize(maxDecodedSize, info.Size, bytesPerPixel)) + 1;
+
+        var configuration = Configuration.Default;
+        LimitedMemoryAllocator? allocator = null;
+
+        if (sourceFormat.SupportsMultipleFrames)
+        {
+            // The PNG decoder applies its frame limit to the frame control chunks, not to the frames. It loads one frame more when the default image is not
+            // part of the animation, and a file can be made to have any number of frames without a frame control chunk, also hidden from Identify inside
+            // another chunk. So the memory that the decoder can allocate is limited as well: to the maximum decoded size, the two frames that can be loaded
+            // besides the ones that fit, and working memory for two chunks of the file, a few rows of pixels and some small buffers.
+            var frameSize = (Int128)info.Width * info.Height * bytesPerPixel;
+            var workingSize = ((Int128)stream.Length * 2) + ((Int128)info.Width * 32) + (64 * 1024);
+            long allocationLimit = (long)Int128.Min(maxDecodedSize + (frameSize * 2) + workingSize, long.MaxValue);
+
+            configuration = configuration.Clone();
+            configuration.MemoryAllocator = allocator = new LimitedMemoryAllocator(configuration.MemoryAllocator, allocationLimit);
+        }
+
+        Image image;
+
+        try
+        {
+            image = Image.Load(new DecoderOptions { Configuration = configuration, MaxFrames = maxLoadFrames }, stream);
+        }
+        catch (InvalidImageContentException ex) when (allocator is not null && ex.InnerException is InvalidMemoryOperationException)
+        {
+            throw CreateDecodedSizeException(maxDecodedSize, ex);
+        }
+
+        // The image keeps using the allocator, and processing it is not limited.
+        allocator?.RemoveLimit();
+
+        if (Math.Min(image.Frames.Count, maxFrames) > GetFramesWithinSize(maxDecodedSize, image.Size, image.PixelType.BitsPerPixel / 8))
+        {
+            image.Dispose();
+            throw CreateDecodedSizeException(maxDecodedSize);
+        }
+
+        return image;
+    }
+
+    /// <summary>
+    /// Gets the number of frames whose decoded pixels fit in the specified size, which is 0 if not even one does.
+    /// </summary>
+    private static long GetFramesWithinSize(long maxDecodedSize, Size frameSize, int bytesPerPixel)
+    {
+        // Dividing twice gives the same result as dividing by the size of a frame in bytes, which can be out of the range of a long. An empty image is left for
+        // the decoder to refuse.
+        long pixels = Math.Max((long)frameSize.Width * frameSize.Height, 1);
+        return maxDecodedSize / bytesPerPixel / pixels;
+    }
+
+    private static FileProcessingException CreateDecodedSizeException(long maxDecodedSize, Exception? innerException = null)
+    {
+        return new FileProcessingException($"The image is too large. Maximum decoded size is {maxDecodedSize} bytes.", innerException);
     }
 
     private static bool StripAllMetadata(ImageMetadata metadata, ushort orientation)

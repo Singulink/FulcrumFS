@@ -1,10 +1,14 @@
 using System.Buffers.Binary;
+using System.IO.Compression;
 using PrefixClassName.MsTest;
 using Shouldly;
 using Singulink.IO;
 using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Formats;
 using SixLabors.ImageSharp.Formats.Bmp;
 using SixLabors.ImageSharp.Formats.Jpeg;
+using SixLabors.ImageSharp.Formats.Png;
+using SixLabors.ImageSharp.Metadata.Profiles.Exif;
 using SixLabors.ImageSharp.PixelFormats;
 
 namespace FulcrumFS.Images;
@@ -96,6 +100,294 @@ public sealed class Tests
         });
 
         ex.Message.ShouldBe("The image is too large.");
+    }
+
+    [TestMethod]
+    public async Task MaxDecodedSize_SingleFrame_CountsPixelsAsDecoded()
+    {
+        const int Size = 16;
+
+        (string Name, string Extension, byte[] Source, int BytesPerPixel)[] cases = [
+            ("PNG, 1 bit grayscale", ".png", CreatePng(Size, PngColorType.Grayscale, 1), 1),
+            ("PNG, 8 bit grayscale", ".png", CreatePng(Size, PngColorType.Grayscale, 8), 1),
+            ("PNG, 8 bit grayscale, transparent color", ".png", CreatePng(Size, PngColorType.Grayscale, 8, transparentColor: true), 2),
+            ("PNG, 16 bit grayscale", ".png", CreatePng(Size, PngColorType.Grayscale, 16), 2),
+            ("PNG, 16 bit grayscale, transparent color", ".png", CreatePng(Size, PngColorType.Grayscale, 16, transparentColor: true), 4),
+            ("PNG, 8 bit grayscale and alpha", ".png", CreatePng(Size, PngColorType.GrayscaleWithAlpha, 8), 2),
+            ("PNG, 16 bit grayscale and alpha", ".png", CreatePng(Size, PngColorType.GrayscaleWithAlpha, 16), 4),
+            ("PNG, 1 bit palette", ".png", CreatePng(Size, PngColorType.Palette, 1), 4),
+            ("PNG, 8 bit palette", ".png", CreatePng(Size, PngColorType.Palette, 8), 4),
+            ("PNG, 8 bit RGB", ".png", CreatePng(Size, PngColorType.Rgb, 8), 3),
+            ("PNG, 8 bit RGB, transparent color", ".png", CreatePng(Size, PngColorType.Rgb, 8, transparentColor: true), 4),
+            ("PNG, 16 bit RGB", ".png", CreatePng(Size, PngColorType.Rgb, 16), 6),
+            ("PNG, 16 bit RGB, transparent color", ".png", CreatePng(Size, PngColorType.Rgb, 16, transparentColor: true), 8),
+            ("PNG, 8 bit RGB and alpha", ".png", CreatePng(Size, PngColorType.RgbWithAlpha, 8), 4),
+            ("PNG, 16 bit RGB and alpha", ".png", CreatePng(Size, PngColorType.RgbWithAlpha, 16), 8),
+            ("JPEG, color", ".jpg", Encode(new JpegEncoder { ColorType = JpegColorType.YCbCrRatio420 }), 3),
+            ("JPEG, grayscale", ".jpg", Encode(new JpegEncoder { ColorType = JpegColorType.Luminance }), 3),
+            ("JPEG, CMYK", ".jpg", Encode(new JpegEncoder { ColorType = JpegColorType.Cmyk }), 3),
+            ("BMP, 1 bit", ".bmp", Encode(new BmpEncoder { BitsPerPixel = BmpBitsPerPixel.Bit1 }), 4),
+            ("BMP, 24 bit", ".bmp", Encode(new BmpEncoder { BitsPerPixel = BmpBitsPerPixel.Bit24 }), 4),
+            ("BMP, 32 bit", ".bmp", Encode(new BmpEncoder { BitsPerPixel = BmpBitsPerPixel.Bit32 }), 4),
+        ];
+
+        foreach (var (name, extension, source, bytesPerPixel) in cases)
+        {
+            // The expected number is the one that the decoder uses, so an update of ImageSharp that changes it shows here.
+            using (var decoded = Image.Load(source))
+                decoded.PixelType.BitsPerPixel.ShouldBe(bytesPerPixel * 8, name);
+
+            int decodedSize = Size * Size * bytesPerPixel;
+
+            using (await ProcessAsync(source, extension, LimitDecodedSize(decodedSize))) { }
+
+            await ShouldBeRefusedAsync(source, extension, LimitDecodedSize(decodedSize - 1), name);
+        }
+
+        static byte[] Encode(IImageEncoder encoder)
+        {
+            using var image = new Image<Rgba32>(Size, Size);
+            var stream = new MemoryStream();
+            image.Save(stream, encoder);
+            return stream.ToArray();
+        }
+    }
+
+    [TestMethod]
+    public async Task MaxDecodedSize_Animation_CountsEveryFrame()
+    {
+        const int Frames = 10;
+        const int FrameSize = 16 * 16 * 4;
+
+        byte[] source = CreateAnimatedPng(16, Frames);
+        Image.Identify(source).FrameCount.ShouldBe(Frames);
+
+        using (var decoded = Image.Load(source))
+            decoded.PixelType.BitsPerPixel.ShouldBe(4 * 8);
+
+        using (var result = await ProcessAsync(source, ".png", LimitDecodedSize(FrameSize * Frames)))
+            result.Frames.Count.ShouldBe(Frames);
+
+        await ShouldBeRefusedAsync(source, ".png", LimitDecodedSize((FrameSize * Frames) - 1));
+
+        // One more frame than fits.
+        await ShouldBeRefusedAsync(source, ".png", LimitDecodedSize(FrameSize * (Frames - 1)));
+
+        // A single frame with as many pixels as all the frames together is held to the same limit.
+        byte[] singleFrame = CreatePng(160, PngColorType.Rgb, 8);
+
+        using (await ProcessAsync(singleFrame, ".png", LimitDecodedSize(160 * 160 * 3))) { }
+
+        await ShouldBeRefusedAsync(singleFrame, ".png", LimitDecodedSize(FrameSize * Frames));
+    }
+
+    [TestMethod]
+    [DataRow(1000, 1000, 1000 * 1000 * 3)]
+    [DataRow(65535, 65535, int.MaxValue)]
+    [DataRow(int.MaxValue, int.MaxValue, long.MaxValue)] // The size of a frame is out of the range of a long.
+    public async Task MaxDecodedSize_TooLarge_IsRefusedBeforeDecoding(int width, int height, long limit)
+    {
+        // The image data of these files is invalid, which fails with another exception if the decoder gets to it.
+        byte[] source = CreatePngFromChunks(width, height, png => {
+            WriteFrameControlChunk(png, width, height);
+            WriteChunk(png, "IDAT"u8, [0, 0]);
+            WriteFrameControlChunk(png, width, height);
+            WriteChunk(png, "fdAT"u8, [0, 0, 0, 0]);
+        });
+
+        Image.Identify(source).FrameCount.ShouldBe(2);
+        Should.Throw<Exception>(() => Image.Load(source)).ShouldNotBeOfType<FileProcessingException>();
+
+        await ShouldBeRefusedAsync(source, ".png", LimitDecodedSize(limit));
+    }
+
+    [TestMethod]
+    public async Task MaxDecodedSize_FramesThatAreNotKept_DoNotCount()
+    {
+        const int FrameSize = 16 * 16 * 4;
+        byte[] source = CreateAnimatedPng(16, 100);
+
+        // MaxFrames is the smaller limit, or both are the same.
+        using (var result = await ProcessAsync(source, ".png", LimitDecodedSize(FrameSize) with { MaxFrames = 1 }))
+            result.Frames.Count.ShouldBe(1);
+
+        using (var result = await ProcessAsync(source, ".png", LimitDecodedSize(FrameSize * 50) with { MaxFrames = 5 }))
+            result.Frames.Count.ShouldBe(5);
+
+        using (var result = await ProcessAsync(source, ".png", LimitDecodedSize(FrameSize * 5) with { MaxFrames = 5 }))
+            result.Frames.Count.ShouldBe(5);
+
+        // MaxDecodedSize is the smaller limit.
+        await ShouldBeRefusedAsync(source, ".png", LimitDecodedSize(FrameSize * 4) with { MaxFrames = 5 });
+
+        // A result format with a single frame only keeps the first.
+        var toJpeg = LimitDecodedSize(FrameSize) with { Formats = [new(ImageFormat.Png, ImageFormat.Jpeg)] };
+
+        using (var result = await ProcessAsync(source, ".png", toJpeg))
+            result.Frames.Count.ShouldBe(1);
+
+        await ShouldBeRefusedAsync(source, ".png", toJpeg with { SourceValidation = new() { MaxDecodedSize = FrameSize - 1 } });
+    }
+
+    [TestMethod]
+    [DataRow(PngColorType.RgbWithAlpha, PngBitDepth.Bit8, PngInterlaceMode.None, FrameDisposalMode.RestoreToPrevious, 4)]
+    [DataRow(PngColorType.RgbWithAlpha, PngBitDepth.Bit16, PngInterlaceMode.Adam7, FrameDisposalMode.RestoreToBackground, 8)]
+    [DataRow(PngColorType.Rgb, PngBitDepth.Bit8, PngInterlaceMode.Adam7, FrameDisposalMode.DoNotDispose, 3)]
+    [DataRow(PngColorType.Palette, PngBitDepth.Bit8, PngInterlaceMode.None, FrameDisposalMode.RestoreToPrevious, 4)]
+    public async Task MaxDecodedSize_LargeAnimationAtTheLimit_IsNotRefused(
+        PngColorType colorType,
+        PngBitDepth bitDepth,
+        PngInterlaceMode interlaceMode,
+        FrameDisposalMode disposalMode,
+        int bytesPerPixel)
+    {
+        // The frames are large beside the working memory that the decode is allowed, so a decode that needed a frame more than the limit on its memory
+        // accounts for (to restore a previous frame or to blend one, for example) would be refused here.
+        const int Size = 512;
+        const int Frames = 8;
+
+        using var image = new Image<Rgba64>(Size, Size, new Rgba64(ushort.MaxValue, 0, 0, ushort.MaxValue));
+
+        for (int i = 1; i < Frames; i++)
+            image.Frames.CreateFrame(new Rgba64((ushort)(i * 8000), ushort.MaxValue, 0, (ushort)(ushort.MaxValue / 2)));
+
+        foreach (var frame in image.Frames)
+        {
+            var frameMetadata = frame.Metadata.GetPngMetadata();
+            frameMetadata.DisposalMode = disposalMode;
+            frameMetadata.BlendMode = FrameBlendMode.Over;
+        }
+
+        var stream = new MemoryStream();
+        image.SaveAsPng(stream, new PngEncoder { ColorType = colorType, BitDepth = bitDepth, InterlaceMethod = interlaceMode });
+        byte[] source = stream.ToArray();
+
+        Image.Identify(source).FrameCount.ShouldBe(Frames);
+        source.Length.ShouldBeLessThan(Size * Size * bytesPerPixel / 4);
+
+        long decodedSize = (long)Size * Size * bytesPerPixel * Frames;
+
+        using (var decoded = Image.Load(source))
+            ((long)decoded.Width * decoded.Height * (decoded.PixelType.BitsPerPixel / 8) * decoded.Frames.Count).ShouldBe(decodedSize);
+
+        using (var result = await ProcessAsync(source, ".png", LimitDecodedSize(decodedSize)))
+            result.Frames.Count.ShouldBe(Frames);
+
+        await ShouldBeRefusedAsync(source, ".png", LimitDecodedSize(decodedSize - 1));
+    }
+
+    [TestMethod]
+    public async Task MaxFrames_WithAPreferredReorientation_StillRemovesFrames()
+    {
+        // The reorientation is not a required change with PreferNormal, and it must not make the processor forget that frames were removed, which is one:
+        // the source would then be kept as it is, with all its frames.
+        using var image = new Image<Rgba32>(16, 8);
+        image.Frames.CreateFrame(new Rgba32(1, 0, 0));
+        image.Frames.CreateFrame(new Rgba32(2, 0, 0));
+
+        var exifProfile = new ExifProfile();
+        exifProfile.SetValue(ExifTag.Orientation, (ushort)6);
+        image.Metadata.ExifProfile = exifProfile;
+
+        var stream = new MemoryStream();
+        image.SaveAsPng(stream);
+
+        var options = ImageProcessingOptions.Preserve with {
+            MaxFrames = 1,
+            ReorientMode = ImageReorientMode.PreferNormal,
+            ReencodeMode = ImageReencodeMode.AvoidReencoding,
+        };
+
+        using var result = await ProcessAsync(stream.ToArray(), ".png", options);
+        result.Frames.Count.ShouldBe(1);
+    }
+
+    [TestMethod]
+    public async Task MaxDecodedSize_FramesHiddenFromTheHeader_AreRefusedByTheDecode()
+    {
+        const int FrameSize = 16 * 16 * 3;
+
+        // 1 frame that is reported and 50 that are not.
+        byte[] source = CreatePngWithHiddenFrames(16, 50, frameControl: true);
+        Image.Identify(source).FrameCount.ShouldBe(1);
+
+        using (var decoded = Image.Load(source))
+            decoded.Frames.Count.ShouldBe(51);
+
+        using (var result = await ProcessAsync(source, ".png", LimitDecodedSize(FrameSize * 51)))
+            result.Frames.Count.ShouldBe(51);
+
+        await ShouldBeRefusedAsync(source, ".png", LimitDecodedSize(FrameSize * 50));
+        await ShouldBeRefusedAsync(source, ".png", LimitDecodedSize(FrameSize));
+
+        using (var result = await ProcessAsync(source, ".png", LimitDecodedSize(FrameSize) with { MaxFrames = 1 }))
+            result.Frames.Count.ShouldBe(1);
+    }
+
+    [TestMethod]
+    public async Task MaxDecodedSize_FramesThatTheDecoderDoesNotCount_AreRefusedByTheDecode()
+    {
+        const int FrameSize = 64 * 64 * 3;
+
+        // Without a frame control chunk of their own, the frames are loaded whatever limit the decoder is given.
+        byte[] source = CreatePngWithHiddenFrames(64, 50, frameControl: false);
+        Image.Identify(source).FrameCount.ShouldBe(1);
+
+        using (var decoded = Image.Load(new DecoderOptions { MaxFrames = 1 }, source))
+            decoded.Frames.Count.ShouldBe(51);
+
+        await ShouldBeRefusedAsync(source, ".png", LimitDecodedSize(FrameSize));
+
+        // Only one frame is kept, but the others do not fit either and the decoder cannot be told to leave them out.
+        await ShouldBeRefusedAsync(source, ".png", LimitDecodedSize(FrameSize) with { MaxFrames = 1 });
+
+        using (var result = await ProcessAsync(source, ".png", LimitDecodedSize(FrameSize * 51) with { MaxFrames = 1 }))
+            result.Frames.Count.ShouldBe(1);
+    }
+
+    [TestMethod]
+    public async Task MaxDecodedSize_DoesNotLimitProcessing()
+    {
+        // The source is exactly at the limit, and the resize holds the source and a result of almost the same size.
+        using var result = await ProcessAsync(CreateAnimatedPng(64, 100), ".png", LimitDecodedSize(64 * 64 * 4 * 100) with {
+            Resize = new(ImageResizeMode.FitDown, 63, 63),
+        });
+
+        result.Size.ShouldBe(new Size(63, 63));
+        result.Frames.Count.ShouldBe(100);
+    }
+
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow(256 * 256 * 3 * 3)] // Exactly the frames that are kept, so the ones that the decoder loads besides them do not fit.
+    public async Task MaxFrames_DefaultImageOutsideAnimation_KeepsMaxFrames(int? maxDecodedSize)
+    {
+        // The decoder does not count the default image of an animation that does not include it, so it loads one more frame than it is asked for.
+        byte[] frameData = CreateFrameData(256, bitsPerPixel: 24);
+
+        byte[] source = CreatePngFromChunks(256, 256, png => {
+            WriteChunk(png, "IDAT"u8, frameData);
+
+            for (int i = 0; i < 9; i++)
+            {
+                WriteFrameControlChunk(png, 256, 256);
+                WriteChunk(png, "fdAT"u8, [0, 0, 0, 0, .. frameData]);
+            }
+        });
+
+        using (var decoded = Image.Load(new DecoderOptions { MaxFrames = 3 }, source))
+            decoded.Frames.Count.ShouldBe(4);
+
+        var options = ImageProcessingOptions.Preserve with {
+            ReencodeMode = ImageReencodeMode.Always,
+            SourceValidation = new() { MaxDecodedSize = maxDecodedSize },
+        };
+
+        using (var result = await ProcessAsync(source, ".png", options with { MaxFrames = 3 }))
+            result.Frames.Count.ShouldBe(3);
+
+        using (var result = await ProcessAsync(source, ".png", options with { MaxFrames = 1 }))
+            result.Frames.Count.ShouldBe(1);
     }
 
     [TestMethod]
@@ -423,10 +715,16 @@ public sealed class Tests
         Should.Throw<ArgumentOutOfRangeException>(() => new ImageSourceValidationOptions { MaxWidth = 0 }).ParamName.ShouldBe("value");
         Should.Throw<ArgumentOutOfRangeException>(() => new ImageSourceValidationOptions { MaxHeight = 0 }).ParamName.ShouldBe("value");
         Should.Throw<ArgumentOutOfRangeException>(() => new ImageSourceValidationOptions { MaxPixels = 0 }).ParamName.ShouldBe("value");
+        Should.Throw<ArgumentOutOfRangeException>(() => new ImageSourceValidationOptions { MaxDecodedSize = 0 }).ParamName.ShouldBe("value");
+        Should.Throw<ArgumentOutOfRangeException>(() => new ImageSourceValidationOptions { MaxDecodedSize = -1 }).ParamName.ShouldBe("value");
         Should.Throw<ArgumentOutOfRangeException>(() => new ImageSourceValidationOptions { MinWidth = 0 }).ParamName.ShouldBe("value");
         Should.Throw<ArgumentOutOfRangeException>(() => new ImageSourceValidationOptions { MinHeight = 0 }).ParamName.ShouldBe("value");
         Should.Throw<ArgumentOutOfRangeException>(() => new ImageSourceValidationOptions { MinPixels = 0 }).ParamName.ShouldBe("value");
         Should.Throw<ArgumentOutOfRangeException>(() => ImageProcessingOptions.Preserve with { MaxFrames = 0 }).ParamName.ShouldBe("value");
+
+        new ImageSourceValidationOptions().MaxDecodedSize.ShouldBeNull();
+        new ImageSourceValidationOptions { MaxDecodedSize = 1 }.MaxDecodedSize.ShouldBe(1);
+        new ImageSourceValidationOptions { MaxDecodedSize = long.MaxValue }.MaxDecodedSize.ShouldBe(long.MaxValue);
     }
 
     [TestMethod]
@@ -498,7 +796,110 @@ public sealed class Tests
         actualPixels.AsSpan().SequenceEqual(expectedPixels).ShouldBeTrue();
     }
 
+    private static ImageProcessingOptions LimitDecodedSize(long maxDecodedSize) => ImageProcessingOptions.Preserve with {
+        ReencodeMode = ImageReencodeMode.Always,
+        SourceValidation = new() { MaxDecodedSize = maxDecodedSize },
+    };
+
+    private async Task<Image> ProcessAsync(byte[] source, string extension, ImageProcessingOptions options)
+    {
+        await using var stream = new MemoryStream(source);
+        FileId fileId;
+
+        await using (var txn = await _repo.BeginTransactionAsync())
+        {
+            fileId = (await txn.AddAsync(stream, extension, true, new ImageProcessor(options).ToPipeline(), TestContext.CancellationToken)).FileId;
+            await txn.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
+        }
+
+        return Image.Load((await _repo.GetAsync(fileId)).Path.PathExport);
+    }
+
+    private async Task ShouldBeRefusedAsync(byte[] source, string extension, ImageProcessingOptions options, string? customMessage = null)
+    {
+        await using var stream = new MemoryStream(source);
+
+        var ex = await Should.ThrowAsync<FileProcessingException>(async () => {
+            await using var txn = await _repo.BeginTransactionAsync();
+            await txn.AddAsync(stream, extension, true, new ImageProcessor(options).ToPipeline(), TestContext.CancellationToken);
+        }, customMessage);
+
+        ex.Message.ShouldBe($"The image is too large. Maximum decoded size is {options.SourceValidation!.MaxDecodedSize} bytes.", customMessage);
+    }
+
+    private static byte[] CreateAnimatedPng(int size, int frames)
+    {
+        using var image = new Image<Rgba32>(size, size);
+
+        for (int i = 1; i < frames; i++)
+            image.Frames.CreateFrame(new Rgba32((byte)i, 0, 0));
+
+        var stream = new MemoryStream();
+        image.SaveAsPng(stream);
+        return stream.ToArray();
+    }
+
+    /// <summary>
+    /// Creates a PNG with one frame that is reported, and frames inside the chunk of its image data, after the end of the data. The decoder finds them because
+    /// it does not skip the rest of a chunk when it has all the pixels it needs.
+    /// </summary>
+    private static byte[] CreatePngWithHiddenFrames(int size, int hiddenFrames, bool frameControl)
+    {
+        byte[] frameData = CreateFrameData(size, bitsPerPixel: 24);
+
+        var imageData = new MemoryStream();
+        imageData.Write(frameData);
+        imageData.Write(new byte[16 * 1024]); // More than the decoder reads ahead.
+
+        for (int i = 0; i < hiddenFrames; i++)
+        {
+            // Frame data that follows other frame data continues it, so without a frame control chunk another chunk has to separate them.
+            if (frameControl)
+                WriteFrameControlChunk(imageData, size, size);
+            else
+                WriteChunk(imageData, "tEXt"u8, [(byte)'a', 0]);
+
+            WriteChunk(imageData, "fdAT"u8, [0, 0, 0, 0, .. frameData]);
+        }
+
+        return CreatePngFromChunks(size, size, png => {
+            WriteFrameControlChunk(png, size, size);
+            WriteChunk(png, "IDAT"u8, imageData.ToArray());
+        });
+    }
+
     private static byte[] CreatePngHeaderOnly(int width, int height)
+    {
+        // An empty zlib stream.
+        return CreatePngFromChunks(width, height, png => WriteChunk(png, "IDAT"u8, [0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]));
+    }
+
+    private static byte[] CreatePng(int size, PngColorType colorType, byte bitDepth, bool transparentColor = false)
+    {
+        int channels = colorType switch {
+            PngColorType.Grayscale or PngColorType.Palette => 1,
+            PngColorType.GrayscaleWithAlpha => 2,
+            PngColorType.Rgb => 3,
+            _ => 4,
+        };
+
+        return CreatePngFromChunks(size, size, png => {
+            if (colorType is PngColorType.Palette)
+                WriteChunk(png, "PLTE"u8, new byte[3 << bitDepth]);
+
+            if (transparentColor)
+                WriteChunk(png, "tRNS"u8, new byte[2 * channels]);
+
+            WriteChunk(png, "IDAT"u8, CreateFrameData(size, channels * bitDepth));
+        }, colorType, bitDepth);
+    }
+
+    private static byte[] CreatePngFromChunks(
+        int width,
+        int height,
+        Action<MemoryStream> writeChunks,
+        PngColorType colorType = PngColorType.Rgb,
+        byte bitDepth = 8)
     {
         using var png = new MemoryStream();
         png.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
@@ -506,27 +907,46 @@ public sealed class Tests
         byte[] header = new byte[13];
         BinaryPrimitives.WriteInt32BigEndian(header, width);
         BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), height);
-        header[8] = 8; // Bit depth
-        header[9] = 2; // Color type: RGB
+        header[8] = bitDepth;
+        header[9] = (byte)colorType;
 
-        WriteChunk("IHDR"u8, header);
-        WriteChunk("IDAT"u8, [0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]); // An empty zlib stream.
-        WriteChunk("IEND"u8, []);
+        WriteChunk(png, "IHDR"u8, header);
+        writeChunks(png);
+        WriteChunk(png, "IEND"u8, []);
 
         return png.ToArray();
+    }
 
-        void WriteChunk(ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
-        {
-            Span<byte> buffer = stackalloc byte[4];
-            BinaryPrimitives.WriteInt32BigEndian(buffer, data.Length);
-            png.Write(buffer);
+    private static byte[] CreateFrameData(int size, int bitsPerPixel)
+    {
+        var data = new MemoryStream();
 
-            byte[] typeAndData = [.. type, .. data];
-            png.Write(typeAndData);
+        // Each row starts with the type of its filter, where 0 is none.
+        using (var zlib = new ZLibStream(data, CompressionLevel.Optimal))
+            zlib.Write(new byte[size * (1 + (((size * bitsPerPixel) + 7) / 8))]);
 
-            BinaryPrimitives.WriteUInt32BigEndian(buffer, Crc32(typeAndData));
-            png.Write(buffer);
-        }
+        return data.ToArray();
+    }
+
+    private static void WriteFrameControlChunk(MemoryStream png, int width, int height)
+    {
+        byte[] frameControl = new byte[26];
+        BinaryPrimitives.WriteInt32BigEndian(frameControl.AsSpan(4), width);
+        BinaryPrimitives.WriteInt32BigEndian(frameControl.AsSpan(8), height);
+        WriteChunk(png, "fcTL"u8, frameControl);
+    }
+
+    private static void WriteChunk(MemoryStream png, ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
+    {
+        Span<byte> buffer = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32BigEndian(buffer, data.Length);
+        png.Write(buffer);
+
+        byte[] typeAndData = [.. type, .. data];
+        png.Write(typeAndData);
+
+        BinaryPrimitives.WriteUInt32BigEndian(buffer, Crc32(typeAndData));
+        png.Write(buffer);
 
         static uint Crc32(ReadOnlySpan<byte> data)
         {
