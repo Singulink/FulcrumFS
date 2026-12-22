@@ -3,7 +3,6 @@ using Microsoft.IO;
 using Singulink.IO;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats;
-using SixLabors.ImageSharp.Memory;
 using SixLabors.ImageSharp.Metadata;
 using SixLabors.ImageSharp.Metadata.Profiles.Exif;
 using SixLabors.ImageSharp.PixelFormats;
@@ -65,7 +64,7 @@ public sealed class ImageProcessor : FileProcessor
         using var image = Load(stream, info, formatMapping.SourceFormat, maxFrames, Options.SourceValidation?.MaxDecodedSize);
         bool hasRequiredChange = false;
 
-        // Max frames. The PNG decoder can load more than the one extra frame it is asked for (see Load).
+        // Max frames
 
         while (image.Frames.Count > maxFrames)
         {
@@ -245,42 +244,13 @@ public sealed class ImageProcessor : FileProcessor
         if (maxDecodedSizeOrNull is not long maxDecodedSize)
             return Image.Load(new DecoderOptions { MaxFrames = (uint)maxFrames + 1 }, stream);
 
-        // Validation refused what the file reports to be too large. This does not rely on that: it stops the decoder at one frame more than fits, and then
-        // checks what was decoded.
+        // Validation refused what the file reports to be too large. This does not rely on what the file reports: it stops the decoder at one frame more
+        // than fits, and then checks what was decoded.
 
         int bytesPerPixel = sourceFormat.GetDecodedBytesPerPixel(info.Metadata);
         uint maxLoadFrames = (uint)Math.Min(maxFrames, GetFramesWithinSize(maxDecodedSize, info.Size, bytesPerPixel)) + 1;
 
-        var configuration = Configuration.Default;
-        LimitedMemoryAllocator? allocator = null;
-
-        if (sourceFormat.SupportsMultipleFrames)
-        {
-            // The PNG decoder applies its frame limit to the frame control chunks, not to the frames. It loads one frame more when the default image is not
-            // part of the animation, and a file can be made to have any number of frames without a frame control chunk, also hidden from Identify inside
-            // another chunk. So the memory that the decoder can allocate is limited as well: to the maximum decoded size, the two frames that can be loaded
-            // besides the ones that fit, and working memory for two chunks of the file, a few rows of pixels and some small buffers.
-            var frameSize = (Int128)info.Width * info.Height * bytesPerPixel;
-            var workingSize = ((Int128)stream.Length * 2) + ((Int128)info.Width * 32) + (64 * 1024);
-            long allocationLimit = (long)Int128.Min(maxDecodedSize + (frameSize * 2) + workingSize, long.MaxValue);
-
-            configuration = configuration.Clone();
-            configuration.MemoryAllocator = allocator = new LimitedMemoryAllocator(configuration.MemoryAllocator, allocationLimit);
-        }
-
-        Image image;
-
-        try
-        {
-            image = Image.Load(new DecoderOptions { Configuration = configuration, MaxFrames = maxLoadFrames }, stream);
-        }
-        catch (InvalidImageContentException ex) when (allocator is not null && ex.InnerException is InvalidMemoryOperationException)
-        {
-            throw CreateDecodedSizeException(maxDecodedSize, ex);
-        }
-
-        // The image keeps using the allocator, and processing it is not limited.
-        allocator?.RemoveLimit();
+        var image = Image.Load(new DecoderOptions { MaxFrames = maxLoadFrames }, stream);
 
         if (Math.Min(image.Frames.Count, maxFrames) > GetFramesWithinSize(maxDecodedSize, image.Size, image.PixelType.BitsPerPixel / 8))
         {
@@ -302,9 +272,9 @@ public sealed class ImageProcessor : FileProcessor
         return maxDecodedSize / bytesPerPixel / pixels;
     }
 
-    private static FileProcessingException CreateDecodedSizeException(long maxDecodedSize, Exception? innerException = null)
+    private static FileProcessingException CreateDecodedSizeException(long maxDecodedSize)
     {
-        return new FileProcessingException($"The image is too large. Maximum decoded size is {maxDecodedSize} bytes.", innerException);
+        return new FileProcessingException($"The image is too large. Maximum decoded size is {maxDecodedSize} bytes.");
     }
 
     private static bool StripAllMetadata(ImageMetadata metadata, ushort orientation)

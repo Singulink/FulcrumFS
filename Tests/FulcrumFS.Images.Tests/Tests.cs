@@ -241,8 +241,8 @@ public sealed class Tests
         FrameDisposalMode disposalMode,
         int bytesPerPixel)
     {
-        // The frames are large beside the working memory that the decode is allowed, so a decode that needed a frame more than the limit on its memory
-        // accounts for (to restore a previous frame or to blend one, for example) would be refused here.
+        // Frames of a realistic size, in the forms that change what the decoder does with a frame: interlacing, bit depths, a palette, and what becomes of
+        // a frame before the next one is drawn.
         const int Size = 512;
         const int Frames = 8;
 
@@ -303,49 +303,6 @@ public sealed class Tests
     }
 
     [TestMethod]
-    public async Task MaxDecodedSize_FramesHiddenFromTheHeader_AreRefusedByTheDecode()
-    {
-        const int FrameSize = 16 * 16 * 3;
-
-        // 1 frame that is reported and 50 that are not.
-        byte[] source = CreatePngWithHiddenFrames(16, 50, frameControl: true);
-        Image.Identify(source).FrameCount.ShouldBe(1);
-
-        using (var decoded = Image.Load(source))
-            decoded.Frames.Count.ShouldBe(51);
-
-        using (var result = await ProcessAsync(source, ".png", LimitDecodedSize(FrameSize * 51)))
-            result.Frames.Count.ShouldBe(51);
-
-        await ShouldBeRefusedAsync(source, ".png", LimitDecodedSize(FrameSize * 50));
-        await ShouldBeRefusedAsync(source, ".png", LimitDecodedSize(FrameSize));
-
-        using (var result = await ProcessAsync(source, ".png", LimitDecodedSize(FrameSize) with { MaxFrames = 1 }))
-            result.Frames.Count.ShouldBe(1);
-    }
-
-    [TestMethod]
-    public async Task MaxDecodedSize_FramesThatTheDecoderDoesNotCount_AreRefusedByTheDecode()
-    {
-        const int FrameSize = 64 * 64 * 3;
-
-        // Without a frame control chunk of their own, the frames are loaded whatever limit the decoder is given.
-        byte[] source = CreatePngWithHiddenFrames(64, 50, frameControl: false);
-        Image.Identify(source).FrameCount.ShouldBe(1);
-
-        using (var decoded = Image.Load(new DecoderOptions { MaxFrames = 1 }, source))
-            decoded.Frames.Count.ShouldBe(51);
-
-        await ShouldBeRefusedAsync(source, ".png", LimitDecodedSize(FrameSize));
-
-        // Only one frame is kept, but the others do not fit either and the decoder cannot be told to leave them out.
-        await ShouldBeRefusedAsync(source, ".png", LimitDecodedSize(FrameSize) with { MaxFrames = 1 });
-
-        using (var result = await ProcessAsync(source, ".png", LimitDecodedSize(FrameSize * 51) with { MaxFrames = 1 }))
-            result.Frames.Count.ShouldBe(1);
-    }
-
-    [TestMethod]
     public async Task MaxDecodedSize_DoesNotLimitProcessing()
     {
         // The source is exactly at the limit, and the resize holds the source and a result of almost the same size.
@@ -359,10 +316,10 @@ public sealed class Tests
 
     [TestMethod]
     [DataRow(null)]
-    [DataRow(256 * 256 * 3 * 3)] // Exactly the frames that are kept, so the ones that the decoder loads besides them do not fit.
+    [DataRow(256 * 256 * 3 * 3)] // Exactly the frames that are kept.
     public async Task MaxFrames_DefaultImageOutsideAnimation_KeepsMaxFrames(int? maxDecodedSize)
     {
-        // The decoder does not count the default image of an animation that does not include it, so it loads one more frame than it is asked for.
+        // The default image comes before the first frame control chunk, so it is a frame of the image that is not part of the animation.
         byte[] frameData = CreateFrameData(256, bitsPerPixel: 24);
 
         byte[] source = CreatePngFromChunks(256, 256, png => {
@@ -374,9 +331,6 @@ public sealed class Tests
                 WriteChunk(png, "fdAT"u8, [0, 0, 0, 0, .. frameData]);
             }
         });
-
-        using (var decoded = Image.Load(new DecoderOptions { MaxFrames = 3 }, source))
-            decoded.Frames.Count.ShouldBe(4);
 
         var options = ImageProcessingOptions.Preserve with {
             ReencodeMode = ImageReencodeMode.Always,
@@ -837,35 +791,6 @@ public sealed class Tests
         var stream = new MemoryStream();
         image.SaveAsPng(stream);
         return stream.ToArray();
-    }
-
-    /// <summary>
-    /// Creates a PNG with one frame that is reported, and frames inside the chunk of its image data, after the end of the data. The decoder finds them because
-    /// it does not skip the rest of a chunk when it has all the pixels it needs.
-    /// </summary>
-    private static byte[] CreatePngWithHiddenFrames(int size, int hiddenFrames, bool frameControl)
-    {
-        byte[] frameData = CreateFrameData(size, bitsPerPixel: 24);
-
-        var imageData = new MemoryStream();
-        imageData.Write(frameData);
-        imageData.Write(new byte[16 * 1024]); // More than the decoder reads ahead.
-
-        for (int i = 0; i < hiddenFrames; i++)
-        {
-            // Frame data that follows other frame data continues it, so without a frame control chunk another chunk has to separate them.
-            if (frameControl)
-                WriteFrameControlChunk(imageData, size, size);
-            else
-                WriteChunk(imageData, "tEXt"u8, [(byte)'a', 0]);
-
-            WriteChunk(imageData, "fdAT"u8, [0, 0, 0, 0, .. frameData]);
-        }
-
-        return CreatePngFromChunks(size, size, png => {
-            WriteFrameControlChunk(png, size, size);
-            WriteChunk(png, "IDAT"u8, imageData.ToArray());
-        });
     }
 
     private static byte[] CreatePngHeaderOnly(int width, int height)

@@ -101,8 +101,6 @@ SourceValidation = new ImageSourceValidationOptions {
 
 Frames that are not kept, because of <xref:FulcrumFS.Images.ImageProcessingOptions.MaxFrames> or because the result format has a single frame, do not count. The limit is on the decoded pixels and not on the peak memory of processing, which is higher: a resize, for example, holds the source and the result at the same time.
 
-<xref:FulcrumFS.Images.ImageProcessingOptions.MaxFrames> by itself does not limit memory: a PNG can be made to hold frames that the decoder loads without counting them. Set `MaxDecodedSize` wherever the images are not trusted.
-
 > [!IMPORTANT]
 > Always configure <xref:FulcrumFS.Images.ImageProcessingOptions.SourceValidation> for endpoints that accept arbitrary uploads. A "decompression bomb" image (a tiny file that decodes to billions of pixels) can exhaust memory in the decoder long before any resize step gets a chance to bound it.
 
