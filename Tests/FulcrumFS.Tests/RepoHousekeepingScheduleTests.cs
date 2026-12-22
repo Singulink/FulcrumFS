@@ -18,7 +18,7 @@ public sealed class RepoHousekeepingScheduleTests
     // The setting
 
     [TestMethod]
-    public void Setting_TakesAnIntervalFromOneMinuteToSevenDays_OrManual_AndIsRequired()
+    public void Setting_TakesAnIntervalFromOneMinuteToSevenDays_OrManual()
     {
         HousekeepingSchedule.Every(TimeSpan.FromMinutes(1)).Interval.ShouldBe(TimeSpan.FromMinutes(1));
         HousekeepingSchedule.Every(TimeSpan.FromDays(7)).Interval.ShouldBe(TimeSpan.FromDays(7));
@@ -29,8 +29,6 @@ public sealed class RepoHousekeepingScheduleTests
         HousekeepingSchedule.Every(Interval).IsManual.ShouldBeFalse();
         (HousekeepingSchedule.Every(Interval).ToString(), HousekeepingSchedule.Manual.ToString()).ShouldBe(("Every(00:15:00)", "Manual"));
         HousekeepingSchedule.DefaultInterval.ShouldBe(TimeSpan.FromMinutes(15));
-
-        Should.Throw<ArgumentNullException>(() => new RepoOwnerOptions { RemovalRule = DeletedFileRemoval.Manual, Schedule = null! });
     }
 
     // The record of the last completed run

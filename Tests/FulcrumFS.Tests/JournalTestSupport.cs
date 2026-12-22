@@ -40,13 +40,52 @@ internal static class JournalTestSupport
     // Keeps what is in a directory from being looked at, moved or changed, until the returned object is disposed: the access to it is denied, which
     // is a failure that says nothing about what is in the directory. A look that answers "no" to everything it cannot see takes a group in such a
     // directory for one that is not there.
+    //
+    // A process that the denial does not hold for cannot be put in this state: root on Unix, and some elevated processes on Windows, that of a
+    // hosted CI runner among them. A test that needs the state is inconclusive there.
     public static IDisposable DenyAccess(IAbsoluteDirectoryPath directory)
     {
         string path = directory.PathExport;
+        string[] subdirectories = Directory.GetDirectories(path);
 
-        if (OperatingSystem.IsWindows())
-            return DenyAccessOnWindows(path);
+        IDisposable restorer = OperatingSystem.IsWindows() ? DenyAccessOnWindows(path) : DenyAccessOnUnix(path);
+        string? reachable;
 
+        try
+        {
+            reachable = CanBeLookedInto(path) ? "the directory" : subdirectories.Any(CanBeLookedInto) ? "a directory in it" : null;
+        }
+        catch
+        {
+            restorer.Dispose();
+            throw;
+        }
+
+        if (reachable is null)
+            return restorer;
+
+        restorer.Dispose();
+        throw new AssertInconclusiveException($"This process can still look into {reachable} after the access to it is denied: its privileges override the denial.");
+    }
+
+    private static bool CanBeLookedInto(string path)
+    {
+        try
+        {
+            using var entries = Directory.EnumerateFileSystemEntries(path).GetEnumerator();
+            entries.MoveNext();
+
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    [UnsupportedOSPlatform("windows")]
+    private static UnixModeRestorer DenyAccessOnUnix(string path)
+    {
         var mode = File.GetUnixFileMode(path);
         File.SetUnixFileMode(path, UnixFileMode.None);
 
@@ -55,7 +94,7 @@ internal static class JournalTestSupport
 
     // The rights are denied by name, and not all of them: the rights to read and to change the permissions stay, so that they can be given back.
     [SupportedOSPlatform("windows")]
-    private static IDisposable DenyAccessOnWindows(string path)
+    private static WindowsAccessRestorer DenyAccessOnWindows(string path)
     {
         const FileSystemRights Denied =
             FileSystemRights.ListDirectory | FileSystemRights.ReadAttributes | FileSystemRights.ReadExtendedAttributes | FileSystemRights.Traverse |

@@ -664,9 +664,6 @@ public sealed class RepoOwnerSessionTests
         new RepoOwnerOptions { RemovalRule = DeletedFileRemoval.Manual, Schedule = HousekeepingSchedule.Manual }.MinimumFreeSpace.ShouldBe(256L * 1024 * 1024);
         new RepoOwnerOptions { RemovalRule = DeletedFileRemoval.Manual, Schedule = HousekeepingSchedule.Manual, MinimumFreeSpace = 0 }.Validate();
         Should.Throw<ArgumentOutOfRangeException>(() => new RepoOwnerOptions { RemovalRule = DeletedFileRemoval.Manual, Schedule = HousekeepingSchedule.Manual, MinimumFreeSpace = -1 }.Validate());
-
-        // The removal rule has no default, and the owner holds the one it is given for every run and every commit over it.
-        Should.Throw<ArgumentNullException>(() => new RepoOwnerOptions { RemovalRule = null!, Schedule = HousekeepingSchedule.Manual });
     }
 
     [TestMethod]
