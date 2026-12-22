@@ -14,11 +14,13 @@ build_script="$script_dir/../../../../Tools/FFmpeg/build-ffmpeg.sh"
 # Fail early if the workflow did not provide the output directory.
 : "${FFMPEG_OUTPUT_DIR:?FFMPEG_OUTPUT_DIR must be set by the workflow}"
 
-# ffmpeg.org is slow to accept connections and sometimes doesn't within the 10 seconds that the build script's release lookup allows, so runners fail it
-# now and then, and macOS ones have failed it three times in a row. A curl config file that only this build sees makes each of its curl requests retry a
-# timeout or a refused connection a few times over a few minutes. Options on curl's command line still take precedence over it.
+# The build script downloads each source with a bare curl call, three times before it gives up. A curl config file that only this build sees makes each
+# of those calls retry a timeout or a refused connection a few times, and gives it the limits that it lacks: without a connect timeout a server that does
+# not answer holds a call for the system's two minutes per try, which cost a run over an hour per unreachable server and its whole time limit for two.
+# With these a server that does not answer costs about two minutes a call, and a transfer that stalls is given up after a minute. Options on curl's
+# command line still take precedence, so the build script's release lookup at ffmpeg.org keeps its own timeouts and retries.
 curl_home="$(mktemp -d)"
-printf '%s\n' 'retry = 8' 'retry-delay = 15' 'retry-connrefused' > "$curl_home/.curlrc"
+printf '%s\n' 'connect-timeout = 20' 'speed-limit = 1024' 'speed-time = 60' 'retry = 3' 'retry-delay = 10' 'retry-connrefused' > "$curl_home/.curlrc"
 export CURL_HOME="$curl_home"
 
 # Total number of attempts (1 initial + 2 retries).
