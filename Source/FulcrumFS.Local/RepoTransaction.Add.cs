@@ -108,7 +108,7 @@ internal sealed partial class RepoTransaction
                 }
                 finally
                 {
-                    _sync.Release();
+                    Exit();
                 }
             }
             catch

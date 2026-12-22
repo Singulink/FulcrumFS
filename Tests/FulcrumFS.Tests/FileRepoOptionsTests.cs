@@ -53,6 +53,7 @@ public sealed class FileRepoOptionsTests
         options.HealthCheckInterval.ShouldBe(TimeSpan.FromSeconds(15));
         options.MaxAccessWaitOrRetryTime.ShouldBe(TimeSpan.FromSeconds(8));
         options.MaxDatabaseCommitTime.ShouldBe(TimeSpan.FromMinutes(30));
+        options.MaxTransactionIdleTime.ShouldBe(TimeSpan.FromHours(24));
         options.MinimumFreeSpace.ShouldBe(256L * 1024 * 1024);
         options.IsDefiniteDatabaseCommitFailure.ShouldBeNull();
         options.IndeterminateFileResolver.ShouldBeNull();
@@ -146,6 +147,7 @@ public sealed class FileRepoOptionsTests
     [DataRow(nameof(FileRepoOptions.HealthCheckInterval), 1, 24 * 60 * 60)]
     [DataRow(nameof(FileRepoOptions.MaxAccessWaitOrRetryTime), 1, 60)]
     [DataRow(nameof(FileRepoOptions.MaxDatabaseCommitTime), 1, 7 * 24 * 60 * 60)]
+    [DataRow(nameof(FileRepoOptions.MaxTransactionIdleTime), 60, 7 * 24 * 60 * 60)]
     public void TimeOptions_TakeBothEndsOfTheirRange_AndRejectJustOutsideIt(string name, int minSeconds, int maxSeconds)
     {
         var (get, set) = TimeOption(name);
@@ -161,7 +163,7 @@ public sealed class FileRepoOptionsTests
 
             // The message names the option, which is all that says which key of a configuration was wrong.
             (ex.ParamName, ex.ActualValue).ShouldBe(("value", value));
-            ex.Message.ShouldStartWith($"FileRepoOptions.{name} must be between 1 second and ");
+            ex.Message.ShouldStartWith($"FileRepoOptions.{name} must be between {(minSeconds is 60 ? "1 minute" : "1 second")} and ");
         }
 
         // A rejected value leaves the option as it was.
@@ -484,6 +486,7 @@ public sealed class FileRepoOptionsTests
         Should.Throw<InvalidOperationException>(() => options.MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(5)).Message.ShouldBe(Frozen);
         Should.Throw<InvalidOperationException>(() => options.MinimumFreeSpace = 0).Message.ShouldBe(Frozen);
         Should.Throw<InvalidOperationException>(() => options.MaxDatabaseCommitTime = TimeSpan.FromMinutes(5)).Message.ShouldBe(Frozen);
+        Should.Throw<InvalidOperationException>(() => options.MaxTransactionIdleTime = TimeSpan.FromMinutes(5)).Message.ShouldBe(Frozen);
         Should.Throw<InvalidOperationException>(() => options.IsDefiniteDatabaseCommitFailure = _ => true).Message.ShouldBe(Frozen);
         Should.Throw<InvalidOperationException>(() => options.IndeterminateFileResolver = null).Message.ShouldBe(Frozen);
 
@@ -601,6 +604,7 @@ public sealed class FileRepoOptionsTests
             ["Repo:HealthCheckInterval"] = "00:00:30",
             ["Repo:MaxAccessWaitOrRetryTime"] = "00:00:20",
             ["Repo:MaxDatabaseCommitTime"] = "02:00:00",
+            ["Repo:MaxTransactionIdleTime"] = "2.00:00:00",
             ["Repo:MinimumFreeSpace"] = "1048576",
         });
 
@@ -613,6 +617,7 @@ public sealed class FileRepoOptionsTests
         options.HealthCheckInterval.ShouldBe(TimeSpan.FromSeconds(30));
         options.MaxAccessWaitOrRetryTime.ShouldBe(TimeSpan.FromSeconds(20));
         options.MaxDatabaseCommitTime.ShouldBe(TimeSpan.FromHours(2));
+        options.MaxTransactionIdleTime.ShouldBe(TimeSpan.FromDays(2));
         options.MinimumFreeSpace.ShouldBe(1048576);
 
         // The removal rule comes from code.
@@ -642,6 +647,7 @@ public sealed class FileRepoOptionsTests
         options.FileIdMode.ShouldBe(FileIdMode.Secure);
         options.MaxAccessWaitOrRetryTime.ShouldBe(TimeSpan.FromSeconds(8));
         options.MaxDatabaseCommitTime.ShouldBe(TimeSpan.FromMinutes(30));
+        options.MaxTransactionIdleTime.ShouldBe(TimeSpan.FromHours(24));
         options.MinimumFreeSpace.ShouldBe(256L * 1024 * 1024);
         options.Housekeeping.Interval.ShouldBe(TimeSpan.FromMinutes(15));
 
@@ -827,6 +833,7 @@ public sealed class FileRepoOptionsTests
             HealthCheckInterval = TimeSpan.FromSeconds(2),
             MaxAccessWaitOrRetryTime = TimeSpan.FromSeconds(3),
             MaxDatabaseCommitTime = TimeSpan.FromMinutes(4),
+            MaxTransactionIdleTime = TimeSpan.FromMinutes(6),
             MinimumFreeSpace = 5,
             IsDefiniteDatabaseCommitFailure = classifier,
             IndeterminateFileResolver = resolver,
@@ -843,6 +850,7 @@ public sealed class FileRepoOptionsTests
         owner.IndeterminateFileResolver.ShouldBeSameAs(resolver);
         owner.AllowUpgrade.ShouldBeTrue();
         owner.Journal.ShouldNotBeNull().LongestDatabaseCommit.ShouldBe(TimeSpan.FromMinutes(4));
+        owner.Journal.LongestTransactionIdle.ShouldBe(TimeSpan.FromMinutes(6));
 
         // What no public option gives keeps the internal default.
         var internalOwner = new RepoOwnerOptions { RemovalRule = removal, Schedule = schedule };
@@ -852,6 +860,7 @@ public sealed class FileRepoOptionsTests
 
         var internalJournal = new JournalEngineOptions();
         owner.Journal.DeletionSpillThreshold.ShouldBe(internalJournal.DeletionSpillThreshold);
+        owner.Journal.TotalDeletionSpillThreshold.ShouldBe(internalJournal.TotalDeletionSpillThreshold);
         owner.Journal.OwnershipRecheckInterval.ShouldBe(internalJournal.OwnershipRecheckInterval);
 
         owner.Validate();
@@ -859,7 +868,9 @@ public sealed class FileRepoOptionsTests
 
         var journal = options.ToJournalEngineOptions();
         journal.LongestDatabaseCommit.ShouldBe(TimeSpan.FromMinutes(4));
+        journal.LongestTransactionIdle.ShouldBe(TimeSpan.FromMinutes(6));
         journal.DeletionSpillThreshold.ShouldBe(internalJournal.DeletionSpillThreshold);
+        journal.TotalDeletionSpillThreshold.ShouldBe(internalJournal.TotalDeletionSpillThreshold);
         journal.OwnershipRecheckInterval.ShouldBe(internalJournal.OwnershipRecheckInterval);
 
         var transactions = options.ToRepoTransactionOptions();
@@ -945,6 +956,7 @@ public sealed class FileRepoOptionsTests
         nameof(FileRepoOptions.HealthCheckInterval) => (o => o.HealthCheckInterval, (o, v) => o.HealthCheckInterval = v),
         nameof(FileRepoOptions.MaxAccessWaitOrRetryTime) => (o => o.MaxAccessWaitOrRetryTime, (o, v) => o.MaxAccessWaitOrRetryTime = v),
         nameof(FileRepoOptions.MaxDatabaseCommitTime) => (o => o.MaxDatabaseCommitTime, (o, v) => o.MaxDatabaseCommitTime = v),
+        nameof(FileRepoOptions.MaxTransactionIdleTime) => (o => o.MaxTransactionIdleTime, (o, v) => o.MaxTransactionIdleTime = v),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
 

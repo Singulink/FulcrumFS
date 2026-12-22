@@ -252,6 +252,14 @@ public sealed class FileRepoRunResult
     public long TransactionsEndedAsLost => Steps?.EndedOverAge ?? 0;
 
     /// <summary>
+    /// Gets the number of transactions that the run rolled back because they were not staged and had been idle for longer than the longest idle time
+    /// (<see cref="FileRepoOptions.MaxTransactionIdleTime"/>); zero if it rolled back none. A number that keeps coming back means that the application
+    /// begins transactions which it never ends. A transaction through which nothing was added or deleted since it began, or since its last commit, held
+    /// nothing in the repository and is not counted.
+    /// </summary>
+    public long TransactionsRolledBackAsIdle => Steps?.RolledBackAsIdle ?? 0;
+
+    /// <summary>
     /// Gets the number of times that the classifier of database commit failures (<see cref="FileRepoOptions.IsDefiniteDatabaseCommitFailure"/>)
     /// threw instead of answering since the previous result of the instance was made; zero if it did not.
     /// </summary>

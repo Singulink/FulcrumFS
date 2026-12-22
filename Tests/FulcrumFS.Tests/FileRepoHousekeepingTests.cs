@@ -89,6 +89,38 @@ public sealed class FileRepoHousekeepingTests
     }
 
     [TestMethod]
+    public async Task RunHousekeeping_RollsBackTheTransactionsThatAreIdleForLongerThanTheOption_AndCountsThem()
+    {
+        var owners = new RepoOwnerTestHarness();
+        await using var repo = await FileRepoTestHarness.CreateAsync(owners, configure: o => o.MaxTransactionIdleTime = TimeSpan.FromMinutes(2));
+
+        // One that the application forgets about, and one that it goes on using.
+        var forgotten = await repo.BeginTransactionAsync();
+        var forgottenFile = await FileRepoTransactionTestHarness.AddAsync(forgotten, cancellationToken: TestContext.CancellationToken);
+        var used = await repo.BeginTransactionAsync();
+
+        owners.Time.Advance(TimeSpan.FromMinutes(1));
+        var usedFile = await FileRepoTransactionTestHarness.AddAsync(used, cancellationToken: TestContext.CancellationToken);
+        owners.Time.Advance(TimeSpan.FromMinutes(1) + Second);
+
+        var result = await repo.RunHousekeepingAsync(TestContext.CancellationToken);
+
+        (result.Outcome, result.TransactionsRolledBackAsIdle, result.TransactionsEndedAsLost).ShouldBe((FileRepoRunOutcome.Completed, 1, 0));
+        (FileRepoTestHarness.HasGroup(repo, forgottenFile), FileRepoTestHarness.HasGroup(repo, usedFile)).ShouldBe((false, true));
+
+        var ex = await Should.ThrowAsync<RepoTransactionFinishedException>(() => forgotten.CommitWithoutDatabaseAsync(TestContext.CancellationToken));
+        (ex.Reason, ex.Message.Contains(nameof(FileRepoOptions.MaxTransactionIdleTime), StringComparison.Ordinal))
+            .ShouldBe((RepoTransactionEndReason.Idle, true));
+
+        await forgotten.RollbackAsync(TestContext.CancellationToken);
+        await forgotten.DisposeAsync();
+
+        await used.CommitWithoutDatabaseAsync(TestContext.CancellationToken);
+        (await repo.RunHousekeepingAsync(TestContext.CancellationToken)).TransactionsRolledBackAsIdle.ShouldBe(0);
+        FileRepoTestHarness.HasGroup(repo, usedFile).ShouldBeTrue();
+    }
+
+    [TestMethod]
     public async Task LastRun_IsNullBeforeTheFirstRun_ThenTheResultOfTheLastOne()
     {
         var owners = new RepoOwnerTestHarness();

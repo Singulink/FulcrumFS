@@ -76,6 +76,12 @@ internal enum JournalStep
     OverAgeTested,
 
     /// <summary>
+    /// A run has found a transaction that is not staged to be idle for too long and has not rolled it back yet. Raised with the journal lock held, so
+    /// the hook must not call into the journal. It is there so that a test fails if the test and the rollback are ever made in two holds.
+    /// </summary>
+    IdleTested,
+
+    /// <summary>
     /// A session start has ended the transactions in memory and has read nothing yet.
     /// </summary>
     SessionTransactionsEnded,
@@ -259,6 +265,18 @@ internal sealed partial class JournalEngine
     }
 
     /// <summary>
+    /// Gets the number of deletions that the transactions which are open or staged hold in memory, all together, which
+    /// <see cref="JournalEngineOptions.TotalDeletionSpillThreshold"/> bounds.
+    /// </summary>
+    public int HeldDeletionCount
+    {
+        get {
+            using (_lock.EnterGuard())
+                return _registry.HeldDeletionCount;
+        }
+    }
+
+    /// <summary>
     /// Gets or sets the test hook that is called at each <see cref="JournalStep"/>. <see langword="null"/> in all production use.
     /// </summary>
     internal Action<JournalStep, JournalTransactionId>? StepHook { get; set; }
@@ -275,13 +293,19 @@ internal sealed partial class JournalEngine
     /// The session can have ended between the caller's take and this call, through a fault met on another thread. The transaction is then one
     /// of an ended session and is not entered in memory: its first operation fails as any operation of an ended session does, before anything
     /// is written and before any database commit runs.</para>
+    /// <para>
+    /// The transaction begins with a call under way, since it is always the first call of a batch that begins it: the caller says when that call
+    /// ends, as for every later one (see <see cref="EndCall"/>).</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">No session of the journal has been started: the caller has not made sure of the repository
     /// lock.</exception>
     public JournalTransaction Begin()
     {
         var session = _session ?? throw new InvalidOperationException("No session of the journal has been started. Make sure of the repository lock first.");
-        var transaction = new JournalTransaction(JournalTransactionId.Create(), session, JournalTransactionState.Open, _time.GetTimestamp());
+
+        var transaction = new JournalTransaction(JournalTransactionId.Create(), session, JournalTransactionState.Open, _time.GetTimestamp()) {
+            IsInCall = true,
+        };
 
         using (var journal = session.EnterLock())
         {
@@ -290,6 +314,35 @@ internal sealed partial class JournalEngine
         }
 
         return transaction;
+    }
+
+    /// <summary>
+    /// Notes that a call of the caller that drives a transaction is under way, which is made before the call looks at anything of the transaction.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This is what decides between a call and a run that rolls the transaction back because it is idle (see <see cref="RollBackIdle"/>): both are
+    /// one hold of the journal lock. Either the note comes first, and the transaction is not idle until the call has ended, however long it takes;
+    /// or the rollback does, and the call finds the transaction finished.</para>
+    /// <para>
+    /// The caller serializes its calls, so one is under way at most. The note means nothing for a transaction that is staged or finished.</para>
+    /// </remarks>
+    public void BeginCall(JournalTransaction transaction)
+    {
+        using (_lock.EnterGuard())
+            transaction.IsInCall = true;
+    }
+
+    /// <summary>
+    /// Notes that the call that was under way has ended, whatever it came to: the transaction is idle from now until its next call.
+    /// </summary>
+    public void EndCall(JournalTransaction transaction)
+    {
+        using (_lock.EnterGuard())
+        {
+            transaction.IdleSince = _time.GetTimestamp();
+            transaction.IsInCall = false;
+        }
     }
 
     /// <summary>
@@ -329,36 +382,45 @@ internal sealed partial class JournalEngine
 
     /// <summary>
     /// Records that a transaction deletes a file. The deletion is held in memory and written when the transaction is staged, which is before the
-    /// application's database commit and all that is required. Past the threshold the deletions held so far are appended as <c>D</c> lines
-    /// without a flush and dropped from memory.
+    /// application's database commit and all that is required. Past the threshold of one transaction, or of all transactions together, the deletions
+    /// that this transaction holds are appended as <c>D</c> lines without a flush and dropped from memory.
     /// </summary>
     /// <param name="transaction">The transaction.</param>
     /// <param name="fileGuid">The <see cref="FileId.Guid"/> of the file. The caller has checked that the file exists.</param>
     /// <remarks>
+    /// <para>
     /// The <c>D</c> lines of a transaction that is not staged mean nothing: a rollback ignores them, and a transaction that a session start finds
     /// not staged is rolled back. So they need no flush of their own, nothing has to search them, and a file that is deleted twice is simply
     /// listed twice. The confirmed flush of the staging covers them, because a confirmed line implies that every line appended before it is on
-    /// disk.
+    /// disk.</para>
+    /// <para>
+    /// The total of all transactions (<see cref="JournalEngineOptions.TotalDeletionSpillThreshold"/>) is brought down by the transaction that takes it
+    /// past the threshold, which writes out its own deletions, however few they are. The other transactions keep theirs, and go past their own
+    /// threshold or not as before.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The transaction is staged.</exception>
     public JournalDeleteResult Delete(JournalTransaction transaction, Guid fileGuid)
     {
-        var line = JournalLine.Delete(fileGuid);
+        // In one hold: the total counts the deletions of the transactions that are open or staged, and a transaction stops being either in a hold.
+        using (var journal = transaction.Session.EnterLock())
+        {
+            if (transaction.State > JournalTransactionState.Staged)
+                return JournalDeleteResult.TransactionEnded;
 
-        if (transaction.State > JournalTransactionState.Staged)
-            return JournalDeleteResult.TransactionEnded;
+            if (journal.IsEnded)
+                return JournalDeleteResult.SessionEnded;
 
-        // Read outside the journal lock: a session that ends just after this look leaves a deletion in the memory of a transaction that has ended
-        // with it, which changes nothing that anything else reads. The staging of that transaction fails.
-        if (transaction.Session.IsEnded)
-            return JournalDeleteResult.SessionEnded;
+            ThrowIfStaged(transaction);
 
-        ThrowIfStaged(transaction);
+            transaction.Deletions.Add(JournalLine.Delete(fileGuid));
+            transaction.HasDeletions = true;
+            _registry.CountDeletion(transaction);
 
-        transaction.Deletions.Add(line);
-        transaction.HasDeletions = true;
+            if (transaction.PendingDeletionCount <= _options.DeletionSpillThreshold && _registry.HeldDeletionCount <= _options.TotalDeletionSpillThreshold)
+                return JournalDeleteResult.Recorded;
+        }
 
-        return transaction.PendingDeletionCount > _options.DeletionSpillThreshold ? WriteDeletionsOut(transaction) : JournalDeleteResult.Recorded;
+        return WriteDeletionsOut(transaction);
     }
 
     /// <summary>
@@ -415,7 +477,6 @@ internal sealed partial class JournalEngine
             }
         }
 
-        // The transaction's own list, which only the caller that drives the transaction reads.
         return Delete(transaction, fileGuid) switch
         {
             JournalDeleteResult.Recorded => JournalDiscardResult.DeletionRecorded,
@@ -565,7 +626,7 @@ internal sealed partial class JournalEngine
     }
 
     // Appends the deletions that a transaction holds in memory as D lines, in one append and without a flush, and drops them from memory. The
-    // lines are made outside the journal lock, which is held for the append alone.
+    // lines are made outside the journal lock, which is held for the append alone: only the call that is under way changes the list.
     private JournalDeleteResult WriteDeletionsOut(JournalTransaction transaction)
     {
         var deletions = CollectionsMarshal.AsSpan(transaction.Deletions);
@@ -585,6 +646,10 @@ internal sealed partial class JournalEngine
 
                 transaction.HasLines = true;
                 transaction.WroteDeletionsOut = true;
+
+                // The list goes with them, and not only what is in it: many transactions can each have written out a long one.
+                _registry.ReleaseDeletions(transaction);
+                transaction.DropDeletions();
             }
         }
         finally
@@ -592,17 +657,23 @@ internal sealed partial class JournalEngine
             ArrayPool<byte>.Shared.Return(buffer);
         }
 
-        transaction.Deletions.Clear();
         return JournalDeleteResult.Recorded;
     }
 
-    // Ends a transaction in memory: its files leave the set, the registry forgets it, and it gets its final state, in the one hold of the
-    // journal lock that the caller is in, which is the hold that appended the line that says so. An object that the registry does not hold, as
-    // a transaction of an earlier session is once a session start has been through memory, only gets its state.
+    // Ends a transaction in memory: its files leave the set, its deletions leave the count, the registry forgets it, and it gets its final state,
+    // in the one hold of the journal lock that the caller is in, which is the hold that appended the line that says so. An object that the registry
+    // does not hold, as a transaction of an earlier session is once a session start has been through memory, only gets its state.
+    //
+    // A committed transaction keeps its deletions, which removal at commit works from, and so does a lost one, which can still be committed late.
     private void EndLocked(JournalTransaction transaction, JournalTransactionState finalState)
     {
         _registry.RemoveFiles(transaction);
+        _registry.ReleaseDeletions(transaction);
         _registry.Remove(transaction);
+
+        if (finalState is JournalTransactionState.RolledBack)
+            transaction.DropDeletions();
+
         transaction.IsBusy = false;
         transaction.State = finalState;
     }
@@ -626,6 +697,7 @@ internal sealed partial class JournalEngine
                 return false;
 
             transaction.State = JournalTransactionState.Lost;
+            _registry.ReleaseDeletions(transaction);
             _lostSince[transaction.TransactionId] = _time.GetTimestamp();
         }
         else

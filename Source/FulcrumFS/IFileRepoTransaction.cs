@@ -23,11 +23,16 @@ namespace FulcrumFS;
 /// later. A dispose never throws.</para>
 /// <para>
 /// <b>A transaction can be used again only after a commit that succeeded,</b> which leaves it empty for its next batch, so bulk work can be committed in
-/// batches. A rollback, a dispose, the end of the repository's session and becoming lost finish it: every later add, deletion, staging and commit throws
-/// a <see cref="RepoTransactionFinishedException"/> that says why, while a rollback or a dispose of a finished transaction does nothing and does not
+/// batches. A rollback, a dispose, the end of the repository's session, becoming lost and being rolled back as idle finish it: every later add,
+/// deletion, staging and commit throws a <see cref="RepoTransactionFinishedException"/> that says why, while a rollback or a dispose of a finished transaction does nothing and does not
 /// throw. A database commit that throws does not finish the transaction: it stays staged, and the commit can be made again. A unit of work whose
 /// transaction ended with the session (<see cref="RepoTransactionEndReason.SessionEnded"/>) can be run again on a new transaction, unless the
 /// repository itself was disposed, which ends its session for good.</para>
+/// <para>
+/// <b>End every transaction.</b> A repository can also roll back a transaction that is not staged and through which no call has been made for a long
+/// time, which a transaction that the application has forgotten about comes to (<see cref="RepoTransactionEndReason.Idle"/>). A local repository does
+/// so after its <c>MaxTransactionIdleTime</c>, 24 hours by default. A call that is under way keeps the transaction from being idle, however long it takes,
+/// and a transaction that holds nothing is never idle: one through which nothing was added or deleted yet, or whose last batch was committed.</para>
 /// <para>
 /// Beginning a transaction does no work in the repository: it enters the repository at its first add, deletion or staging.</para>
 /// </remarks>

@@ -80,8 +80,9 @@ public sealed class RepoOwnerTakeTests
         (await owner.TryEnsureLockAsync(TimeSpan.Zero)).IsTakeInProgress.ShouldBeTrue();
         gate.Open();
 
-        await WaitUntilAsync(() => owner.IsLockHeld);
-        (owner.SessionCount, owner.IsTakeInProgress).ShouldBe((1, false));
+        // The lock is held a moment before the take is over.
+        await WaitUntilAsync(() => owner.IsLockHeld && !owner.IsTakeInProgress);
+        owner.SessionCount.ShouldBe(1);
         RepoOwnerTestHarness.DrainNotices(owner).ShouldHaveSingleItem().Kind.ShouldBe(RepoOwnerNoticeKind.SessionStarted);
     }
 
@@ -231,10 +232,10 @@ public sealed class RepoOwnerTakeTests
         (owner.IsTakeInProgress, owner.IsLockHeld, owner.SessionCount).ShouldBe((true, false, 0));
 
         gate.Open();
-        await WaitUntilAsync(() => owner.IsLockHeld);
+        await WaitUntilAsync(() => owner.IsLockHeld && !owner.IsTakeInProgress);
 
         // It was the open's own take, so it created the repository, and the next open finds the lock held.
-        (owner.IsTakeInProgress, owner.SessionCount).ShouldBe((false, 1));
+        owner.SessionCount.ShouldBe(1);
         h.Layout.IsRepository.ShouldBeTrue();
         await owner.OpenAsync(create: true);
     }

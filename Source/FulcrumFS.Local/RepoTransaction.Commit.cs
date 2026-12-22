@@ -148,7 +148,7 @@ internal sealed partial class RepoTransaction
             }
             finally
             {
-                _sync.Release();
+                Exit();
             }
 
             // The plan's 5.4: outside the transaction's lock, and before anything is raised. A commit with nothing in it deleted nothing.

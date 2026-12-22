@@ -17,6 +17,9 @@ namespace FulcrumFS.Journal;
 /// finished, and takes out any one file, such as that of an add that fails, in constant time. What the set reports for a file is derived from its
 /// transaction, so a file has nothing of its own to hold.</para>
 /// <para>
+/// It also counts the deletions that all transactions together hold in memory, which bounds them (see
+/// <see cref="JournalEngineOptions.TotalDeletionSpillThreshold"/>). The deletions themselves are the transactions' own.</para>
+/// <para>
 /// Nothing here is thread-safe: every member is called under the journal lock, and throws if it is not held. No member allocates once the two tables
 /// have grown to their working size.</para>
 /// </remarks>
@@ -24,6 +27,7 @@ internal sealed class JournalRegistry(LeafLock journalLock)
 {
     private readonly Dictionary<JournalTransactionId, JournalTransaction> _transactions = [];
     private readonly GroupedSet<JournalTransaction, Guid> _files = new(ReferenceEqualityComparer.Instance, null);
+    private int _heldDeletionCount;
 
     /// <summary>
     /// Gets the number of files in the set.
@@ -44,6 +48,17 @@ internal sealed class JournalRegistry(LeafLock journalLock)
         get {
             journalLock.EnsureHeld();
             return _transactions.Count;
+        }
+    }
+
+    /// <summary>
+    /// Gets the number of deletions that the transactions which are open or staged hold in memory, all together.
+    /// </summary>
+    public int HeldDeletionCount
+    {
+        get {
+            journalLock.EnsureHeld();
+            return _heldDeletionCount;
         }
     }
 
@@ -86,8 +101,34 @@ internal sealed class JournalRegistry(LeafLock journalLock)
     {
         journalLock.EnsureHeld();
 
+        foreach (var transaction in _transactions.Values)
+            ReleaseDeletions(transaction);
+
         _transactions.Clear();
         _files.Clear();
+    }
+
+    /// <summary>
+    /// Counts one more deletion that a transaction holds in memory, in the hold in which the transaction gets it.
+    /// </summary>
+    public void CountDeletion(JournalTransaction transaction)
+    {
+        journalLock.EnsureHeld();
+
+        transaction.CountedDeletions++;
+        _heldDeletionCount++;
+    }
+
+    /// <summary>
+    /// Takes the deletions of a transaction out of the count, once: in the hold in which it writes them out, or in which it is no longer open or
+    /// staged. A transaction that has none counted changes nothing.
+    /// </summary>
+    public void ReleaseDeletions(JournalTransaction transaction)
+    {
+        journalLock.EnsureHeld();
+
+        _heldDeletionCount -= transaction.CountedDeletions;
+        transaction.CountedDeletions = 0;
     }
 
     /// <summary>

@@ -18,7 +18,7 @@ public sealed class FileRepoRunResultTests
         (result.Trigger, result.StartedAt, result.Steps).ShouldBe((FileRepoRunTrigger.Scheduled, StartedAt, null));
         (result.RemovalCutoff, result.RemovalCutoffFailure, result.FilesRemoved, result.UnreadableInputFile).ShouldBe((null, null, 0, null));
         (result.FilesResolvedKept, result.FilesResolvedDeleted, result.ResolverFailure, result.OldestBlockingTransactionAge).ShouldBe((0, 0, null, null));
-        (result.RollbacksUnfinished, result.TransactionsEndedAsLost).ShouldBe((0, 0));
+        (result.RollbacksUnfinished, result.TransactionsEndedAsLost, result.TransactionsRolledBackAsIdle).ShouldBe((0, 0, 0));
         (result.DamagedLostFiles, result.UnreadableLostFiles, result.DamagedWaitingFiles, result.UnreadableWaitingFiles).ShouldBe((0, 0, 0, 0));
 
         // What the call fills in from the run's own state, which it has not done here.
@@ -43,6 +43,7 @@ public sealed class FileRepoRunResultTests
             OldestBlockingTransactionAge = TimeSpan.FromHours(6),
             RollbacksUnfinished = 7,
             EndedOverAge = 8,
+            RolledBackAsIdle = 13,
             DamagedLostFiles = 9,
             UnreadableLostFiles = 10,
             DamagedWaitingFiles = 11,
@@ -52,7 +53,7 @@ public sealed class FileRepoRunResultTests
         (result.RemovalCutoffFailure, result.FilesRemoved).ShouldBe((cutOffFailure, 3_000_000_000));
         (result.FilesResolvedKept, result.FilesResolvedDeleted, result.ResolverFailure, result.OldestBlockingTransactionAge)
             .ShouldBe((4, 5, resolverFailure, TimeSpan.FromHours(6)));
-        (result.RollbacksUnfinished, result.TransactionsEndedAsLost).ShouldBe((7, 8));
+        (result.RollbacksUnfinished, result.TransactionsEndedAsLost, result.TransactionsRolledBackAsIdle).ShouldBe((7, 8, 13));
         (result.DamagedLostFiles, result.UnreadableLostFiles, result.DamagedWaitingFiles, result.UnreadableWaitingFiles).ShouldBe((9, 10, 11, 12));
     }
 

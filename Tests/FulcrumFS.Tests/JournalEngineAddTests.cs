@@ -292,6 +292,162 @@ public sealed class JournalEngineAddTests
     }
 
     [TestMethod]
+    public async Task Deletions_ThatTakeTheTotalOfAllTransactionsPastItsThreshold_AreWrittenOutByTheTransactionThatMakesThem_AndNoOther()
+    {
+        var h = await JournalEngineTestHarness.StartedAsync(new JournalEngineOptions { DeletionSpillThreshold = 3, TotalDeletionSpillThreshold = 5 });
+        var first = await h.Main.OpenAsync(adds: 0, deletions: 3);
+        var second = await h.Main.OpenAsync(adds: 0, deletions: 2);
+        var third = h.Engine.Begin();
+
+        // At the threshold, and not past it.
+        h.Engine.HeldDeletionCount.ShouldBe(5);
+        h.Read().Lines.ShouldBeEmpty();
+
+        // The one deletion that takes the total past it is written out by the transaction that made it, although it is far below its own threshold.
+        h.Engine.Delete(third, h.CreateExistingFile()).ShouldBe(JournalDeleteResult.Recorded);
+        (third.PendingDeletionCount, third.WroteDeletionsOut, third.HasDeletions, h.Kinds(third)).ShouldBe((0, true, true, "D"));
+
+        // So is every one after it, for as long as the others hold what they do, which they are left with.
+        h.Engine.Delete(third, h.CreateExistingFile()).ShouldBe(JournalDeleteResult.Recorded);
+        h.Kinds(third).ShouldBe("DD");
+        (first.PendingDeletionCount, first.WroteDeletionsOut, second.PendingDeletionCount, second.WroteDeletionsOut).ShouldBe((3, false, 2, false));
+        h.Engine.HeldDeletionCount.ShouldBe(5);
+
+        // A transaction that holds some already writes all of its own out.
+        h.Engine.Delete(second, h.CreateExistingFile()).ShouldBe(JournalDeleteResult.Recorded);
+        (second.PendingDeletionCount, h.Kinds(second), h.Engine.HeldDeletionCount).ShouldBe((0, "DDD", 3));
+
+        // That made room, so the next deletions are held again.
+        h.Engine.Delete(third, h.CreateExistingFile()).ShouldBe(JournalDeleteResult.Recorded);
+        h.Engine.Delete(second, h.CreateExistingFile()).ShouldBe(JournalDeleteResult.Recorded);
+        (second.PendingDeletionCount, third.PendingDeletionCount, h.Engine.HeldDeletionCount).ShouldBe((1, 1, 5));
+
+        // The threshold of one transaction holds as before.
+        (await h.Engine.RollbackAsync(second)).Outcome.ShouldBe(JournalRollbackOutcome.RolledBack);
+        h.Engine.HeldDeletionCount.ShouldBe(4);
+        h.Engine.Delete(first, h.CreateExistingFile()).ShouldBe(JournalDeleteResult.Recorded);
+        (first.PendingDeletionCount, h.Kinds(first), h.Engine.HeldDeletionCount).ShouldBe((0, "DDDD", 1));
+    }
+
+    [TestMethod]
+    public async Task HeldDeletions_LeaveTheTotalOnce_HoweverTheirTransactionEnds()
+    {
+        var h = await JournalEngineTestHarness.StartedAsync();
+
+        // Staged, a transaction still holds them, for the removal at its commit, and it goes on holding them once it is committed: but then it is no
+        // longer one of the open transactions that the total is of.
+        var committed = await h.Main.StagedAsync(deletions: 2);
+        h.Engine.HeldDeletionCount.ShouldBe(2);
+        (await h.Engine.CommitAsync(committed)).Outcome.ShouldBe(JournalCommitOutcome.Committed);
+        (committed.PendingDeletionCount, h.Engine.HeldDeletionCount).ShouldBe((2, 0));
+
+        // Rolled back: not staged, with lines and with none, and staged.
+        var open = await h.Main.OpenAsync(adds: 1, deletions: 3);
+        var lineless = await h.Main.OpenAsync(adds: 0, deletions: 4);
+        var staged = await h.Main.StagedAsync(deletions: 5);
+        h.Engine.HeldDeletionCount.ShouldBe(12);
+
+        await h.Engine.RollbackAsync(open);
+        h.Engine.HeldDeletionCount.ShouldBe(9);
+        await h.Engine.RollbackAsync(lineless);
+        h.Engine.HeldDeletionCount.ShouldBe(5);
+        await h.Engine.RollbackAsync(staged);
+        h.Engine.HeldDeletionCount.ShouldBe(0);
+        new[] { open, lineless, staged }.ShouldAllBe(t => t.State == JournalTransactionState.RolledBack && t.PendingDeletionCount == 0);
+
+        // A rollback that is asked for again, and one that a run finishes, take nothing off twice.
+        var other = await h.Main.OpenAsync(adds: 0, deletions: 1);
+        await h.Engine.RollbackAsync(open);
+
+        var stuck = await h.Main.OpenAsync(adds: 1, deletions: 2);
+        h.Engine.HeldDeletionCount.ShouldBe(3);
+
+        using (await h.Host.FileLocks.LockAsync(h.Main.FilesOf(stuck)[0]))
+            (await h.Engine.RollbackAsync(stuck, cancellationToken: new CancellationToken(true))).Outcome.ShouldBe(JournalRollbackOutcome.Unfinished);
+
+        h.Engine.HeldDeletionCount.ShouldBe(1);
+        (await h.Engine.FinishRollbacksAsync()).Finished.ShouldBe(1);
+        h.Engine.HeldDeletionCount.ShouldBe(1);
+
+        // Lost, by a dispose with an outcome that is unknown and by a run. A late commit of it has them still, and takes nothing off twice.
+        var lost = await h.Main.AttemptingAsync(deletions: 2);
+        var overAge = await h.Main.StagedAsync(deletions: 3);
+        (await h.Engine.RollbackAsync(lost)).Outcome.ShouldBe(JournalRollbackOutcome.BecameLost);
+        h.Engine.HeldDeletionCount.ShouldBe(4);
+
+        h.Time.Advance(h.Options.LongestDatabaseCommit + TimeSpan.FromSeconds(1));
+        h.Engine.EndOverAgeStaged().ShouldBe(1);
+        h.Engine.HeldDeletionCount.ShouldBe(1);
+
+        (await h.Engine.CommitAsync(lost)).Outcome.ShouldBe(JournalCommitOutcome.CommittedLate);
+        h.Engine.ForgetLost([overAge.TransactionId]).ShouldBe(1);
+        (lost.PendingDeletionCount, h.Engine.HeldDeletionCount).ShouldBe((2, 1));
+
+        // Idle for too long.
+        var idle = await h.Main.OpenAsync(adds: 1, deletions: 2);
+        h.Engine.EndCall(idle);
+        h.Time.Advance(h.Options.LongestTransactionIdle + TimeSpan.FromSeconds(1));
+        h.Engine.RollBackIdle().ShouldBe(1);
+        (idle.PendingDeletionCount, h.Engine.HeldDeletionCount).ShouldBe((0, 1));
+
+        // With its session: the next session start ends every transaction in memory, and a deletion through one of an ended session is not counted.
+        h.Main.Session!.End(JournalSessionEndReason.FlushFailed);
+        h.Engine.Delete(other, h.CreateExistingFile()).ShouldBe(JournalDeleteResult.SessionEnded);
+        h.Engine.Delete(h.Engine.Begin(), h.CreateExistingFile()).ShouldBe(JournalDeleteResult.SessionEnded);
+        h.Engine.HeldDeletionCount.ShouldBe(1);
+
+        await h.Main.TakeAsync();
+        h.Engine.HeldDeletionCount.ShouldBe(0);
+        await h.Engine.RollbackAsync(other);
+        h.Engine.HeldDeletionCount.ShouldBe(0);
+    }
+
+    [TestMethod]
+    public async Task HeldDeletions_WhoseWritingOutFails_StayInTheTotal_UntilTheNextSessionStart()
+    {
+        var h = await JournalEngineTestHarness.StartedAsync(new JournalEngineOptions { TotalDeletionSpillThreshold = 1 });
+        var transaction = await h.Main.OpenAsync(adds: 0, deletions: 1);
+
+        h.Main.FailAppendsFrom(0);
+        h.Engine.Delete(transaction, h.CreateExistingFile()).ShouldBe(JournalDeleteResult.SessionEnded);
+
+        (transaction.PendingDeletionCount, transaction.WroteDeletionsOut, h.Engine.HeldDeletionCount).ShouldBe((2, false, 2));
+        h.Main.Session!.EndReason.ShouldBe(JournalSessionEndReason.AppendFailed);
+
+        await h.Main.TakeAsync();
+        h.Engine.HeldDeletionCount.ShouldBe(0);
+    }
+
+    [TestMethod]
+    public async Task HeldDeletions_OfTransactionsThatDeleteAndEndAtTheSameTime_AreCountedExactly()
+    {
+        var h = await JournalEngineTestHarness.StartedAsync(new JournalEngineOptions { DeletionSpillThreshold = 7, TotalDeletionSpillThreshold = 20 });
+        var file = h.CreateExistingFile();
+
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(worker => Task.Run(async () =>
+        {
+            for (int i = 0; i < 60; i++)
+            {
+                var transaction = h.Engine.Begin();
+
+                for (int j = 0; j < (worker + i) % 12; j++)
+                    h.Engine.Delete(transaction, file).ShouldBe(JournalDeleteResult.Recorded);
+
+                if (i % 2 is 0)
+                {
+                    await h.Engine.RollbackAsync(transaction);
+                    continue;
+                }
+
+                (await h.Engine.StageAsync(transaction)).Outcome.ShouldBe(JournalStageOutcome.Staged);
+                (await h.Engine.CommitAsync(transaction)).Outcome.ShouldBe(JournalCommitOutcome.Committed);
+            }
+        })));
+
+        (h.Engine.TransactionCount, h.Engine.HeldDeletionCount).ShouldBe((0, 0));
+    }
+
+    [TestMethod]
     public async Task IsOwnUnstagedAdd_IsTrueOnlyForAFileOfTheTransactionsOwnUnstagedBatchInALiveSession()
     {
         var h = await JournalEngineTestHarness.StartedAsync();

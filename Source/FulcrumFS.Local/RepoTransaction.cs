@@ -44,10 +44,17 @@ namespace FulcrumFS;
 /// delegate runs and nothing is written.</para>
 /// <para>
 /// <b>When it is finished.</b> A transaction object can be used again only after a commit that succeeded. A rollback, a dispose, the end of its
-/// session and becoming lost finish it: every later add, deletion and commit throws a <see cref="RepoTransactionFinishedException"/> with the
-/// reason, and a rollback or a dispose does nothing and never throws. That holds for every rollback, also one that has nothing to undo because
-/// the transaction's last batch committed. A database commit that throws does not finish it: the transaction stays staged, and the commit can be
-/// made again.</para>
+/// session, becoming lost and the rollback of an idle transaction by a run finish it: every later add, deletion and commit throws a
+/// <see cref="RepoTransactionFinishedException"/> with the reason, and a rollback or a dispose does nothing and never throws. That holds for every
+/// rollback, also one that has nothing to undo because the transaction's last batch committed. A database commit that throws does not finish it: the
+/// transaction stays staged, and the commit can be made again.</para>
+/// <para>
+/// <b>A transaction that is not staged is rolled back by a run once it has been idle for too long</b> (the plan's 5.4, decision 177): when no call has
+/// been under way for longer than <see cref="JournalEngineOptions.LongestTransactionIdle"/>. A call is under way from the moment it has the transaction's
+/// lock until it gives it up, and says so to the journal at both ends, which decides between the call and the run (see
+/// <see cref="JournalEngine.BeginCall"/>). A transaction that is not in the journal, because nothing was added or deleted through it yet
+/// or because its last batch committed, is never idle: it holds nothing that a rollback would undo, and its object can be kept for as long as its
+/// caller likes.</para>
 /// <para>
 /// <b>Threading.</b> The calls on one transaction are serialized by a lock of its own, which an add holds through its pipeline and a commit
 /// through its database commit. A call made while the database commit is running is refused before it would wait for that lock (see
@@ -241,7 +248,7 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
             }
             finally
             {
-                _sync.Release();
+                Exit();
             }
         }
         finally
@@ -296,7 +303,7 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
         }
         finally
         {
-            _sync.Release();
+            Exit();
         }
 
         // Never throws: what is queued is all a dispose raises, as for a rollback.
@@ -342,7 +349,7 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
         // Before the journal is called: a rollback finishes the transaction for its caller whatever it comes to, and also if it throws. And a
         // look from outside the transaction's lock never finds the journal's state ahead of the reason.
         //
-        // A transaction that is finished already, because its session has ended or a run ended it as lost, keeps the reason that says so. That
+        // A transaction that is finished already, because its session has ended or a run ended it as lost or idle, keeps the reason that says so. That
         // reason is noted here, as for every call that finds the transaction finished: the object stays finished after this call, also if a
         // stage then commits the staging late, which frees only a transaction that no call has ended.
         if (!wasFinished)
@@ -374,7 +381,7 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
             }
             finally
             {
-                _sync.Release();
+                Exit();
             }
         }
         finally
@@ -482,11 +489,29 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
         return _journal ??= _engine.Begin();
     }
 
-    // Takes the transaction's lock. A lock that is free is taken whatever the token says: the token cancels only the wait for another call on
-    // the transaction, so that a rollback whose token is cancelled already still ends the transaction. Taking a free lock allocates nothing.
-    private ValueTask EnterAsync(CancellationToken cancellationToken)
+    // Takes the transaction's lock and begins the call, which Exit ends. A lock that is free is taken whatever the token says: the token cancels only
+    // the wait for another call on the transaction, so that a rollback whose token is cancelled already still ends the transaction. Taking a free lock
+    // allocates nothing.
+    //
+    // From here until Exit the transaction is not idle, however long the call takes. A run that found it idle first has ended it, and the call finds it
+    // finished when it looks (see ThrowIfFinished), or does nothing if it is a rollback or a dispose.
+    private async ValueTask EnterAsync(CancellationToken cancellationToken)
     {
-        return _sync.Wait(0, CancellationToken.None) ? default : new ValueTask(_sync.WaitAsync(cancellationToken));
+        if (!_sync.Wait(0, CancellationToken.None))
+            await _sync.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        // One that is not in the journal is never idle (see the remarks of the class).
+        if (_journal is { } journal)
+            _engine.BeginCall(journal);
+    }
+
+    // MUST BE CALLED WITHIN THE TRANSACTION'S LOCK, which it gives up. Ends the call that EnterAsync began: the transaction is idle from now on.
+    private void Exit()
+    {
+        if (_journal is { } journal)
+            _engine.EndCall(journal);
+
+        _sync.Release();
     }
 
     private bool TryGetEndReason(out RepoTransactionEndReason reason)
@@ -497,7 +522,7 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
             return true;
         }
 
-        // Ended from outside: its session ended, or a run ended it as lost, under the journal lock and without a wait for this transaction's lock.
+        // Ended from outside: its session ended, or a run ended it as lost or idle, under the journal lock and without a wait for this transaction's lock.
         // A dispose of the owner ends the session for good, and from the moment it is made (decision 155): before the dispose has ended the
         // session, and for a transaction that is not in the journal, which no session start would end.
         bool isOwnerDisposed = _owner.IsDisposed;
@@ -522,11 +547,16 @@ internal sealed partial class RepoTransaction : IAsyncDisposable
     //   may have been started for it. One whose staging was not confirmed has ended with its session before any database commit could run, as
     //   a transaction that was not staged has: the call that made the staging says so itself, and this only covers a look from outside while
     //   that call is under way.
-    // - The states of a rollback come with a reason that a call has given, since the library rolls nothing back by itself.
+    // - The one rollback that the library makes by itself is a run's, of a transaction that was idle, and the journal transaction says that it was. It
+    //   stays the reason when the session ends before the rollback is finished. Every other rollback comes with a reason that a call has given.
     private static RepoTransactionEndReason? GetEndReason(JournalTransaction journal, bool isOwnerDisposed = false)
     {
         var state = journal.State;
         bool isSessionEnded = isOwnerDisposed || journal.Session is { IsEnded: true };
+
+        // After the state, which is changed once this is set.
+        if (journal.IsRolledBackAsIdle)
+            return RepoTransactionEndReason.Idle;
 
         return state switch
         {

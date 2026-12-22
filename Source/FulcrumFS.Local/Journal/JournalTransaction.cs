@@ -28,8 +28,8 @@ internal enum JournalTransactionState
 
     /// <summary>
     /// Finished: being rolled back. Its <c>U</c> line is appended, nothing references the files it added, and their groups are being removed by
-    /// the rollback that is under way, or wait for a run to try again because one of them could not be removed. The files whose groups are still
-    /// there stay in the set of files until they are gone.
+    /// the rollback that is under way, or wait for a run: to try again because one of them could not be removed, or to remove them for the first
+    /// time because the run itself rolls the transaction back. The files whose groups are still there stay in the set of files until they are gone.
     /// </summary>
     RollingBack,
 
@@ -74,10 +74,12 @@ internal enum JournalTransactionState
 /// It holds no list of the files the transaction added: those are in the owner's one set (see <see cref="JournalRegistry"/>), which a rollback
 /// takes them from.</para>
 /// <para>
-/// Threading. <see cref="State"/>, the mark, the note of an attempt and of how it ended, and the acceptance of a rollback change only under the
-/// journal lock, in <see cref="JournalEngine"/>: the report of how an attempt ended can come from a failure hook on any thread. Everything else
-/// belongs to the caller that drives the transaction, which serializes its calls: the public transaction does that with its own lock. Ending a transaction never waits for that lock, so a session start is not held up by a pipeline or by
-/// a database commit that hangs.</para>
+/// Threading. <see cref="State"/>, the mark, the note of an attempt and of how it ended, the acceptance of a rollback, the note of a call that is
+/// under way with the time that the last one ended, and the count of the deletions that the registry counts change only under the journal lock, in
+/// <see cref="JournalEngine"/>: the report of how an attempt ended can come from a failure hook on any thread. Everything else belongs to the caller
+/// that drives the transaction, which serializes its calls: the public transaction does that with its own lock. Ending a transaction never waits for
+/// that lock, so a session start is not held up by a pipeline or by a database commit that hangs. A run that rolls an idle transaction back is the one
+/// other thing that changes what belongs to the caller, and it does so only while no call is under way.</para>
 /// </remarks>
 internal sealed class JournalTransaction
 {
@@ -97,6 +99,7 @@ internal sealed class JournalTransaction
         Session = session;
         _state = state;
         BeganTimestamp = beganTimestamp;
+        IdleSince = beganTimestamp;
     }
 
     /// <summary>
@@ -177,12 +180,19 @@ internal sealed class JournalTransaction
     /// </summary>
     /// <remarks>
     /// The deletions that a staging wrote stay in memory until the transaction is over, since removal at commit works from them; only those that
-    /// were written out early, past the threshold, are dropped.
+    /// were written out early, past a threshold, are dropped, and those of a transaction that is rolled back.
     /// </remarks>
     public int PendingDeletionCount => _deletions?.Count ?? 0;
 
     /// <summary>
-    /// Gets or sets a value indicating whether deletions of the transaction were written out early, past the threshold, and dropped from memory.
+    /// Gets or sets the number of deletions that the registry counts for the transaction in the total of all transactions (see
+    /// <see cref="JournalRegistry.CountDeletion"/>): those it holds in memory, for as long as it is open or staged. Read and set under the journal
+    /// lock, by the registry.
+    /// </summary>
+    internal int CountedDeletions { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether deletions of the transaction were written out early, past a threshold, and dropped from memory.
     /// Removal at commit works from memory only, so it leaves those for a run.
     /// </summary>
     public bool WroteDeletionsOut { get; internal set; }
@@ -210,6 +220,26 @@ internal sealed class JournalTransaction
     /// alone. Read and set under the journal lock.
     /// </summary>
     internal bool IsBusy { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether a call of the caller that drives the transaction is under way. A transaction that has one is not idle,
+    /// however long the call takes. Read and set under the journal lock (see <see cref="JournalEngine.BeginCall"/>).
+    /// </summary>
+    internal bool IsInCall { get; set; }
+
+    /// <summary>
+    /// Gets or sets the monotonic time since which the transaction is idle while no call is under way: the end of the last one, or its begin before the
+    /// first. A run rolls back a transaction that is not staged and has been idle for longer than the longest idle time. Read and set under the journal
+    /// lock.
+    /// </summary>
+    internal long IdleSince { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether a run rolled the transaction back because it was idle for too long. It is set once, before the
+    /// <see cref="State"/> that says that the transaction is finished, so whoever has read that state, also outside the journal lock, reads this as it
+    /// is.
+    /// </summary>
+    internal bool IsRolledBackAsIdle { get; set; }
 
     /// <summary>
     /// Gets or sets the monotonic time at which the transaction was staged or, later, at which its last database commit attempt started. A transaction that
@@ -254,4 +284,9 @@ internal sealed class JournalTransaction
     /// Gets the deletions that are held in memory, as the lines they become.
     /// </summary>
     internal List<JournalLine> Deletions => _deletions ??= [];
+
+    /// <summary>
+    /// Drops the deletions that are held in memory, with the list that held them.
+    /// </summary>
+    internal void DropDeletions() => _deletions = null;
 }

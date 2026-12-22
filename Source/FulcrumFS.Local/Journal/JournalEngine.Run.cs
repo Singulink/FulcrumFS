@@ -1,8 +1,8 @@
 namespace FulcrumFS.Journal;
 
 /// <content>
-/// What a housekeeping run asks of the journal: the hold of its cut, the ending of staged transactions that are over age, the finishing of
-/// rollbacks, and the forgetting of lost transactions whose lost files are written. The run itself is not here.
+/// What a housekeeping run asks of the journal: the hold of its cut, the ending of staged transactions that are over age, the rollback of open ones
+/// that are idle, the finishing of rollbacks, and the forgetting of lost transactions whose lost files are written. The run itself is not here.
 /// </content>
 internal sealed partial class JournalEngine
 {
@@ -350,9 +350,74 @@ internal sealed partial class JournalEngine
     }
 
     /// <summary>
-    /// Finishes the rollbacks that are unfinished in memory, which the first step of a run does: those whose groups are not all gone, because a
-    /// group could not be removed, a file's lock was not had in time by a session start, or the rollback was cancelled. A rollback that another
-    /// thread is making at this moment is left.
+    /// Begins the rollback of every transaction that is not staged and has been idle for longer than the longest idle time, counted by the monotonic
+    /// clock from the end of its last call, which the first step of a run does before it finishes the rollbacks that are unfinished (see
+    /// <see cref="FinishRollbacksAsync"/>).
+    /// </summary>
+    /// <returns>The number of transactions that are being rolled back, or are rolled back already, by this.</returns>
+    /// <remarks>
+    /// <para>
+    /// A transaction that its caller never ends would hold its files in the set, on disk and in the journal for as long as the instance goes on. It is
+    /// rolled back as a rollback or a dispose of it would be, which is safe: it was never staged, so no database commit can have referenced its files.
+    /// A staged one is not looked at here (see <see cref="EndOverAgeStaged"/>).</para>
+    /// <para>
+    /// For each transaction, the test that it is idle and the append of its <c>U</c> are one hold of the journal lock, as is the note that a call is
+    /// under way (see <see cref="BeginCall"/>). So a call either came first, and the transaction is left, or finds the transaction finished. A
+    /// transaction with a call under way is never idle.</para>
+    /// <para>
+    /// <b>Nothing is removed here.</b> A transaction that wrote no line has nothing to undo and is rolled back at once. Every other becomes an
+    /// unfinished rollback that no thread is making, and the next part of the step removes its groups, with its ownership checks, or leaves the rest
+    /// for the next run if it cannot.</para>
+    /// </remarks>
+    public int RollBackIdle()
+    {
+        if (_session is not { } session)
+            return 0;
+
+        List<JournalTransaction>? idle = null;
+
+        using (var journal = session.EnterLock())
+        {
+            if (journal.IsEnded)
+                return 0;
+
+            foreach (var transaction in _registry.Transactions)
+            {
+                if (IsIdle(transaction))
+                    (idle ??= []).Add(transaction);
+            }
+        }
+
+        if (idle is null)
+            return 0;
+
+        int rolledBack = 0;
+
+        foreach (var transaction in idle)
+        {
+            using var journal = session.EnterLock();
+
+            // A U that cannot be appended has ended the session, and the transaction with it: the next session start rolls it back.
+            if (journal.IsEnded)
+                break;
+
+            // A call has come, or has come and gone, since the first look.
+            if (!IsIdle(transaction))
+                continue;
+
+            StepHook?.Invoke(JournalStep.IdleTested, transaction.TransactionId);
+
+            if (TryRollBackIdleLocked(session, transaction))
+                rolledBack++;
+        }
+
+        return rolledBack;
+    }
+
+    /// <summary>
+    /// Finishes the rollbacks that are unfinished in memory, which the first step of a run does: those that it began itself because their transaction
+    /// was idle (see <see cref="RollBackIdle"/>), and those whose groups are not all gone, because a group could not be removed, a file's lock was not
+    /// had in time by a session start, or the rollback was cancelled. A rollback that another thread is making at this moment is left.
     /// </summary>
     /// <param name="cancellationToken">The run's token, which cancels the waits for the locks of files. What is left stays for the next run.
     /// </param>
@@ -364,7 +429,7 @@ internal sealed partial class JournalEngine
     /// ownership is confirmed, against the session's hold, before the first group, and again before each further group unless the last
     /// confirmation is less than <see cref="JournalEngineOptions.OwnershipRecheckInterval"/> old. A check that fails ends the session, as any
     /// failed check does, and nothing more is removed. Each of these rollbacks also had its own cover when it began: its transaction was never
-    /// staged, or its <c>U</c> had its confirmed flush, or a session start read its <c>U</c> or decided it after the check that preceded its
+    /// staged, which holds for every one that a run begins, or its <c>U</c> had its confirmed flush, or a session start read its <c>U</c> or decided it after the check that preceded its
     /// carry.</para>
     /// <para>
     /// A rollback whose groups are all gone gets its <c>E</c>, in the hold in which its files leave the set and the journal forgets it.</para>
@@ -483,6 +548,41 @@ internal sealed partial class JournalEngine
     private static long GetLineLength(JournalSegment segment) => segment.Length - JournalSegment.Header.Length;
 
     private bool IsOverAge(JournalTransaction transaction) => _time.GetElapsedTime(transaction.AttemptTimestamp) > _options.LongestDatabaseCommit;
+
+    private bool IsIdle(JournalTransaction transaction)
+    {
+        return transaction is { State: JournalTransactionState.Open, IsInCall: false } &&
+            _time.GetElapsedTime(transaction.IdleSince) > _options.LongestTransactionIdle;
+    }
+
+    // Begins the rollback of a transaction that is idle, in the hold of the journal lock that the caller is in: the U line and the change in memory
+    // are one hold. Not flushed, as for every rollback of a transaction that was never staged. Returns false if the line could not be appended, in
+    // which case the session has ended in this hold and nothing has changed in memory.
+    private bool TryRollBackIdleLocked(JournalSession session, JournalTransaction transaction)
+    {
+        _lock.EnsureHeld();
+
+        if (transaction.HasLines)
+        {
+            Span<byte> line = stackalloc byte[JournalSegmentFormat.StateLineLength];
+            JournalSegmentFormat.Write(line, JournalSegmentLine.RollingBack(transaction.TransactionId));
+
+            if (!session.TryAppend(line, out _))
+                return false;
+
+            // Before the state, which is read outside the lock.
+            transaction.IsRolledBackAsIdle = true;
+            SetRollingBackLocked(transaction, isBusy: false);
+        }
+        else
+        {
+            // Nothing of it is in the journal, and it added nothing: there is nothing to undo and nothing to write.
+            transaction.IsRolledBackAsIdle = true;
+            EndLocked(transaction, JournalTransactionState.RolledBack);
+        }
+
+        return true;
+    }
 
     // Confirms for the step of a run that is finishing rollbacks that the instance owns the repository, against the session's hold, and notes
     // when the check began. Never under the journal lock: a check that fails ends the session, which enters that lock.

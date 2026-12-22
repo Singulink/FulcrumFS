@@ -180,11 +180,19 @@ internal sealed partial class JournalEngine
             return RollbackRoute.Done;
         }
 
-        // The files stay in the set, as those of a transaction that is being rolled back, until their groups are gone.
-        transaction.State = JournalTransactionState.RollingBack;
-        transaction.IsBusy = true;
-
+        SetRollingBackLocked(transaction, isBusy: true);
         return isStaged ? RollbackRoute.ConfirmAndRemove : RollbackRoute.Remove;
+    }
+
+    // Makes a transaction one that is being rolled back, in the hold of the journal lock that appended its U, which the caller is in. The files stay
+    // in the set, as those of such a transaction, until their groups are gone. Its deletions mean nothing any more, and are dropped.
+    private void SetRollingBackLocked(JournalTransaction transaction, bool isBusy)
+    {
+        _registry.ReleaseDeletions(transaction);
+
+        transaction.DropDeletions();
+        transaction.IsBusy = isBusy;
+        transaction.State = JournalTransactionState.RollingBack;
     }
 
     private async ValueTask<JournalRollbackResult> RollBackGroupsAsync(

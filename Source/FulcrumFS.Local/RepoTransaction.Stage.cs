@@ -56,7 +56,7 @@ internal sealed partial class RepoTransaction
             }
             finally
             {
-                _sync.Release();
+                Exit();
             }
         }
         finally
@@ -128,7 +128,7 @@ internal sealed partial class RepoTransaction
             }
             finally
             {
-                _sync.Release();
+                Exit();
             }
 
             // As for the other commit forms (see CommitCoreAsync): removal at commit, outside the transaction's lock and before anything is
@@ -211,7 +211,7 @@ internal sealed partial class RepoTransaction
             }
             finally
             {
-                _sync.Release();
+                Exit();
             }
         }
         finally

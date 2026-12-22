@@ -108,14 +108,24 @@ public sealed class JournalEngineResultTests
         // The longest database commit covers only the time from the start of a database commit until its outcome is final, not a whole
         // transaction.
         options.LongestDatabaseCommit.ShouldBe(TimeSpan.FromMinutes(30));
+        options.LongestTransactionIdle.ShouldBe(TimeSpan.FromHours(24));
         options.DeletionSpillThreshold.ShouldBe(1000);
+        options.TotalDeletionSpillThreshold.ShouldBe(100_000);
         options.OwnershipRecheckInterval.ShouldBe(TimeSpan.FromSeconds(1));
 
-        new JournalEngineOptions { DeletionSpillThreshold = 1, OwnershipRecheckInterval = TimeSpan.Zero, LongestDatabaseCommit = TimeSpan.FromTicks(1) }.Validate();
+        new JournalEngineOptions {
+            DeletionSpillThreshold = 1,
+            TotalDeletionSpillThreshold = 1,
+            OwnershipRecheckInterval = TimeSpan.Zero,
+            LongestDatabaseCommit = TimeSpan.FromTicks(1),
+            LongestTransactionIdle = TimeSpan.FromTicks(1),
+        }.Validate();
 
         Should.Throw<ArgumentOutOfRangeException>(() => new JournalEngineOptions { DeletionSpillThreshold = 0 }.Validate());
+        Should.Throw<ArgumentOutOfRangeException>(() => new JournalEngineOptions { TotalDeletionSpillThreshold = 0 }.Validate());
         Should.Throw<ArgumentOutOfRangeException>(() => new JournalEngineOptions { OwnershipRecheckInterval = TimeSpan.FromTicks(-1) }.Validate());
         Should.Throw<ArgumentOutOfRangeException>(() => new JournalEngineOptions { LongestDatabaseCommit = TimeSpan.Zero }.Validate());
+        Should.Throw<ArgumentOutOfRangeException>(() => new JournalEngineOptions { LongestTransactionIdle = TimeSpan.Zero }.Validate());
 
         // The engine checks what it is given.
         Should.Throw<ArgumentOutOfRangeException>(() => new JournalEngineTestHarness(new JournalEngineOptions { DeletionSpillThreshold = 0 }));

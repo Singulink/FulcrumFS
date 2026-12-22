@@ -241,8 +241,8 @@ internal enum RepoHousekeepingStep
 /// that reads the same input and does the same work again, and the result is the same as if it had not been interrupted.</para>
 /// <list type="number">
 /// <item><b>Check and finish.</b> Ownership is confirmed. The transactions that have been staged for longer than the longest database commit
-/// are ended as lost, the rollbacks that are unfinished in memory are finished, and the working directory is cleared of what this instance has
-/// not reserved.</item>
+/// are ended as lost, those that have been idle for longer than the longest idle time are rolled back, the rollbacks that are unfinished in
+/// memory are finished, and the working directory is cleared of what this instance has not reserved.</item>
 /// <item><b>Resolve,</b> if the instance has a resolver (see <see cref="IIndeterminateFileResolver"/> and <c>ResolveAsync</c>). The
 /// lost files that are old enough are resolved, each as a whole or not at all, unless a file that one lists can still come to be referenced.
 /// The answers of a resolution become a waiting file, which the same run finds below.</item>
@@ -585,21 +585,26 @@ internal sealed partial class RepoHousekeeping
         }
         finally
         {
-            // A run that resolved something has no reason for resolving nothing, wherever it stopped.
-            if (result.LostFilesResolved > 0)
-                result.ResolutionSkipped = ResolutionSkipReason.None;
+            try
+            {
+                // A run that resolved something has no reason for resolving nothing, wherever it stopped.
+                if (result.LostFilesResolved > 0)
+                    result.ResolutionSkipped = ResolutionSkipReason.None;
 
-            // Inside the steps, which a session start waits for, so that the counts of the lost files are noted in the order they were made.
-            NoteLostFileCount();
+                // Inside the steps, which a session start waits for, so that the counts of the lost files are noted in the order they were made.
+                NoteLostFileCount();
 
-            if (session is not null)
-                OnStepsLeft();
+                if (session is not null)
+                    OnStepsLeft();
 
-            EndRun();
-            linked?.Dispose();
-
-            // Last, once nothing of the run goes on: a session start and a dispose wait for this.
-            run.Dispose();
+                EndRun();
+                linked?.Dispose();
+            }
+            finally
+            {
+                // Last, once nothing of the run goes on: a session start and a dispose wait for this, whatever the end of the run threw.
+                run.Dispose();
+            }
         }
 
         return result;
@@ -641,9 +646,11 @@ internal sealed partial class RepoHousekeeping
             return GetEndedOutcome(session, result);
 
         result.EndedOverAge = _journal.EndOverAgeStaged();
+        result.RolledBackAsIdle = _journal.RollBackIdle();
 
-        // ACTS BY PATH, inside the journal: the groups of the rollbacks that are unfinished in memory are removed. The journal confirms ownership
-        // before the first group and again before each further group unless the last confirmation is younger than its recheck interval.
+        // ACTS BY PATH, inside the journal: the groups of the rollbacks that are unfinished in memory are removed, those of the idle transactions that
+        // the run has just begun to roll back included. The journal confirms ownership before the first group and again before each further group unless
+        // the last confirmation is younger than its recheck interval.
         var check = await _journal.FinishRollbacksAsync(_cancellationToken).ConfigureAwait(false);
 
         result.RollbacksFinished = check.Finished;

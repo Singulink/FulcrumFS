@@ -100,6 +100,13 @@ internal sealed class RepoRunStepsResult
     public int EndedOverAge { get; internal set; }
 
     /// <summary>
+    /// Gets or sets the number of transactions that the first step rolled back because they were not staged and had been idle for longer than the
+    /// longest idle time. A transaction with nothing in the journal is never idle. The rollback of each is also one of those that the step went on to
+    /// finish or left unfinished.
+    /// </summary>
+    public int RolledBackAsIdle { get; internal set; }
+
+    /// <summary>
     /// Gets or sets the number of unfinished rollbacks that the first step finished.
     /// </summary>
     public int RollbacksFinished { get; internal set; }

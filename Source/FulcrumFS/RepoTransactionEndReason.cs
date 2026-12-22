@@ -36,4 +36,11 @@ public enum RepoTransactionEndReason
     /// kept as indeterminate until they are resolved (see <see cref="IIndeterminateFileResolver"/>).
     /// </summary>
     Lost,
+
+    /// <summary>
+    /// The repository rolled the transaction back because no call was made through it for longer than the longest idle time that the repository allows
+    /// (<c>MaxTransactionIdleTime</c>) and it was not staged. What it added is removed. No database commit was started for the transaction, and the unit
+    /// of work can be run again on a new transaction.
+    /// </summary>
+    Idle,
 }

@@ -8,8 +8,8 @@ namespace FulcrumFS;
 /// <remarks>
 /// <para>
 /// <see cref="Reason"/> says why the transaction is finished. <see cref="RepoTransactionEndReason.SessionEnded"/> means that the unit of work can be
-/// run again on a new transaction, unless the repository was disposed; the other reasons mean that the transaction was used after a rollback, a
-/// dispose or the loss of its outcome.</para>
+/// run again on a new transaction, unless the repository was disposed, and so does <see cref="RepoTransactionEndReason.Idle"/>; the other reasons mean
+/// that the transaction was used after a rollback, a dispose or the loss of its outcome.</para>
 /// <para>
 /// When a commit throws this exception, that call did not run the database commit. A rollback and a dispose never throw it: on a finished
 /// transaction they do nothing, so that a catch block that rolls back does not hide the exception that brought it there.</para>
@@ -43,6 +43,9 @@ public sealed class RepoTransactionFinishedException : InvalidOperationException
         RepoTransactionEndReason.Lost =>
             "The transaction ended while it was staged, and whether its database commit happened is not known. Its files are kept as " +
             "indeterminate until a housekeeping run resolves them.",
+        RepoTransactionEndReason.Idle =>
+            "The transaction was rolled back because it was idle for longer than the MaxTransactionIdleTime of the repository. No database commit was " +
+            "started for it. Run the unit of work again on a new transaction.",
         _ => throw new ArgumentOutOfRangeException(nameof(reason)),
     };
 }

@@ -13,6 +13,7 @@ In development on the `format-v3` branch. This section grows as the work lands.
 
 ### New
 
+- New `MaxTransactionIdleTime` option of `FileRepoOptions`, 24 hours by default: a housekeeping run rolls back a transaction that is not staged and through which no call was made for longer, so a transaction that the application never ends does not keep its files for good. The limit makes no run due of its own, and a transaction that holds nothing is never idle. Later calls on it throw a `RepoTransactionFinishedException` whose reason is `Idle`, and `TransactionsRolledBackAsIdle` of the run's result counts them
 - New `ReplaceVariantAsync` on `IFileRepo` and `FileRepo`, which generates a variant and the variants its pipeline declares again while the old content stays readable
 - New `FileId.TryFormat` overloads, and `ISpanFormattable` and `IUtf8SpanFormattable` on `FileId`, to write an ID into a buffer without allocating
 - New `FileId.IsValidGuid` to check a GUID without creating a `FileId`

@@ -173,6 +173,43 @@ public sealed class RepoTransactionDeleteTests
     }
 
     [TestMethod]
+    public async Task Delete_PastTheTotalOfAllTransactions_WritesTheDeletionsOfThatTransactionOut_WhichARunCarriesOut()
+    {
+        await using var h = await RepoTransactionTestHarness.CreateAsync(
+            removalRule: DeletedFileRemoval.AtCommit, journal: new JournalEngineOptions { TotalDeletionSpillThreshold = 3 });
+
+        var files = Enumerable.Range(0, 6).Select(_ => new FileId(h.Repo.CreateExistingFile())).ToArray();
+        var holding = h.Begin();
+        await holding.DeleteAsync(files[0]);
+        await holding.DeleteAsync(files[1]);
+
+        // The second deletion of this transaction is the fourth of the two together.
+        var writing = h.Begin();
+        await writing.DeleteAsync(files[2]);
+        await writing.DeleteAsync(files[3]);
+
+        (holding.Journal!.PendingDeletionCount, holding.Journal.WroteDeletionsOut).ShouldBe((2, false));
+        (writing.Journal!.PendingDeletionCount, writing.Journal.WroteDeletionsOut).ShouldBe((0, true));
+        h.KindsOf(writing.Journal).ShouldBe("DD");
+
+        // What it deletes after that is held again.
+        await writing.DeleteAsync(files[4]);
+        (writing.Journal.PendingDeletionCount, h.Journal.HeldDeletionCount).ShouldBe((1, 3));
+
+        // The commit of the first removes what it deleted, as it always did. That of the second removes what it still held, and leaves the deletions
+        // that were written out for a run.
+        (await holding.CommitWithoutDatabaseAsync()).Outcome.ShouldBe(JournalCommitOutcome.Committed);
+        (await writing.CommitWithoutDatabaseAsync()).Outcome.ShouldBe(JournalCommitOutcome.Committed);
+
+        files.Select(h.HasGroup).ShouldBe([false, false, true, true, false, true]);
+        h.Journal.HeldDeletionCount.ShouldBe(0);
+
+        h.Repo.Time.Advance(TimeSpan.FromSeconds(2));
+        await h.RunAsync();
+        files.Select(h.HasGroup).ShouldBe([false, false, false, false, false, true]);
+    }
+
+    [TestMethod]
     public async Task Delete_WhoseDeletionsCannotBeWrittenOut_EndsTheSession_AndTheTransactionWithIt()
     {
         await using var h = await RepoTransactionTestHarness.CreateAsync(journal: new JournalEngineOptions { DeletionSpillThreshold = 2 });

@@ -20,10 +20,11 @@ namespace FulcrumFS;
 /// <see cref="FileRepoServiceCollectionExtensions.AddReadOnlyFileRepo"/> take.</para>
 /// <para>
 /// <b>Configuration.</b> <see cref="BaseDirectory"/>, <see cref="MinimumFormatVersion"/>, <see cref="ReadOnly"/>, <see cref="FileIdMode"/>,
-/// <see cref="HealthCheckInterval"/>, <see cref="MaxAccessWaitOrRetryTime"/>, <see cref="MaxDatabaseCommitTime"/> and <see cref="MinimumFreeSpace"/> can be
-/// bound from a configuration section. <see cref="DeletedFileRemoval"/>, <see cref="Housekeeping"/>, <see cref="IsDefiniteDatabaseCommitFailure"/> and
-/// <see cref="IndeterminateFileResolver"/> hold a delegate, a service or a choice among shapes, and are set in code: a configuration binder does not set
-/// them. A host that wants the housekeeping interval or the delay of the removal of deleted files in its configuration reads the value itself, for example
+/// <see cref="HealthCheckInterval"/>, <see cref="MaxAccessWaitOrRetryTime"/>, <see cref="MaxDatabaseCommitTime"/>, <see cref="MaxTransactionIdleTime"/>
+/// and <see cref="MinimumFreeSpace"/> can be bound from a configuration section. <see cref="DeletedFileRemoval"/>, <see cref="Housekeeping"/>,
+/// <see cref="IsDefiniteDatabaseCommitFailure"/> and <see cref="IndeterminateFileResolver"/> hold a delegate, a service or a choice among shapes, and are
+/// set in code: a configuration binder does not set them. A host that wants the housekeeping interval or the delay of the removal of deleted files in its
+/// configuration reads the value itself, for example
 /// <c>o.Housekeeping = HousekeepingSchedule.Every(configuration.GetValue&lt;TimeSpan&gt;("Files:HousekeepingInterval"))</c>.</para>
 /// <para>
 /// The configuration binding source generator does not bind <see cref="BaseDirectory"/>, whose type it does not support, and cannot create the options
@@ -384,6 +385,39 @@ public sealed class FileRepoOptions
     } = TimeSpan.FromMinutes(30);
 
     /// <summary>
+    /// Gets or sets the longest time that a transaction of the repository that is not staged can go without a call before it is rolled back. Must be
+    /// between 1 minute and 7 days. Default is 24 hours.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The limit is for a transaction that the application never ends, by mistake or because the work it was for never came back: for as long as it is
+    /// open, the files it added take up space and the repository remembers each of them. A housekeeping run that finds a transaction idle for longer than
+    /// this time rolls it back, as a dispose of the transaction would: the files it added are removed and its deletions are forgotten. Every later add,
+    /// deletion, staging and commit of it throws a <see cref="RepoTransactionFinishedException"/> whose reason is
+    /// <see cref="RepoTransactionEndReason.Idle"/>, and a rollback or a dispose does nothing. <see cref="FileRepoRunResult.TransactionsRolledBackAsIdle"/>
+    /// counts them.</para>
+    /// <para>
+    /// The time is counted from the end of the last call that was made through the transaction, whatever the call came to. It does not run while a
+    /// call is under way, however long that call takes: an add that processes a large file for hours is not idle. The limit is enforced by
+    /// housekeeping runs and by nothing else, and makes no run due of its own, so a transaction can stay open for as long as it takes until the next
+    /// run after its time has passed. In a repository that nothing else is done in, no run is due and the transaction stays open.</para>
+    /// <para>
+    /// A transaction that is staged is not subject to it: <see cref="MaxDatabaseCommitTime"/> is its limit. Neither is one that holds nothing, because
+    /// nothing was added or deleted through it yet or because its last batch was committed: a transaction object that is kept to be used again is not
+    /// ended by being kept. Set the time well above the longest pause that the application makes between two calls of one transaction, such as the
+    /// time it waits for a person to add another file. A read-only instance does not read it.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is less than 1 minute or greater than 7 days.</exception>
+    public TimeSpan MaxTransactionIdleTime {
+        get;
+        set {
+            EnsureNotFrozen();
+            CheckRange(value, TimeSpan.FromMinutes(1), TimeSpan.FromDays(7), nameof(MaxTransactionIdleTime), "1 minute and 7 days");
+            field = value;
+        }
+    } = TimeSpan.FromHours(24);
+
+    /// <summary>
     /// Gets or sets a delegate that says whether an exception thrown by a database commit of the application proves that the database did not commit.
     /// Default is <see langword="null"/>: no exception proves it.
     /// </summary>
@@ -586,14 +620,18 @@ public sealed class FileRepoOptions
     }
 
     /// <summary>
-    /// Returns the settings of the journal of the repository that the options give: the longest database commit. The settings that no option gives keep
-    /// their defaults.
+    /// Returns the settings of the journal of the repository that the options give: the longest database commit and the longest time that a transaction
+    /// can be idle. The settings that no option gives keep their defaults.
     /// </summary>
     /// <exception cref="InvalidOperationException">The options are not frozen, or are for a read-only instance, which has no journal.</exception>
     internal JournalEngineOptions ToJournalEngineOptions()
     {
         EnsureFrozenForOwner();
-        return new JournalEngineOptions { LongestDatabaseCommit = MaxDatabaseCommitTime };
+
+        return new JournalEngineOptions {
+            LongestDatabaseCommit = MaxDatabaseCommitTime,
+            LongestTransactionIdle = MaxTransactionIdleTime,
+        };
     }
 
     private static void CheckBaseDirectory(IAbsoluteDirectoryPath value, string paramName)

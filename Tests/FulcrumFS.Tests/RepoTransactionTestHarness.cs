@@ -40,7 +40,18 @@ internal sealed class RepoTransactionTestHarness : IAsyncDisposable
         var owner = repo.NewOwner(accessWait: accessWait, minimumFreeSpace: minimumFreeSpace, journal: journal, removalRule: removalRule);
 
         if (open)
-            await owner.OpenAsync(create: false);
+        {
+            // A short access wait is for a take that the test makes fail. The take of the open succeeds, and on a loaded machine it can take longer than
+            // that: the take goes on when the open times out, and is waited for with the usual wait.
+            try
+            {
+                await owner.OpenAsync(create: false);
+            }
+            catch (TimeoutException) when (accessWait is not null)
+            {
+                (await owner.TryEnsureLockAsync(RepoOwnerTestHarness.Timeout)).Status.ShouldBe(RepoLockStatus.Held);
+            }
+        }
 
         return new RepoTransactionTestHarness(repo, owner, new RepoTransactionOptions { IsDefiniteDatabaseCommitFailure = classifier });
     }
@@ -216,15 +227,18 @@ internal sealed class RepoTransactionTestHarness : IAsyncDisposable
     }
 
     // The first step of a run, made as a run makes it: inside its entry, and never asking for the lock. The transactions that have been staged
-    // for too long are ended as lost, and the rollbacks that are unfinished in memory are finished.
-    public async Task<(int EndedOverAge, JournalRollbacksResult Rollbacks)> RunFirstStepAsync()
+    // for too long are ended as lost, those that are not staged and have been idle for too long are rolled back, and the rollbacks that are
+    // unfinished in memory are finished.
+    public async Task<(int EndedOverAge, int RolledBackAsIdle, JournalRollbacksResult Rollbacks)> RunFirstStepAsync()
     {
         Owner.TryEnterRun(out var run).ShouldBe(RepoRunEntry.Entered);
 
         using (run)
         {
             int ended = Journal.EndOverAgeStaged();
-            return (ended, await Journal.FinishRollbacksAsync(run!.CancellationToken));
+            int idle = Journal.RollBackIdle();
+
+            return (ended, idle, await Journal.FinishRollbacksAsync(run!.CancellationToken));
         }
     }
 

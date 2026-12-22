@@ -13,7 +13,7 @@ var repo = new FileRepo(baseDir, RepoFormatVersion.Version2, options => {
 });
 ```
 
-<!-- TODO(format-v3): DeleteMode is replaced by the required removal rule, MarkerFileLogging is removed, and Housekeeping, MinimumFreeSpace, MaxDatabaseCommitTime, the classifier and the resolver are new; update this table -->
+<!-- TODO(format-v3): DeleteMode is replaced by the required removal rule, MarkerFileLogging is removed, and Housekeeping, MinimumFreeSpace, MaxDatabaseCommitTime, MaxTransactionIdleTime, the classifier and the resolver are new; update this table -->
 
 | Option | Default | When to change it |
 |---|---|---|

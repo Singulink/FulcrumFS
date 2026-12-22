@@ -768,8 +768,12 @@ public sealed class RepoHousekeepingResolutionTests
     [TestMethod]
     public void FinishedException_OfAReasonThatIsNotOne_Throws()
     {
-        Should.Throw<ArgumentOutOfRangeException>(() => new RepoTransactionFinishedException((RepoTransactionEndReason)4));
+        Should.Throw<ArgumentOutOfRangeException>(() => new RepoTransactionFinishedException((RepoTransactionEndReason)5));
         new RepoTransactionFinishedException(RepoTransactionEndReason.Lost).Reason.ShouldBe(RepoTransactionEndReason.Lost);
+
+        var idle = new RepoTransactionFinishedException(RepoTransactionEndReason.Idle);
+        idle.Reason.ShouldBe(RepoTransactionEndReason.Idle);
+        idle.Message.ShouldStartWith("The transaction was rolled back because it was idle for longer than the MaxTransactionIdleTime of the repository.");
     }
 
     // A crash between the move and the deletion of the lost file
