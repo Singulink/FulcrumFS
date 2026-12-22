@@ -11,19 +11,19 @@ internal sealed partial class JournalEngine
     private readonly List<WeakReference<JournalAddWatch>> _addWatches = [];
 
     /// <summary>
-    /// Takes a copy of the set of files that unfinished transactions added (see <see cref="CopyFilesTo"/>) and starts a watch of the files that are
-    /// added from then on, in one hold of the journal lock, so that a file being added is in the one or the other.
+    /// Copies the files that unfinished transactions added into the flags of an enumeration, each as <see cref="JournalFileFlags.Indeterminate"/>, and
+    /// starts a watch of the files that are added from then on, in one hold of the journal lock, so that a file being added is in the one or the other.
     /// </summary>
-    /// <param name="files">The dictionary the set is copied to.</param>
+    /// <param name="flags">The flags to add to.</param>
     /// <returns>The watch, which the caller stops with <see cref="StopWatchingAdds"/>.</returns>
-    public JournalAddWatch CopyFilesAndWatchAdds(Dictionary<Guid, JournalFileStatus> files)
+    public JournalAddWatch CopyFilesAndWatchAdds(JournalFileFlagsTable flags)
     {
         var watch = new JournalAddWatch(_lock);
         var reference = new WeakReference<JournalAddWatch>(watch);
 
         using (_lock.EnterGuard())
         {
-            _registry.CopyFilesTo(files);
+            _registry.AddFlagsTo(flags);
             _addWatches.Add(reference);
         }
 

@@ -175,7 +175,7 @@ internal sealed class RepoReadOnlyAccess
             cancellationToken.ThrowIfCancellationRequested();
             FlagsReadingHook?.Invoke(reading);
 
-            var flags = new Dictionary<Guid, JournalFileFlags>();
+            var flags = new JournalFileFlagsTable();
             IOException? failure = null;
 
             // The damage that the reader lists is left: see the remarks of the type.
@@ -199,6 +199,7 @@ internal sealed class RepoReadOnlyAccess
                 if (failure is not null)
                     ExceptionDispatchInfo.Throw(failure);
 
+                flags.Complete();
                 return new RepoFileFlags(flags);
             }
 

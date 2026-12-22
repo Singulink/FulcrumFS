@@ -241,6 +241,19 @@ internal sealed class JournalRegistry(LeafLock journalLock)
     }
 
     /// <summary>
+    /// Adds the files of the set to the flags of an enumeration. Every file in it is <see cref="JournalFileFlags.Indeterminate"/>, since the transaction
+    /// that adds it has not finished, whether it is not staged, staged, lost with no lost file yet, or being rolled back.
+    /// </summary>
+    public void AddFlagsTo(JournalFileFlagsTable flags)
+    {
+        journalLock.EnsureHeld();
+        flags.EnsureRoom(_files.ItemCount);
+
+        foreach (var fileGuid in _files.Items)
+            flags.Add(fileGuid, JournalFileFlags.Indeterminate);
+    }
+
+    /// <summary>
     /// Gets what the set reports for the files of a transaction.
     /// </summary>
     public static JournalFileStatus GetStatus(JournalTransaction transaction)

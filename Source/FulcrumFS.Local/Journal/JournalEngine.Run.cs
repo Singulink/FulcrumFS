@@ -447,8 +447,8 @@ internal sealed partial class JournalEngine
     /// ownership is confirmed, against the session's hold, before the first group, and again before each further group unless the last
     /// confirmation is less than <see cref="JournalEngineOptions.OwnershipRecheckInterval"/> old. A check that fails ends the session, as any
     /// failed check does, and nothing more is removed. Each of these rollbacks also had its own cover when it began: its transaction was never
-    /// staged, which holds for every one that a run begins, or its <c>U</c> had its confirmed flush, or a session start read its <c>U</c> or decided it after the check that preceded its
-    /// carry.</para>
+    /// staged, which holds for every one that a run begins, or its <c>U</c> had its confirmed flush, or a session start read its <c>U</c> or
+    /// decided it after the check that preceded its carry.</para>
     /// <para>
     /// A rollback whose groups are all gone gets its <c>E</c>, in the hold in which its files leave the set and the journal forgets it.</para>
     /// <para>

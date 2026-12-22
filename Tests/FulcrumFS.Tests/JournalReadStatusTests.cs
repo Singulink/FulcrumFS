@@ -229,6 +229,35 @@ public sealed class JournalReadStatusTests
         }
     }
 
+    [TestMethod]
+    [DataRow((byte)1)]
+    [DataRow((byte)0x5A)]
+    [DataRow(byte.MaxValue)]
+    public void Note_IsHeldBesideTheRest_AndTakesThePlaceOfTheOneBefore(byte note)
+    {
+        // The last second that a line can hold, and one of every state.
+        var last = new DateTime(9999, 12, 31, 23, 59, 59, DateTimeKind.Utc);
+        JournalReadStatus[] statuses =
+            [Read(A), Read(S), Read(S, C(last)), Read(U), Read(S, B(last)), Read(U, E), Read(L(last)), Read(L(_first), C(last)), Read(C(last))];
+
+        foreach (var status in statuses)
+        {
+            status.Note.ShouldBe((byte)0);
+
+            var noted = status.WithNote(note);
+            string what = status.ToString();
+
+            noted.Note.ShouldBe(note, what);
+            (noted.State, noted.Time, noted.WasLost).ShouldBe((status.State, status.Time, status.WasLost), what);
+            noted.ShouldNotBe(status, what);
+
+            noted.WithNote(0).ShouldBe(status, what);
+            noted.WithNote(0x81).Note.ShouldBe((byte)0x81, what);
+        }
+
+        Read(S, C(last)).Time.ShouldBe(last);
+    }
+
     private static JournalSegmentLine C(DateTime time) => JournalSegmentLine.Committed(_tx, time);
 
     private static JournalSegmentLine B(DateTime time) => JournalSegmentLine.RolledBackAfterReport(_tx, time);

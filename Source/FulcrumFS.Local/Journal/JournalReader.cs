@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -15,7 +16,8 @@ namespace FulcrumFS.Journal;
 /// line. The second (<see cref="TryReadLine"/>) gives every line of the input in order, each with the state that the first pass gave its
 /// transaction, so that the caller can act on a line knowing how its transaction came out, wherever in the input that was decided. The second pass
 /// gives the state lines too: a caller that copies a transaction into a carry as it is copies every line, and one that acts on files passes over
-/// the state lines (<see cref="JournalSegmentLine.IsStateLine"/>).</para>
+/// the state lines (<see cref="JournalSegmentLine.IsStateLine"/>). A caller that decides something for each transaction between the two passes notes it in
+/// the entry of the transaction (<see cref="SetNote"/>), and gets it back with each of its lines.</para>
 /// <para>
 /// <b>The length of each file is fixed when it is first read,</b> and the second pass reads no further. A segment that something still appends to
 /// is read as long as it was then, in both passes.</para>
@@ -249,6 +251,28 @@ internal sealed class JournalReader : IDisposable
 
         _fileIndex = -1;
         _pass = StatesRead;
+    }
+
+    /// <summary>
+    /// Notes a number for a transaction, which its status gives from then on (<see cref="JournalReadStatus.Note"/>): in <see cref="Transactions"/>, and with
+    /// each of its lines that the second pass gives afterwards. The number means nothing to the reader. It can be noted while <see cref="Transactions"/> is
+    /// enumerated.
+    /// </summary>
+    /// <param name="transaction">The ID of a transaction that has a line in the input.</param>
+    /// <param name="note">The number, which takes the place of one that was noted before.</param>
+    /// <exception cref="ArgumentException">The transaction has no line in the input.</exception>
+    /// <exception cref="InvalidOperationException">The first pass has not been made, or the reading did not finish.</exception>
+    public void SetNote(JournalTransactionId transaction, byte note)
+    {
+        EnsureStatesRead();
+
+        // The entry is changed where it is, which leaves the table as an enumeration of it knows it.
+        ref var status = ref CollectionsMarshal.GetValueRefOrNullRef(_transactions, transaction);
+
+        if (Unsafe.IsNullRef(ref status))
+            throw new ArgumentException("The transaction has no line in the input.", nameof(transaction));
+
+        status = status.WithNote(note);
     }
 
     /// <summary>

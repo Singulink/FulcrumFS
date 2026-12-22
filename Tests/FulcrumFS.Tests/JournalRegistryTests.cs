@@ -321,6 +321,39 @@ public sealed class JournalRegistryTests
         }
     }
 
+    [TestMethod]
+    public void Registry_AddFlagsTo_MakesEveryFileOfTheSetIndeterminate_WhateverTheStateOfItsTransaction()
+    {
+        var journalLock = new LeafLock();
+        var registry = new JournalRegistry(journalLock);
+        var flags = new JournalFileFlagsTable();
+        var files = new List<Guid>();
+        JournalTransactionState[] states =
+            [JournalTransactionState.Open, JournalTransactionState.Staged, JournalTransactionState.RollingBack, JournalTransactionState.Lost];
+
+        using (journalLock.EnterGuard())
+        {
+            foreach (var state in states)
+            {
+                var transaction = new JournalTransaction(NewId(), _session, state, beganTimestamp: 0);
+                registry.Add(transaction);
+
+                for (int i = 0; i < 3; i++)
+                {
+                    files.Add(NewFile());
+                    registry.TryAddFile(transaction, files[^1]).ShouldBeTrue();
+                }
+            }
+
+            registry.AddFlagsTo(flags);
+        }
+
+        flags.Complete();
+
+        flags.Files.ToArray().ShouldBe(files, ignoreOrder: true);
+        files.ShouldAllBe(f => flags.Get(f) == JournalFileFlags.Indeterminate);
+    }
+
     private static bool Contains(JournalRegistry registry, Guid file) => registry.TryGetFile(file, out _);
 
     private static JournalTransactionId NewId() => JournalTransactionId.Create();

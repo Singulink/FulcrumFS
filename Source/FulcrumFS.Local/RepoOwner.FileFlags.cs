@@ -95,12 +95,11 @@ internal sealed partial class RepoOwner
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, run.CancellationToken);
             FileFlagsReadingHook?.Invoke();
 
-            var unfinished = new Dictionary<Guid, JournalFileStatus>();
-            watch = Journal.CopyFilesAndWatchAdds(unfinished);
+            var flags = new JournalFileFlagsTable();
 
-            var flags = new Dictionary<Guid, JournalFileFlags>(unfinished.Count);
-            JournalFileFlagsReader.AddUnfinished(unfinished, flags);
+            watch = Journal.CopyFilesAndWatchAdds(flags);
             reader.Read(flags, linked.Token);
+            flags.Complete();
 
             // The entry's token is cancelled at once, and the linked token only once the callbacks of the entry's have run on the thread pool: a
             // reading that was cancelled while it was under way may have finished all the same, and is not used.

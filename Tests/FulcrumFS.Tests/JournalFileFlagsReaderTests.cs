@@ -126,9 +126,10 @@ public sealed class JournalFileFlagsReaderTests
         j.Input.WriteSegment(2, [.. Content(Delete(Tx(3), rolledBack), RollingBack(Tx(3))), .. "garbage\n"u8]);
 
         using var reader = new JournalFileFlagsReader(j.Directory);
-        var flags = new Dictionary<Guid, JournalFileFlags>();
+        var table = new JournalFileFlagsTable();
 
-        reader.Read(flags, TestContext.CancellationToken);
+        reader.Read(table, TestContext.CancellationToken);
+        var flags = Complete(table);
 
         // Damage can hide the S of a transaction that reads as not staged, which the next session start makes lost.
         Get(flags, notStaged, committed, rolledBack).ShouldBe([Indeterminate, Pending, None]);
@@ -194,9 +195,10 @@ public sealed class JournalFileFlagsReaderTests
         j.Input.WriteSegment(1, Committed(Tx(1), T));
 
         using var reader = new JournalFileFlagsReader(j.Directory);
-        var flags = new Dictionary<Guid, JournalFileFlags>();
+        var table = new JournalFileFlagsTable();
 
-        reader.Read(flags, TestContext.CancellationToken);
+        reader.Read(table, TestContext.CancellationToken);
+        var flags = Complete(table);
 
         Get(flags, first, second).ShouldBe([Indeterminate, Indeterminate]);
         reader.DamagedLostFiles.ShouldBe([new JournalLostFileName(Tx(1), T)]);
@@ -228,9 +230,10 @@ public sealed class JournalFileFlagsReaderTests
         j.WriteWaiting(name, Damaged(first, second));
 
         using var reader = new JournalFileFlagsReader(j.Directory);
-        var flags = new Dictionary<Guid, JournalFileFlags>();
+        var table = new JournalFileFlagsTable();
 
-        reader.Read(flags, TestContext.CancellationToken);
+        reader.Read(table, TestContext.CancellationToken);
+        var flags = Complete(table);
 
         // A run writes every line of a damaged waiting file into a lost file.
         Get(flags, first, second).ShouldBe([Indeterminate, Indeterminate]);
@@ -250,19 +253,28 @@ public sealed class JournalFileFlagsReaderTests
         j.Read(TestContext.CancellationToken).ShouldBe(new Dictionary<Guid, JournalFileFlags> { [deleted] = Pending });
     }
 
-    // The set of unfinished transactions, and the reading as a whole
+    // The reading as a whole
 
     [TestMethod]
-    public void AddUnfinished_MakesEveryFileOfTheSet_Indeterminate_WhateverTheStateOfItsTransaction()
+    public void Reading_AddsToWhatTheTableHolds()
     {
-        var phases = Enum.GetValues<JournalFilePhase>();
-        var files = phases.ToDictionary(_ => NewFile(), phase => new JournalFileStatus(Tx((int)phase + 1), phase, IsReported: false, 0));
-        var flags = new Dictionary<Guid, JournalFileFlags>();
+        var j = new Journal();
+        var (both, unfinished, deleted) = (NewFile(), NewFile(), NewFile());
 
-        JournalFileFlagsReader.AddUnfinished(files, flags);
+        j.Input.WriteSegment(1, Delete(Tx(1), both), Delete(Tx(1), deleted), Staged(Tx(1)), Committed(Tx(1), T));
 
-        flags.Count.ShouldBe(phases.Length);
-        flags.Values.ShouldAllBe(f => f == Indeterminate);
+        // The files of unfinished transactions, which the owner adds before it reads.
+        using var reader = new JournalFileFlagsReader(j.Directory);
+        var table = new JournalFileFlagsTable();
+
+        table.Add(both, Indeterminate);
+        table.Add(unfinished, Indeterminate);
+
+        reader.Read(table, TestContext.CancellationToken);
+        var flags = Complete(table);
+
+        Get(flags, both, unfinished, deleted).ShouldBe([Pending | Indeterminate, Indeterminate, Pending]);
+        flags.Count.ShouldBe(3);
     }
 
     [TestMethod]
@@ -282,7 +294,7 @@ public sealed class JournalFileFlagsReaderTests
 
         using var reader = new JournalFileFlagsReader(j.Directory);
 
-        Should.Throw<OperationCanceledException>(() => reader.Read([], new CancellationToken(canceled: true)));
+        Should.Throw<OperationCanceledException>(() => reader.Read(new JournalFileFlagsTable(), new CancellationToken(canceled: true)));
     }
 
     // A listing made before, as a read-only instance reads it
@@ -391,6 +403,18 @@ public sealed class JournalFileFlagsReaderTests
         return [.. files.Select(f => flags.GetValueOrDefault(f))];
     }
 
+    // Ends the filling of a table, and gives every file in it with its flags.
+    private static Dictionary<Guid, JournalFileFlags> Complete(JournalFileFlagsTable table)
+    {
+        table.Complete();
+        var flags = new Dictionary<Guid, JournalFileFlags>();
+
+        foreach (var file in table.Files)
+            flags.Add(file, table.Get(file));
+
+        return flags;
+    }
+
     // A journal directory as a repository has it: the segments and the carry, and the directories of the lost files and of the waiting files.
     private sealed class Journal
     {
@@ -429,24 +453,24 @@ public sealed class JournalFileFlagsReaderTests
         public Dictionary<Guid, JournalFileFlags> Read(CancellationToken cancellationToken)
         {
             using var reader = new JournalFileFlagsReader(Directory);
-            var flags = new Dictionary<Guid, JournalFileFlags>();
+            var table = new JournalFileFlagsTable();
 
-            reader.Read(flags, cancellationToken);
+            reader.Read(table, cancellationToken);
 
             reader.DamagedJournalFiles.ShouldBeEmpty();
             reader.DamagedLostFiles.ShouldBeEmpty();
             reader.DamagedWaitingFiles.ShouldBeEmpty();
 
-            return flags;
+            return Complete(table);
         }
 
         public Dictionary<Guid, JournalFileFlags> ReadListing(JournalFilesListing listing, CancellationToken cancellationToken)
         {
             using var reader = new JournalFileFlagsReader(Directory);
-            var flags = new Dictionary<Guid, JournalFileFlags>();
+            var table = new JournalFileFlagsTable();
 
-            reader.Read(flags, listing, cancellationToken);
-            return flags;
+            reader.Read(table, listing, cancellationToken);
+            return Complete(table);
         }
     }
 }

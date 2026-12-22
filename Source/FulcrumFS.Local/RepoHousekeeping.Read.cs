@@ -14,10 +14,10 @@ internal sealed partial class RepoHousekeeping
     private JournalReader? _reader;
     private JournalCarryWriter? _carry;
 
-    // The transactions that were unfinished in memory at the cut, which the hold of the cut noted, and what the run does with each
-    // transaction of its input: one small entry for each, whatever the number of its lines.
+    // The transactions that were unfinished in memory at the cut, which the hold of the cut noted, and the late commits of the input. What the run
+    // does with each transaction of its input is noted in the entry that the reader has of it (see Plan), which is the one entry that a run holds
+    // for each, whatever the number of its lines.
     private readonly HashSet<JournalTransactionId> _unfinished = [];
-    private readonly Dictionary<JournalTransactionId, Plan> _plans = [];
     private readonly List<JournalTransactionId> _lateCommits = [];
 
     // The lost files of the transactions that the run needs them of: the lost transactions of the input, whose lost file may be written
@@ -27,9 +27,10 @@ internal sealed partial class RepoHousekeeping
 
     // The files that the run writes: a lost file for each lost transaction of the input, and a waiting file for each commit date among the
     // deletions that are not released. Their lines are held up to a fixed number, whichever file they belong to, and then written out, so
-    // that a run holds a bounded number of lines however many files it writes at once.
+    // that a run holds a bounded number of lines however many files it writes at once. The file of each lost transaction is found by its ID.
     private readonly List<JournalRecordFileWriter> _files = [];
     private readonly List<LostFile> _lostFiles = [];
+    private readonly Dictionary<JournalTransactionId, int> _fileByLostTransaction = [];
     private readonly List<WaitingFile> _waitingFiles = [];
     private readonly Dictionary<DateTime, int> _waitingByDate = [];
     private PendingLine[]? _pending;
@@ -195,8 +196,8 @@ internal sealed partial class RepoHousekeeping
         var carry = _carry = JournalCarryWriter.Create(reader, _options.RecordBufferSize);
 
         ReadLines(reader, carry);
-        ReadLostFilesOfLateCommits();
-        WriteDecisions(carry);
+        ReadLostFilesOfLateCommits(reader);
+        WriteDecisions(reader, carry);
 
         StepHook?.Invoke(RepoHousekeepingStep.InputRead, null);
         return null;
@@ -415,7 +416,7 @@ internal sealed partial class RepoHousekeeping
                         break;
 
                     case JournalReadState.Committed:
-                        plan = new Plan(PlanKind.Committed, status.Time, _cutOff.IsDue(status.Time)) { CarriesCommit = status.WasLost };
+                        plan = new Plan(PlanKind.Committed, _cutOff.IsDue(status.Time)) { CarriesCommit = status.WasLost };
                         result.Committed++;
 
                         // The session may still hold it as lost, if the line of its commit is one that an instance without the lock
@@ -426,7 +427,7 @@ internal sealed partial class RepoHousekeeping
                         break;
 
                     case JournalReadState.RolledBackAfterReport:
-                        plan = new Plan(PlanKind.RolledBackAfterReport, status.Time, _cutOff.IsDue(status.Time));
+                        plan = new Plan(PlanKind.RolledBackAfterReport, _cutOff.IsDue(status.Time));
                         result.RolledBackAfterReport++;
                         break;
 
@@ -441,7 +442,7 @@ internal sealed partial class RepoHousekeeping
                         break;
 
                     case JournalReadState.LateCommit:
-                        plan = new Plan(PlanKind.LateCommit, status.Time, _cutOff.IsDue(status.Time));
+                        plan = new Plan(PlanKind.LateCommit, _cutOff.IsDue(status.Time));
                         _lateCommits.Add(id);
                         result.LateCommits++;
                         break;
@@ -457,7 +458,7 @@ internal sealed partial class RepoHousekeeping
                 }
             }
 
-            _plans.Add(id, plan);
+            reader.SetNote(id, plan.ToNote());
         }
     }
 
@@ -484,8 +485,12 @@ internal sealed partial class RepoHousekeeping
             }
         }
 
-        _lostFiles.Add(new LostFile(AddFile(), name));
-        return new Plan(PlanKind.Lost, time, false) { FileIndex = _lostFiles[^1].FileIndex };
+        int file = AddFile();
+
+        _lostFiles.Add(new LostFile(file, name));
+        _fileByLostTransaction.Add(id, file);
+
+        return new Plan(PlanKind.Lost, isReleased: false);
     }
 
     private int AddFile()
@@ -500,7 +505,7 @@ internal sealed partial class RepoHousekeeping
     {
         var result = _result;
 
-        while (reader.TryReadLine(out var line, out _))
+        while (reader.TryReadLine(out var line, out var status))
         {
             result.InputLines++;
 
@@ -514,8 +519,9 @@ internal sealed partial class RepoHousekeeping
                 continue;
             }
 
-            // The reader gives no line of a transaction of which the first pass saw none.
-            ref var plan = ref CollectionsMarshal.GetValueRefOrNullRef(_plans, line.Transaction);
+            // Every transaction of the first pass has its plan, and the reader gives no line of any other. The deletions of a transaction are in force
+            // from the time in its status: that of its C line, or of its B line.
+            var plan = Plan.FromNote(status.Note);
 
             switch (plan.Kind)
             {
@@ -533,21 +539,21 @@ internal sealed partial class RepoHousekeeping
 
                 case PlanKind.Committed:
                     if (line.Kind is JournalSegmentLineKind.Delete)
-                        AddDeletion(plan.Time, plan.IsReleased, line.FileGuid);
+                        AddDeletion(status.Time, plan.IsReleased, line.FileGuid);
 
                     break;
 
                 case PlanKind.RolledBackAfterReport:
                     if (line.Kind is JournalSegmentLineKind.Add)
-                        AddDeletion(plan.Time, plan.IsReleased, line.FileGuid);
+                        AddDeletion(status.Time, plan.IsReleased, line.FileGuid);
 
                     break;
 
                 case PlanKind.Lost:
                     if (line.Kind is JournalSegmentLineKind.Add)
-                        AddLine(plan.FileIndex, JournalLine.Add(line.FileGuid));
+                        AddLine(_fileByLostTransaction[line.Transaction], JournalLine.Add(line.FileGuid));
                     else if (line.Kind is JournalSegmentLineKind.Delete)
-                        AddLine(plan.FileIndex, JournalLine.Delete(line.FileGuid));
+                        AddLine(_fileByLostTransaction[line.Transaction], JournalLine.Delete(line.FileGuid));
 
                     break;
 
@@ -592,13 +598,14 @@ internal sealed partial class RepoHousekeeping
     // Reads the lost files of the late commits of the input as committed transactions: each deletion in them is in force from the time of the
     // C line. A lost file that was read is deleted in the consume step, and the C is copied into the carry for as long as a lost file of
     // its transaction is there, so that one that could not be deleted is not mistaken for a lost transaction again.
-    private void ReadLostFilesOfLateCommits()
+    private void ReadLostFilesOfLateCommits(JournalReader reader)
     {
         var result = _result;
 
         foreach (var id in _lateCommits)
         {
-            ref var plan = ref CollectionsMarshal.GetValueRefOrNullRef(_plans, id);
+            var status = reader.Transactions[id];
+            var plan = Plan.FromNote(status.Note);
             bool isFileLeft = false;
 
             foreach (var name in _lostListing)
@@ -615,7 +622,7 @@ internal sealed partial class RepoHousekeeping
                     continue;
                 }
 
-                switch (ReadLostFileAsCommitted(name, plan.Time, plan.IsReleased))
+                switch (ReadLostFileAsCommitted(name, status.Time, plan.IsReleased))
                 {
                     case FileReading.Read:
                         result.LostFilesReadAsCommitted++;
@@ -643,6 +650,7 @@ internal sealed partial class RepoHousekeeping
             if (isFileLeft)
             {
                 plan.CarriesCommit = true;
+                reader.SetNote(id, plan.ToNote());
                 result.LateCommitsCarried++;
             }
             else
@@ -710,17 +718,19 @@ internal sealed partial class RepoHousekeeping
 
     // The lines that the run itself decides, after the lines that it copied: a U for each transaction that it carries as a rollback and that
     // has none, and the C of each commit that is carried on account of a lost file.
-    private void WriteDecisions(JournalCarryWriter carry)
+    private void WriteDecisions(JournalReader reader, JournalCarryWriter carry)
     {
-        foreach (var (id, plan) in _plans)
+        foreach (var (id, status) in reader.Transactions)
         {
+            var plan = Plan.FromNote(status.Note);
+
             if (plan.NeedsRollbackLine)
             {
                 carry.Write(JournalSegmentLine.RollingBack(id));
             }
             else if (plan.CarriesCommit)
             {
-                carry.Write(JournalSegmentLine.Committed(id, plan.Time));
+                carry.Write(JournalSegmentLine.Committed(id, status.Time));
 
                 // The next run acts on the line: it looks for the lost files of the transaction.
                 _carryHoldsWork = true;
@@ -814,24 +824,47 @@ internal sealed partial class RepoHousekeeping
         OwnershipLost,
     }
 
-    private struct Plan(PlanKind kind, DateTime time, bool isReleased)
+    // What the run does with a transaction of its input, which fits in the number that the reader notes for a transaction (JournalReader.SetNote): the
+    // state and the time that it goes with are in the same entry.
+    private struct Plan(PlanKind kind, bool isReleased)
     {
-        public PlanKind Kind = kind;
+        private const int KindMask = 0x7;
+        private const int IsReleasedBit = 0x8;
+        private const int NeedsRollbackLineBit = 0x10;
+        private const int CarriesCommitBit = 0x20;
 
-        // The time from which the deletions of the transaction are in force: that of its C line, or of its B line.
-        public DateTime Time = time;
+        public PlanKind Kind = kind;
 
         // Whether the cut-off releases the deletions of the transaction.
         public bool IsReleased = isReleased;
-
-        // The file that the lines of a lost transaction are written to.
-        public int FileIndex;
 
         // Whether the run writes a U after the lines that it copied.
         public bool NeedsRollbackLine;
 
         // Whether the run writes the C of the transaction into the carry, for the next run to find its lost files by.
         public bool CarriesCommit;
+
+        public static Plan FromNote(byte note) => new((PlanKind)(note & KindMask), (note & IsReleasedBit) is not 0)
+        {
+            NeedsRollbackLine = (note & NeedsRollbackLineBit) is not 0,
+            CarriesCommit = (note & CarriesCommitBit) is not 0,
+        };
+
+        public readonly byte ToNote()
+        {
+            int note = (int)Kind;
+
+            if (IsReleased)
+                note |= IsReleasedBit;
+
+            if (NeedsRollbackLine)
+                note |= NeedsRollbackLineBit;
+
+            if (CarriesCommit)
+                note |= CarriesCommitBit;
+
+            return (byte)note;
+        }
     }
 
     private readonly record struct LostFile(int FileIndex, JournalLostFileName Name);

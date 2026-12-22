@@ -56,6 +56,55 @@ public sealed class JournalReaderTests
     }
 
     [TestMethod]
+    public void NoteOfATransaction_ComesWithItsStatus_AndWithEachOfItsLines()
+    {
+        var h = new JournalReaderTestHarness();
+        var lines = GetSeveralTransactions();
+        h.WriteSegment(1, lines);
+
+        using var reader = new JournalReader(h.List());
+
+        Should.Throw<InvalidOperationException>(() => reader.SetNote(Tx(1), 1));
+        reader.ReadStates();
+
+        var before = reader.Transactions.ToDictionary();
+        var notes = new Dictionary<JournalTransactionId, byte>();
+
+        // Noted while the transactions are enumerated, which gives each of them once all the same. The last is left without a note.
+        foreach (var (id, status) in reader.Transactions)
+        {
+            byte note = (byte)notes.Count;
+
+            notes.Add(id, note);
+            status.Note.ShouldBe((byte)0);
+
+            if (note > 0)
+                reader.SetNote(id, note);
+        }
+
+        notes.Keys.ShouldBe(before.Keys);
+        reader.Transactions.Keys.ShouldBe(before.Keys);
+        Should.Throw<ArgumentException>(() => reader.SetNote(Tx(99), 1));
+
+        foreach (var (id, status) in reader.Transactions)
+            status.ShouldBe(before[id].WithNote(notes[id]));
+
+        int count = 0;
+
+        while (reader.TryReadLine(out var line, out var status))
+        {
+            line.ShouldBe(lines[count++]);
+            status.ShouldBe(before[line.Transaction].WithNote(notes[line.Transaction]));
+        }
+
+        count.ShouldBe(lines.Length);
+
+        // A reader that has finished its reading goes on answering, and takes a note as well.
+        reader.SetNote(Tx(1), 200);
+        reader.Transactions[Tx(1)].ShouldBe(before[Tx(1)].WithNote(200));
+    }
+
+    [TestMethod]
     public void FileCutAtEveryOffset_IsNeverDamage_AndGivesTheLinesThatAreWhole()
     {
         var h = new JournalReaderTestHarness();
@@ -1003,6 +1052,7 @@ public sealed class JournalReaderTests
         Should.Throw<InvalidOperationException>(() => reader.LineCount);
         Should.Throw<InvalidOperationException>(() => reader.Length);
         Should.Throw<InvalidOperationException>(() => reader.Transactions);
+        Should.Throw<InvalidOperationException>(() => reader.SetNote(Tx(1), 1));
         Should.Throw<InvalidOperationException>(() => reader.GetDamagedFiles());
         Should.Throw<InvalidOperationException>(() => reader.TryReadLine(out _, out _));
     }

@@ -944,11 +944,11 @@ internal sealed partial class RepoHousekeeping
 
         // The tables of the run, which grow with the journal that it read, give back what a large one made them take.
         _unfinished.ClearAndTrim();
-        _plans.ClearAndTrim();
         _lateCommits.ClearAndTrim();
         _dayFolders.ClearAndTrim();
         _files.ClearAndTrim();
         _lostFiles.ClearAndTrim();
+        _fileByLostTransaction.ClearAndTrim();
         _waitingFiles.ClearAndTrim();
         _waitingByDate.ClearAndTrim();
         _lostListing.ClearAndTrim();

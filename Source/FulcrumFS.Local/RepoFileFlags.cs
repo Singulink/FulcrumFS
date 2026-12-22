@@ -15,7 +15,7 @@ namespace FulcrumFS;
 /// this instance alone. Once that session has ended, another instance may own the repository, and a file that it adds would be listed with no flag,
 /// which an application takes for a file that nothing is adding: the enumeration looks before it gives each entry, and stops.</para>
 /// <para>
-/// <b>Of a read-only instance</b> (<see cref="RepoFileFlags(Dictionary{Guid, JournalFileFlags})"/>) it is what the journal said when it was read
+/// <b>Of a read-only instance</b> (<see cref="RepoFileFlags(JournalFileFlagsTable)"/>) it is what the journal said when it was read
 /// without the lock, and no more: there is no session and no watch, so a file that a transaction of the owner adds afterwards has no flag, and
 /// <see cref="ThrowIfSessionEnded"/> and <see cref="Dispose"/> do nothing.</para>
 /// <para>
@@ -25,10 +25,10 @@ internal sealed class RepoFileFlags : IDisposable
 {
     private readonly JournalEngine? _journal;
     private readonly JournalSession? _session;
-    private readonly Dictionary<Guid, JournalFileFlags> _flags;
+    private readonly JournalFileFlagsTable _flags;
     private readonly JournalAddWatch? _addWatch;
 
-    internal RepoFileFlags(JournalEngine journal, JournalSession session, Dictionary<Guid, JournalFileFlags> flags, JournalAddWatch addWatch)
+    internal RepoFileFlags(JournalEngine journal, JournalSession session, JournalFileFlagsTable flags, JournalAddWatch addWatch)
     {
         _journal = journal;
         _session = session;
@@ -39,7 +39,7 @@ internal sealed class RepoFileFlags : IDisposable
     /// <summary>
     /// Initializes a new instance of the <see cref="RepoFileFlags"/> class with what a read-only instance read of the journal without the lock.
     /// </summary>
-    internal RepoFileFlags(Dictionary<Guid, JournalFileFlags> flags)
+    internal RepoFileFlags(JournalFileFlagsTable flags)
     {
         _flags = flags;
     }
@@ -47,7 +47,7 @@ internal sealed class RepoFileFlags : IDisposable
     /// <summary>
     /// Gets the number of files that the journal named with a flag when it was read.
     /// </summary>
-    public int Count => _flags.Count;
+    public int Count => _flags.Files.Length;
 
     /// <summary>
     /// Gets the flags of a file: those the journal gave it when it was read, and <see cref="JournalFileFlags.Indeterminate"/> if a transaction has added
@@ -56,7 +56,7 @@ internal sealed class RepoFileFlags : IDisposable
     /// <exception cref="OutOfMemoryException">A file added since could not be noted for want of memory (see <see cref="JournalAddWatch"/>).</exception>
     public JournalFileFlags Get(Guid fileGuid)
     {
-        _flags.TryGetValue(fileGuid, out var flags);
+        var flags = _flags.Get(fileGuid);
 
         if ((flags & JournalFileFlags.Indeterminate) is 0 && _addWatch?.Contains(fileGuid) is true)
             flags |= JournalFileFlags.Indeterminate;
