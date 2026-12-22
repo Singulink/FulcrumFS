@@ -176,6 +176,24 @@ internal sealed partial class JournalEngine
     public int TakeLateCommitsFailed() => Interlocked.Exchange(ref _lateCommitsFailed, 0);
 
     /// <summary>
+    /// Gives back the memory that a peak made the tables of the engine take, if they hold far less now. A run calls this at its end.
+    /// </summary>
+    /// <remarks>
+    /// The tables are those of the transactions that are not finished, the files that they added, and what is noted of the transactions that this
+    /// session made lost and of late commits. They shrink as transactions finish, which gives nothing back by itself. The trim is one hold of the
+    /// journal lock, for the time it takes to copy what is left in them.
+    /// </remarks>
+    public void TrimAfterPeak()
+    {
+        using (_lock.EnterGuard())
+        {
+            _registry.TrimAfterPeak();
+            _lostSince.TrimAfterPeak();
+            _lateCommits.TrimAfterPeak();
+        }
+    }
+
+    /// <summary>
     /// Notes the day folders of the waiting files by their dates, of which nothing more is known: each may hold a file of any time of its
     /// date. A session start does this once it has listed them, and whatever writes a waiting file between two runs does it for the folders
     /// that are there then.

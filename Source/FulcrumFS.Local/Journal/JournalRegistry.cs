@@ -21,7 +21,7 @@ namespace FulcrumFS.Journal;
 /// <see cref="JournalEngineOptions.TotalDeletionSpillThreshold"/>). The deletions themselves are the transactions' own.</para>
 /// <para>
 /// Nothing here is thread-safe: every member is called under the journal lock, and throws if it is not held. No member allocates once the two tables
-/// have grown to their working size.</para>
+/// have grown to their working size, but for <see cref="TrimAfterPeak"/>, which gives back what they hold far beyond it.</para>
 /// </remarks>
 internal sealed class JournalRegistry(LeafLock journalLock)
 {
@@ -95,7 +95,7 @@ internal sealed class JournalRegistry(LeafLock journalLock)
     }
 
     /// <summary>
-    /// Forgets every transaction and empties the set.
+    /// Forgets every transaction and empties the set, and gives back the memory that a peak made them take.
     /// </summary>
     public void Clear()
     {
@@ -104,8 +104,20 @@ internal sealed class JournalRegistry(LeafLock journalLock)
         foreach (var transaction in _transactions.Values)
             ReleaseDeletions(transaction);
 
-        _transactions.Clear();
-        _files.Clear();
+        _transactions.ClearAndTrim();
+        _files.ClearAndTrim();
+    }
+
+    /// <summary>
+    /// Gives back the memory that a peak made the two tables take, if they hold far less now. A run calls this at its end, and nothing that ends a
+    /// transaction does: a trim copies what the tables hold.
+    /// </summary>
+    public void TrimAfterPeak()
+    {
+        journalLock.EnsureHeld();
+
+        _transactions.TrimAfterPeak();
+        _files.TrimAfterPeak();
     }
 
     /// <summary>

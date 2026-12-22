@@ -86,6 +86,16 @@ internal sealed class RepoUnresolvedFiles
     }
 
     /// <summary>
+    /// Empties the map once the run is done with it, and gives back the memory that a large one took.
+    /// </summary>
+    public void ClearAndTrim()
+    {
+        _lostFiles.ClearAndTrim();
+        _first.ClearAndTrim();
+        _entries.ClearAndTrim();
+    }
+
+    /// <summary>
     /// A lost file in the map, with what the run found out about it.
     /// </summary>
     public struct LostFile(JournalLostFileName name)

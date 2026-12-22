@@ -102,6 +102,9 @@ internal sealed class RepoTempDirectory
         int left = 0;
         isCutShort = false;
 
+        lock (_sync)
+            _reserved.TrimAfterPeak();
+
         try
         {
             Directory.Create();

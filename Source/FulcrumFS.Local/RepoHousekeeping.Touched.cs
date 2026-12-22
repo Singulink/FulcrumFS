@@ -263,8 +263,8 @@ internal sealed partial class RepoHousekeeping
 
     private void EndTouchedGroups()
     {
-        _touches.Clear();
-        _touchesSettled.Clear();
+        _touches.ClearAndTrim();
+        _touchesSettled.ClearAndTrim();
         _hasListedTouches = false;
     }
 }

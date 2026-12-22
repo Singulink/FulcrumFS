@@ -1270,10 +1270,11 @@ internal sealed partial class RepoHousekeeping
     // Ends what the resolution and the map hold for the run.
     private void EndResolutionWork()
     {
-        _lostAll.Clear();
-        _map.Clear();
-        _adding.Clear();
-        _groupNames.Clear();
+        _lostAll.ClearAndTrim();
+        _map.ClearAndTrim();
+        _adding.ClearAndTrim();
+        _groupNames.ClearAndTrim();
+        _blockFiles.ClearAndTrim();
 
         if (_answerLines is { } lines)
         {
@@ -1304,10 +1305,15 @@ internal sealed partial class RepoHousekeeping
         _lostCountedAt = default;
         _hasLostCount = false;
         _lostChangesAtCount = 0;
-        _lostFlaggedNow.Clear();
+        _lostFlaggedNow.ClearAndTrim();
         _hasListedLostForMap = false;
-        _lostCountedAsUnreadable.Clear();
-        _lostCountedAsDamaged.Clear();
+        _lostCountedAsUnreadable.ClearAndTrim();
+        _lostCountedAsDamaged.ClearAndTrim();
+
+        // These are kept for the session.
+        _lostFlagged.TrimAfterPeak();
+        _lostResolverFailed.TrimAfterPeak();
+        _lostResolvedNotDeleted.TrimAfterPeak();
     }
 
     // What a resolution has come to so far: the answers of the resolver, and the files that it decided without a question.

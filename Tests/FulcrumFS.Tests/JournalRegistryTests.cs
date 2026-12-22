@@ -228,6 +228,49 @@ public sealed class JournalRegistryTests
     }
 
     [TestMethod]
+    public void Registry_TrimmedAfterAPeak_KeepsWhatItHolds()
+    {
+        const int Count = 10_000;
+
+        var journalLock = new LeafLock();
+        var registry = new JournalRegistry(journalLock);
+        var records = Enumerable.Range(0, Count).Select(_ => NewRecord()).ToList();
+        var files = Enumerable.Range(0, Count).Select(_ => NewFile()).ToList();
+
+        using (journalLock.EnterGuard())
+        {
+            for (int i = 0; i < Count; i++)
+            {
+                registry.Add(records[i]);
+                registry.TryAddFile(records[i], files[i]).ShouldBeTrue();
+                registry.CountDeletion(records[i]);
+            }
+
+            for (int i = 1; i < Count; i++)
+            {
+                registry.RemoveFiles(records[i]);
+                registry.ReleaseDeletions(records[i]);
+                registry.Remove(records[i]).ShouldBeTrue();
+            }
+
+            registry.TrimAfterPeak();
+
+            registry.TransactionCount.ShouldBe(1);
+            registry.FileCount.ShouldBe(1);
+            registry.HeldDeletionCount.ShouldBe(1);
+            registry.TryGet(records[0].TransactionId, out var found).ShouldBeTrue();
+            found.ShouldBeSameAs(records[0]);
+            registry.TryGetFile(files[0], out var owner).ShouldBeTrue();
+            owner.ShouldBeSameAs(records[0]);
+
+            // It takes what comes after the peak as before.
+            registry.Add(records[1]);
+            registry.TryAddFile(records[1], files[1]).ShouldBeTrue();
+            registry.GetFileCount(records[1]).ShouldBe(1);
+        }
+    }
+
+    [TestMethod]
     public void Registry_CopyFilesTo_GivesEachFileTheStateOfItsTransaction()
     {
         var journalLock = new LeafLock();

@@ -941,32 +941,40 @@ internal sealed partial class RepoHousekeeping
         _spoolFile = null;
 
         _listing = null;
-        _unfinished.Clear();
-        _plans.Clear();
-        _lateCommits.Clear();
-        _dayFolders.Clear();
-        _files.Clear();
-        _lostFiles.Clear();
-        _waitingFiles.Clear();
-        _waitingByDate.Clear();
-        _lostListing.Clear();
-        _interesting.Clear();
-        _days.Clear();
-        _aheadDays.Clear();
-        _heldDays.Clear();
-        _filedInto.Clear();
-        _dayListing.Clear();
-        _openedDays.Clear();
-        _carriedFiles.Clear();
-        _forgetLost.Clear();
-        _madeLost.Clear();
-        _rollbacks.Clear();
-        _rollbackFiles.Clear();
-        _waitingToDelete.Clear();
-        _lostToDelete.Clear();
-        _stuckFound.Clear();
-        _lateCommitsSettled.Clear();
-        _lateCommitsWithFilesLeft.Clear();
+
+        // The tables of the run, which grow with the journal that it read, give back what a large one made them take.
+        _unfinished.ClearAndTrim();
+        _plans.ClearAndTrim();
+        _lateCommits.ClearAndTrim();
+        _dayFolders.ClearAndTrim();
+        _files.ClearAndTrim();
+        _lostFiles.ClearAndTrim();
+        _waitingFiles.ClearAndTrim();
+        _waitingByDate.ClearAndTrim();
+        _lostListing.ClearAndTrim();
+        _interesting.ClearAndTrim();
+        _days.ClearAndTrim();
+        _aheadDays.ClearAndTrim();
+        _heldDays.ClearAndTrim();
+        _filedInto.ClearAndTrim();
+        _dayListing.ClearAndTrim();
+        _openedDays.ClearAndTrim();
+        _carriedFiles.ClearAndTrim();
+        _forgetLost.ClearAndTrim();
+        _madeLost.ClearAndTrim();
+        _rollbacks.ClearAndTrim();
+        _rollbackFiles.ClearAndTrim();
+        _waitingToDelete.ClearAndTrim();
+        _lostToDelete.ClearAndTrim();
+        _stuckFound.ClearAndTrim();
+        _lateCommitsSettled.ClearAndTrim();
+        _lateCommitsWithFilesLeft.ClearAndTrim();
+
+        // What is kept from run to run shrinks by itself, and gives back in the same way what it no longer needs. The table of stuck groups that the last
+        // deletion step left aside holds nothing that is read again.
+        _stuckNext.ClearAndTrim();
+        _waitingLeftAfterActing.TrimAfterPeak();
+        _lostLeftAfterActing.TrimAfterPeak();
 
         _carriedDeletions = 0;
         _carryHoldsWork = false;
@@ -983,5 +991,6 @@ internal sealed partial class RepoHousekeeping
         _session = null!;
 
         EndTouchedGroups();
+        _journal.TrimAfterPeak();
     }
 }

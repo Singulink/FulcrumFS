@@ -346,8 +346,8 @@ internal sealed partial class JournalEngine
 
             // Everything else in memory belonged to the session before. A transaction that is still lost is measured from the time of its line
             // from here on. The line of a late commit that no run has acted on is in the input, and is noted again from the reading.
-            _lostSince.Clear();
-            _lateCommits.Clear();
+            _lostSince.ClearAndTrim();
+            _lateCommits.ClearAndTrim();
         }
 
         result = result with { Abandoned = abandoned, Lost = lost };
