@@ -176,8 +176,8 @@ public interface IFileRepoTransaction : IAsyncDisposable
     /// <exception cref="InvalidOperationException">The database commit of the transaction is running already, or the transaction has a stage open (see
     /// <see cref="StageAsync(CancellationToken)"/>), whose staging is ended through the stage. The database commit was not run.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="databaseCommit"/> is <see langword="null"/>.</exception>
-    /// <exception cref="OperationCanceledException">The token was cancelled before the database commit was called. The database commit was not run,
-    /// and the transaction is as it was.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled before the database commit was called. The database commit was not run.
+    /// The transaction is as it was, or is staged if the cancellation was seen after the staging: it can be committed again or rolled back.</exception>
     Task CommitAsync(Func<CancellationToken, Task> databaseCommit, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -197,8 +197,8 @@ public interface IFileRepoTransaction : IAsyncDisposable
     /// <exception cref="InvalidOperationException">The database commit of the transaction is running already, or the transaction has a stage open. The
     /// database commit was not run.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="databaseCommit"/> is <see langword="null"/>.</exception>
-    /// <exception cref="OperationCanceledException">The token was cancelled before the database commit was called. The database commit was not run,
-    /// and the transaction is as it was.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled before the database commit was called. The database commit was not run.
+    /// The transaction is as it was, or is staged if the cancellation was seen after the staging: it can be committed again or rolled back.</exception>
     Task CommitAsync<TState>(TState state, Func<TState, CancellationToken, Task> databaseCommit, CancellationToken cancellationToken = default);
 
     /// <summary>
