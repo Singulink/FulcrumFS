@@ -41,8 +41,7 @@ internal static class JournalTestSupport
     // is a failure that says nothing about what is in the directory. A look that answers "no" to everything it cannot see takes a group in such a
     // directory for one that is not there.
     //
-    // A process that the denial does not hold for cannot be put in this state: root on Unix, and some elevated processes on Windows, that of a
-    // hosted CI runner among them. A test that needs the state is inconclusive there.
+    // A process that the denial does not hold for cannot be put in this state, as root on Unix. A test that needs the state is inconclusive there.
     public static IDisposable DenyAccess(IAbsoluteDirectoryPath directory)
     {
         string path = directory.PathExport;
@@ -65,7 +64,7 @@ internal static class JournalTestSupport
             return restorer;
 
         restorer.Dispose();
-        throw new AssertInconclusiveException($"This process can still look into {reachable} after the access to it is denied: its privileges override the denial.");
+        throw new AssertInconclusiveException($"This process can still look into {reachable} after the access to it is denied.");
     }
 
     private static bool CanBeLookedInto(string path)
@@ -93,6 +92,9 @@ internal static class JournalTestSupport
     }
 
     // The rights are denied by name, and not all of them: the rights to read and to change the permissions stay, so that they can be given back.
+    //
+    // They are denied on the directory and on everything in it, each by a rule of its own. A rule that what is in the directory would only inherit
+    // does not reach what is already there everywhere: on a hosted CI runner the directory was denied and the directories in it were not.
     [SupportedOSPlatform("windows")]
     private static WindowsAccessRestorer DenyAccessOnWindows(string path)
     {
@@ -100,20 +102,27 @@ internal static class JournalTestSupport
             FileSystemRights.ListDirectory | FileSystemRights.ReadAttributes | FileSystemRights.ReadExtendedAttributes | FileSystemRights.Traverse |
             FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles;
 
-        var info = new DirectoryInfo(path);
+        var rule = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, Denied, AccessControlType.Deny);
+        var directory = new DirectoryInfo(path);
 
-        var rule = new FileSystemAccessRule(
-            WindowsIdentity.GetCurrent().User!,
-            Denied,
-            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-            PropagationFlags.None,
-            AccessControlType.Deny);
+        // What is deepest comes first and the directory last: once a directory is denied, what is in it cannot be listed.
+        List<FileSystemInfo> entries =
+            [.. directory.EnumerateFileSystemInfos("*", SearchOption.AllDirectories).OrderByDescending(e => e.FullName.Length), directory];
 
-        var security = info.GetAccessControl();
-        security.AddAccessRule(rule);
-        info.SetAccessControl(security);
+        var restorer = new WindowsAccessRestorer(entries, rule);
 
-        return new WindowsAccessRestorer(info, rule);
+        try
+        {
+            foreach (var entry in entries)
+                WindowsAccessRestorer.Change(entry, rule, deny: true);
+        }
+        catch
+        {
+            restorer.Dispose();
+            throw;
+        }
+
+        return restorer;
     }
 
     private sealed class UnixModeRestorer(string path, UnixFileMode mode) : IDisposable
@@ -126,13 +135,38 @@ internal static class JournalTestSupport
     }
 
     [SupportedOSPlatform("windows")]
-    private sealed class WindowsAccessRestorer(DirectoryInfo directory, FileSystemAccessRule rule) : IDisposable
+    private sealed class WindowsAccessRestorer(List<FileSystemInfo> entries, FileSystemAccessRule rule) : IDisposable
     {
+        public static void Change(FileSystemInfo entry, FileSystemAccessRule rule, bool deny)
+        {
+            if (entry is DirectoryInfo directory)
+            {
+                var security = directory.GetAccessControl();
+                _ = deny ? security.ModifyAccessRule(AccessControlModification.Add, rule, out _) : security.RemoveAccessRule(rule);
+                directory.SetAccessControl(security);
+            }
+            else if (entry is FileInfo file)
+            {
+                var security = file.GetAccessControl();
+                _ = deny ? security.ModifyAccessRule(AccessControlModification.Add, rule, out _) : security.RemoveAccessRule(rule);
+                file.SetAccessControl(security);
+            }
+        }
+
+        // The directory first, and what is in it from the top down: the other way around from the denial.
         public void Dispose()
         {
-            var security = directory.GetAccessControl();
-            security.RemoveAccessRule(rule);
-            directory.SetAccessControl(security);
+            for (int i = entries.Count - 1; i >= 0; i--)
+            {
+                try
+                {
+                    Change(entries[i], rule, deny: false);
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    // Removed or moved by the test since.
+                }
+            }
         }
     }
 }
