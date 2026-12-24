@@ -196,6 +196,10 @@ jobs:
       run: dotnet test Tests/FulcrumFS.Videos.Tests/FulcrumFS.Videos.Tests.csproj --configuration Release --no-build --verbosity normal
       env:
         FFMPEG_BINARIES_PATH: ${{ github.workspace }}/Binaries
+    - name: Stuck tests report
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: if [ -f "$RUNNER_TEMP/fulcrumfs-stuck-tests.log" ]; then cat "$RUNNER_TEMP/fulcrumfs-stuck-tests.log"; else echo "No test ran for long enough to be reported."; fi
     - name: Hardware acceleration failures report
       if: ${{ matrix.hwaccel-mode != 'none' && !cancelled() }}
       shell: bash

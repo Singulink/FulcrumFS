@@ -689,21 +689,29 @@ partial class Tests
                 $"Expected '{frameDescription}' to have an SSIM similarity of at least {minSimilarity} to the reference frame (actual was {similarity})"));
     }
 
-#if CUSTOM_HWACCEL_MODE
     [TestInitialize]
-    public void SetCaseNameForHWAccelStats()
+    public void EnterTest()
     {
+        StuckTestWatchdog.Enter(TestContext);
+
+#if CUSTOM_HWACCEL_MODE
         // Set the test case name for HWAccel stats reporting:
         VideoProcessor.SetHWAccelTestCase(TestContext.TestDisplayName ?? TestContext.TestName);
+#endif
     }
 
     [TestCleanup]
-    public void UnsetCaseNameForHWAccelStats()
+    public void ExitTest()
     {
+        StuckTestWatchdog.Exit(TestContext);
+
+#if CUSTOM_HWACCEL_MODE
         // Unset the test case name for HWAccel stats reporting:
         VideoProcessor.SetHWAccelTestCase(null);
+#endif
     }
 
+#if CUSTOM_HWACCEL_MODE
     [AssemblyCleanup]
     public static void WriteHWAccelStats()
     {
