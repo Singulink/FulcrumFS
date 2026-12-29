@@ -32,7 +32,7 @@ public sealed class FFprobeUtilsTests
     internal async Task ValidateReading(string file, FFprobeUtils.VideoFileInfo expectedInfo)
     {
         var actualInfo = await FFprobeUtils.GetVideoFileAsync(_videosDir.CombineFile(file), TestContext.CancellationToken);
-        actualInfo = WithExpectedDurationsWhereClose(actualInfo, expectedInfo);
+        actualInfo = WithExpectedValuesWhereFFmpegBuildsDiffer(actualInfo, expectedInfo);
         actualInfo.FormatName.ShouldBe(expectedInfo.FormatName);
         if (actualInfo.FormatName != expectedInfo.FormatName ||
             actualInfo.Duration != expectedInfo.Duration ||
@@ -46,7 +46,7 @@ public sealed class FFprobeUtilsTests
         }
     }
 
-    private static FFprobeUtils.VideoFileInfo WithExpectedDurationsWhereClose(FFprobeUtils.VideoFileInfo actual, FFprobeUtils.VideoFileInfo expected)
+    private static FFprobeUtils.VideoFileInfo WithExpectedValuesWhereFFmpegBuildsDiffer(FFprobeUtils.VideoFileInfo actual, FFprobeUtils.VideoFileInfo expected)
     {
         var streams = actual.Streams;
 
@@ -58,7 +58,12 @@ public sealed class FFprobeUtilsTests
             {
                 builder[i] = (builder[i], expected.Streams[i]) switch
                 {
-                    (FFprobeUtils.VideoStreamInfo a, FFprobeUtils.VideoStreamInfo e) => a with { Duration = ExpectedIfClose(a.Duration, e.Duration) },
+                    // FFmpeg 9.1 reports no profile for an H.266 stream and later builds do, so one that is reported where none is expected is accepted.
+                    (FFprobeUtils.VideoStreamInfo a, FFprobeUtils.VideoStreamInfo e) => a with
+                    {
+                        Duration = ExpectedIfClose(a.Duration, e.Duration),
+                        ProfileName = e.ProfileName is null && e.CodecName == VideoCodec.VVC.Name ? null : a.ProfileName,
+                    },
                     (FFprobeUtils.AudioStreamInfo a, FFprobeUtils.AudioStreamInfo e) => a with { Duration = ExpectedIfClose(a.Duration, e.Duration) },
                     var (a, _) => a,
                 };
@@ -821,7 +826,7 @@ public sealed class FFprobeUtilsTests
                 new FFprobeUtils.VideoStreamInfo(
                     CodecName: VideoCodec.VVC.Name,
                     CodecTagString: "vvc1",
-                    ProfileName: null, // FFmpeg does not seem to report a profile for H.266 streams yet
+                    ProfileName: null, // FFmpeg 9.1 reports no profile for H.266 streams; one that a later build reports is accepted
                     Language: "und",
                     IsAttachedPic: false,
                     IsTimedThumbnails: false,
