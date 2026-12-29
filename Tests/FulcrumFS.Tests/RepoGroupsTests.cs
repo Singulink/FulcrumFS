@@ -518,8 +518,8 @@ public sealed class RepoGroupsTests
         using var variant = temp.Reserve(file.Guid);
         using var again = temp.Reserve(file.Guid);
 
-        // The name says which file the entry is for and nothing else: the working directory of a variant is named like that of a main file, so that
-        // no variant ID, which can be as long as 218 characters, makes a name that a file system refuses.
+        // The name says the ID that the entry was reserved with and nothing else: the working directory of a variant is named like any other, so that no
+        // variant ID, which can be as long as 218 characters, makes a name that a file system refuses.
         main.Path.ParentDirectory!.PathExport.ShouldBe(h.Layout.TempDirectory.PathExport);
 
         foreach (var entry in new[] { main, variant, again })

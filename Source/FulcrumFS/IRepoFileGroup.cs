@@ -35,8 +35,9 @@ public interface IRepoFileGroup
     /// Gets each variant alias in the group whose source data file is missing, or an empty list in a healthy repository.
     /// </summary>
     /// <remarks>
-    /// A dangling alias is corruption, and each one found is also reported through <see cref="IReadOnlyFileRepo.CorruptionDetected"/>. Fetching such a variant by its
-    /// ID throws <see cref="DanglingAliasException"/>, and adding a variant with its ID replaces it.
+    /// A dangling alias is corruption. Fetching such a variant by its ID throws <see cref="DanglingAliasException"/>, and adding a variant with its ID
+    /// replaces it. An implementation may also report each one to whoever hosts the repository, as the local one does through its
+    /// <c>CorruptionDetected</c> event.
     /// </remarks>
     IReadOnlyList<DanglingAliasInfo> DanglingAliases { get; }
 }

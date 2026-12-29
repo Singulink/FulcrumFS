@@ -361,7 +361,7 @@ public sealed class Tests
         source.Position = 0;
 
         await using var context = new FileProcessingContext(
-            FileId.CreateSecure(), null, workDir, source, ".bmp", leaveOpen: false, TestContext.CancellationToken);
+            null, workDir, source, ".bmp", leaveOpen: false, TestContext.CancellationToken);
         await processor.ToPipeline().ExecuteAsync(context, progressCallback: null, knownRepoFileSource: false, isMainPipeline: true);
 
         var result = await context.GetSourceAsSeekableStreamAsync(preferInMemory: false, maxInMemoryCopySize: 0);

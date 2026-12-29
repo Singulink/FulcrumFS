@@ -5,17 +5,21 @@ namespace FulcrumFS;
 /// </content>
 public sealed partial class FileRepo
 {
-    /// <inheritdoc/>
+    /// <summary>
+    /// Occurs when the repository finds corruption: damage in a file group, such as a variant alias whose source data file is missing, or damage in a
+    /// file of the repository's journal.
+    /// </summary>
     /// <remarks>
     /// <para>
     /// The handler receives the repository and a <see cref="RepoCorruptionInfo"/> that describes the damage: damage in a file group, with its file ID,
-    /// or damage in a file of the repository's journal, with the path of that file and no file ID.</para>
+    /// or damage in a file of the repository's journal, with the path of that file and no file ID. It is raised for each piece of damage that is found,
+    /// in addition to whatever the operation that found it does about it, so that monitoring and repair tooling can observe it.</para>
     /// <para>
-    /// Damage that a fetch, an open of a file or a variant operation found itself is that call's own event: it is raised at the end of the call, and an
-    /// exception that a handler throws comes out of the call and undoes nothing, unless the call fails and throws its own exception. Damage that the
-    /// repository's own work found, such as a housekeeping run, the open of the repository or the removal of the files that a commit deleted, is raised
-    /// by the next operation that finishes, and what a handler throws for it is listed in the result of the next housekeeping run (see
-    /// <see cref="FileRepoRunResult.EventHandlerExceptions"/>).</para>
+    /// <b>It is raised only after the work that found the damage is done.</b> Damage that a fetch, an open of a file or a variant operation found itself
+    /// is that call's own event: it is raised at the end of the call, and an exception that a handler throws comes out of the call and undoes nothing,
+    /// unless the call fails and throws its own exception. Damage that the repository's own work found, such as a housekeeping run, the open of the
+    /// repository or the removal of the files that a commit deleted, is raised by the next operation that finishes, and what a handler throws for it is
+    /// listed in the result of the next housekeeping run (see <see cref="FileRepoRunResult.EventHandlerExceptions"/>).</para>
     /// <para>
     /// Every subscriber is called, one by one, whatever the others throw. Several exceptions come out as one <see cref="AggregateException"/>, and a single
     /// one as itself.</para>
@@ -24,7 +28,7 @@ public sealed partial class FileRepo
     /// end of that call. What a handler throws comes out of the call, and is dropped when the call fails, since a read-only instance has no housekeeping
     /// run to list it in. Damage in the repository's records is the owner's to report, and the enumeration of a read-only instance reports none.</para>
     /// </remarks>
-    public event RepoEventHandler<IReadOnlyFileRepo, RepoCorruptionInfo>? CorruptionDetected;
+    public event RepoEventHandler<FileRepo, RepoCorruptionInfo>? CorruptionDetected;
 
     /// <inheritdoc/>
     /// <remarks>
@@ -101,7 +105,7 @@ public sealed partial class FileRepo
     public event RepoEventHandler<FileRepo, FileRepoRunResult>? HousekeepingRunCompleted;
 
     // The subscribers of each event, for the owner's events, which call each subscriber on its own.
-    internal RepoEventHandler<IReadOnlyFileRepo, RepoCorruptionInfo>? CorruptionDetectedHandler => CorruptionDetected;
+    internal RepoEventHandler<FileRepo, RepoCorruptionInfo>? CorruptionDetectedHandler => CorruptionDetected;
 
     internal RepoEventHandler<IFileRepo, RepoTransactionCompletionFailureInfo>? TransactionCompletionFailedHandler => TransactionCompletionFailed;
 

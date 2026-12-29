@@ -273,15 +273,6 @@ internal sealed class RepoTransactionTestHarness : IAsyncDisposable
     // The entries of the working directory.
     public List<string> TempEntries() => [.. Repo.Layout.TempDirectory.GetChildEntries().Select(e => e.Name)];
 
-    // The file that an add in progress is adding, from the name of its working directory: "{file-id} {16 hex digits}".
-    public FileId FileBeingAdded()
-    {
-        var entries = TempEntries();
-
-        entries.Count.ShouldBeGreaterThan(0, "the add has no working directory");
-        return FileId.Parse(entries[0][..36]);
-    }
-
     public ValueTask DisposeAsync() => Owner.DisposeAsync();
 
     // A failure of a database commit that the classifiers of these tests tell apart by its Definite property.

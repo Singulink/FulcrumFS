@@ -231,11 +231,10 @@ public sealed class RepoTransactionEndTests
         await transaction.CommitAsync(_ => Task.CompletedTask);
 
         // The add entered the journal and left it again, having written nothing: its new file ID turned out to be taken.
-        h.Factory.StepHook = (step, _) =>
-        {
-            if (step is RepoTransactionStep.AddPipelineCompleted)
-                RepoOwnerTestHarness.CreateGroup(h.Repo.Layout, h.FileBeingAdded().Guid);
-        };
+        var taken = FileId.CreateSequential();
+
+        RepoOwnerTestHarness.CreateGroup(h.Repo.Layout, taken.Guid);
+        h.Factory.FileIdHook = () => taken;
 
         await Should.ThrowAsync<IOException>(() => RepoTransactionTestHarness.AddAsync(transaction, "next"));
         (transaction.EndReason, transaction.Journal).ShouldBe((null, null));

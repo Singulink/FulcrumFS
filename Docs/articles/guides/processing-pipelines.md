@@ -89,7 +89,7 @@ public sealed class CsvHeaderProcessor(string expectedHeader) : FileProcessor
 
 Each result carries a `hasChanges` flag. Report `false` only when the result has exactly the content of the source the step was given. The repository reads this flag once the pipeline has run: a variant whose pipeline reported no changes is stored as an alias of its source and its result is discarded, so a step that alters the content but reports `false` loses its output there. A main pipeline can be set to throw when it leaves the source unchanged. Both are described below.
 
-The <xref:FulcrumFS.FileProcessingContext> exposes <xref:FulcrumFS.FileProcessingContext.FileId>, <xref:FulcrumFS.FileProcessingContext.VariantId>, <xref:FulcrumFS.FileProcessingContext.Extension>, <xref:FulcrumFS.FileProcessingContext.IsLastProcessStep>, and a <xref:FulcrumFS.FileProcessingContext.CancellationToken>.
+The <xref:FulcrumFS.FileProcessingContext> exposes <xref:FulcrumFS.FileProcessingContext.VariantId>, <xref:FulcrumFS.FileProcessingContext.Extension>, <xref:FulcrumFS.FileProcessingContext.IsLastProcessStep>, and a <xref:FulcrumFS.FileProcessingContext.CancellationToken>. It has no file ID, because the ID of a new file is generated only once its pipeline has run.
 
 > [!TIP]
 > Custom processors are usually unnecessary because the built-in image and video processors cover most needs. Reach for one to integrate an external tool that has to take part in the same transaction as the storage step, such as a PDF flattener, an OCR step that embeds extracted text into the PDF, or a virus scanner that fails the add on detection.

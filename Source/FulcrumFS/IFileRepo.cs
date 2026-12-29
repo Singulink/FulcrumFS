@@ -7,13 +7,21 @@ namespace FulcrumFS;
 /// <remarks>
 /// <para>
 /// The interface covers everything an application does with a repository once it exists: transactions that add and delete main files, fetching files and
-/// variants, adding, replacing and retiring variants, enumeration, and the events that report failures and corruption. The read-only part is
-/// <see cref="IReadOnlyFileRepo"/>, which this interface inherits. Creating, configuring and opening a repository, and its housekeeping, are not part of
-/// either, since they depend on the implementation.</para>
+/// variants, adding, replacing and retiring variants, enumeration, and the event that reports a commit which could not be completed. The read-only part
+/// is <see cref="IReadOnlyFileRepo"/>, which this interface inherits. Creating, configuring and opening a repository, and its housekeeping, are not part
+/// of either, since they depend on the implementation.</para>
 /// <para>
 /// What every operation can throw beyond what its member lists is on <see cref="IReadOnlyFileRepo"/>, and holds for the members of this interface too.
 /// A member that writes throws an <see cref="InvalidOperationException"/> on a read-only repository (see <see cref="IsReadOnly"/>), and an add or a
 /// replacement of a variant throws a <see cref="RepoInsufficientFreeSpaceException"/> while the repository is short of free space.</para>
+/// <para>
+/// <b>A variant operation that fails may have been done.</b> Variants are not transactional, so an add, a replacement or a retirement of a variant that
+/// throws an <see cref="IOException"/> or a <see cref="TimeoutException"/> may have made its change all the same, for the whole of its tree or a part
+/// of it: the answer of a repository that is served remotely can be lost on its way back, for example. Fetch the variants to find out, or call a method
+/// that can be called again whatever the first call did:
+/// <see cref="GetOrAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>,
+/// <see cref="ReplaceVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/> or
+/// <see cref="DeleteVariantsAsync(FileId, ReadOnlySpan{string}, CancellationToken)"/>.</para>
 /// <para>
 /// Implementations must be safe for concurrent use, so that one instance can serve a whole application. They must keep the commit model described on
 /// <see cref="IFileRepoTransaction"/>: files that a transaction added are referenced by nothing until it commits, the transaction is committed around
@@ -57,9 +65,9 @@ public interface IFileRepo : IReadOnlyFileRepo
     /// Gets a value indicating whether the repository is read-only.
     /// </summary>
     /// <remarks>
-    /// A read-only repository can be fetched from and enumerated, and it raises <see cref="IReadOnlyFileRepo.CorruptionDetected"/> for damage that its
-    /// own calls find, but every member that would write to it throws an <see cref="InvalidOperationException"/>, which an asynchronous member reports
-    /// through the task that it returns: <see cref="BeginTransactionAsync"/>, the methods that add or replace variants,
+    /// A read-only repository can be fetched from and enumerated, but every member that would write to it throws an
+    /// <see cref="InvalidOperationException"/>, which an asynchronous member reports through the task that it returns:
+    /// <see cref="BeginTransactionAsync"/>, the methods that add or replace variants,
     /// <see cref="GetOrAddVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/> included even where every variant
     /// exists, and <see cref="DeleteVariantsAsync(FileId, ReadOnlySpan{string}, CancellationToken)"/>.
     /// </remarks>
@@ -106,8 +114,9 @@ public interface IFileRepo : IReadOnlyFileRepo
     /// variant that exists again, replace it (see
     /// <see cref="ReplaceVariantAsync(FileId, string, string?, IFileProcessingPipelineSelector, CancellationToken)"/>).</para>
     /// <para>
-    /// Damage that the add finds in the group it reads, such as an alias whose source data file is missing, is reported through
-    /// <see cref="IReadOnlyFileRepo.CorruptionDetected"/> at the end of the call.</para>
+    /// An alias whose source data file is missing does not exist to the add: a variant with its ID is added in its place, and as the source variant it
+    /// fails the add as a variant that does not exist does. Damage that the add cannot read past fails it with a
+    /// <see cref="RepoCorruptedException"/>.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">A variant in the requested tree already exists.</exception>
     /// <exception cref="RepoFileNotFoundException">The file or the source variant does not exist.</exception>
@@ -216,9 +225,11 @@ public interface IFileRepo : IReadOnlyFileRepo
     /// <para>
     /// This is the method to use when a variant has to be generated again, for example for a new thumbnail size or a better encoder. There is no
     /// need to retire a variant that exists first, and it goes on existing throughout: a fetch made during the call gets its old content or its new
-    /// content. A stream that is already open goes on reading the old content, while an <see cref="IRepoFile"/> fetched before may no longer open. A
-    /// fetch from a file with a very large number of variants can, in a rare race with the call, still miss the variant or get content older than the
-    /// content it replaced.</para>
+    /// content. A fetch from a file with a very large number of variants can, in a rare race with the call, still miss the variant or get content older
+    /// than the content it replaced.</para>
+    /// <para>
+    /// A stream that is open when its file is replaced either goes on reading the content it was opened on or fails with an <see cref="IOException"/>.
+    /// It never returns content of two versions. An <see cref="IRepoFile"/> fetched before the replacement may no longer open.</para>
     /// <para>
     /// Each variant in the tree is committed on its own. A call that fails part way, or a process that ends part way, leaves some variants of the tree
     /// replaced and the others as they were, each with whole content; calling the method again replaces them all.</para>
@@ -234,8 +245,7 @@ public interface IFileRepo : IReadOnlyFileRepo
     /// <see cref="IRepoFile.GetLengthAsync(CancellationToken)"/>).</para>
     /// <para>
     /// Damage in what the tree held, such as an alias whose source data file is missing, does not stop the call: the new variant takes its place.
-    /// It is reported through <see cref="IReadOnlyFileRepo.CorruptionDetected"/> at the end of the call, as damage of the source is, which fails the
-    /// call as it fails an add.</para>
+    /// Damage of the source fails the call as it fails an add.</para>
     /// </remarks>
     /// <exception cref="RepoFileNotFoundException">The file or the source variant does not exist.</exception>
     /// <exception cref="FileProcessingException">A processor in the pipeline rejected or failed to process the source.</exception>

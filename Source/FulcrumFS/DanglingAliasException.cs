@@ -7,8 +7,8 @@ namespace FulcrumFS;
 /// corruption: nothing in the repository removes a data file that an alias names, and a retired variant's content stays for as long as an alias of
 /// another variant resolves to it, so this state is unreachable in normal operation. A fetch does not throw it for an alias whose data file is being
 /// stored at that moment: it reads the variant again, and throws only for an alias that is still without its data file, whether or not its source is
-/// retired. See the <see cref="IReadOnlyFileRepo.CorruptionDetected"/> event for programmatic discovery of these (and other) corruption conditions
-/// across all fetch and variant operations.
+/// retired. <see cref="IRepoFileGroup.DanglingAliases"/> lists the variants of a file that are in this state. An implementation may also report them, and
+/// other corruption, to whoever hosts the repository, as the local one does through its <c>CorruptionDetected</c> event.
 /// </summary>
 public class DanglingAliasException : RepoFileNotFoundException
 {

@@ -8,12 +8,13 @@ namespace FulcrumFS;
 /// </summary>
 /// <remarks>
 /// <para>
-/// An entry is named after the file it is for, followed by sixteen random hex digits: <c>{file-id} {16 hex digits}</c>, whether it is the working
-/// directory of a main file or of a variant, or a group on its way out. The random part comes from a cryptographic source and takes the place of the
-/// per-process number of format version 2, so that a name is never used twice, whichever process or instance made it. That is what lets an operation
-/// that ran across a change of session go on using its working directory.</para>
+/// An entry is named after what it is for, followed by sixteen random hex digits. A group on its way out and the working directory of a variant that is
+/// added to a file are named after the file, <c>{file-id} {16 hex digits}</c>. A working directory of the add of a new file is named after an ID that the
+/// add makes for them, <c>{add-id} {16 hex digits}</c>, since the ID of the file is generated only once its pipelines have run. The random part comes
+/// from a cryptographic source and takes the place of the per-process number of format version 2, so that a name is never used twice, whichever process
+/// or instance made it. That is what lets an operation that ran across a change of session go on using its working directory.</para>
 /// <para>
-/// The ID of a variant is not part of the name. A variant ID can be as long as the name of a touch allows (218 characters), which with the file ID and
+/// The ID of a variant is not part of the name. A variant ID can be as long as the name of a touch allows (218 characters), which with the first ID and
 /// the random digits is more than the 255 characters that a file name can have. Nothing reads a name back: an entry is only ever created, used through
 /// the path that was handed out, and deleted. The names are not part of the format either, since the directory is cleared at every session start.
 /// </para>
@@ -53,19 +54,19 @@ internal sealed class RepoTempDirectory
     }
 
     /// <summary>
-    /// Reserves a name that has never been used for an entry of a file, and returns the entry. Nothing is created: the caller creates the directory,
-    /// or moves something to the path.
+    /// Reserves a name that has never been used for an entry, and returns the entry. Nothing is created: the caller creates the directory, or moves
+    /// something to the path.
     /// </summary>
-    /// <param name="fileGuid">The <see cref="FileId.Guid"/> of the file that the entry is for: its main file, one of its variants, or its group.
-    /// </param>
+    /// <param name="id">What the name begins with, which only helps a person to tell the entries apart: the <see cref="FileId.Guid"/> of the file whose
+    /// group or variant the entry is for, or the ID that the add of a new file makes for its working directories.</param>
     /// <returns>The reserved entry, which the caller disposes once nothing of the operation uses the path any more. Until then no clearing touches it.
     /// Disposing it deletes nothing.</returns>
-    public Entry Reserve(Guid fileGuid)
+    public Entry Reserve(Guid id)
     {
         Span<byte> random = stackalloc byte[RandomDigits / 2];
         RandomNumberGenerator.Fill(random);
 
-        string name = string.Create(null, stackalloc char[64], $"{fileGuid:D} {BitConverter.ToUInt64(random):x16}");
+        string name = string.Create(null, stackalloc char[64], $"{id:D} {BitConverter.ToUInt64(random):x16}");
 
         lock (_sync)
             _reserved.Add(name);

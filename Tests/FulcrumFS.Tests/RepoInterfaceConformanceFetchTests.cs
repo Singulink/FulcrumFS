@@ -3,9 +3,9 @@ using static FulcrumFS.FileRepoFetchTestHarness;
 
 namespace FulcrumFS;
 
-// The fetches of a file, a group and a variant, the streams they open, the sizes of fetched files and the corruption event, used only through
+// The fetches of a file, a group and a variant, the streams they open, the sizes of fetched files and what a caller is told of damage, used only through
 // IReadOnlyFileRepo and IFileRepo and the interfaces they return, to show that they are enough for an application. The local FileRepo appears where a
-// repository is made and disposed, where the event's test damages a group by hand, and where the test of sizes asks the local type, since the
+// repository is made and disposed, where the test of damage damages a group by hand, and where the test of sizes asks the local type, since the
 // interface leaves that to the implementation.
 [PrefixTestClass]
 public sealed class RepoInterfaceConformanceFetchTests
@@ -187,18 +187,11 @@ public sealed class RepoInterfaceConformanceFetchTests
     }
 
     [TestMethod]
-    public async Task CorruptionDetected_IsRaisedThroughTheInterface_WithTheInterfaceAsTheSender()
+    public async Task DanglingAlias_IsToldToTheCaller_ByTheGroupAndByTheExceptionOfAFetch()
     {
         var owners = new RepoOwnerTestHarness();
         await using var local = await FileRepoTestHarness.CreateAsync(owners);
         IFileRepo repo = local;
-        var detected = new List<(IReadOnlyFileRepo Sender, RepoCorruptionInfo Info)>();
-
-        repo.CorruptionDetected += (sender, info) =>
-        {
-            lock (detected)
-                detected.Add((sender, info));
-        };
 
         var fileId = (await AddFileThroughTheInterfaceAsync(local, [1, 2, 3, 4], cancellationToken: TestContext.CancellationToken)).FileId;
 
@@ -206,18 +199,11 @@ public sealed class RepoInterfaceConformanceFetchTests
         await repo.AddVariantAsync(fileId, "a", VariantPipelines.RealData().WithVariant("b", VariantPipelines.Alias()), TestContext.CancellationToken);
         Group(local, fileId).GetChildFiles("a.*").ShouldHaveSingleItem().Delete();
 
-        detected.ShouldBeEmpty();
-
         var group = await repo.GetGroupAsync(fileId, TestContext.CancellationToken);
         group.VariantFiles.ShouldBeEmpty();
         group.DanglingAliases.ShouldHaveSingleItem().VariantId.ShouldBe("b");
 
-        var (sender, info) = detected.ShouldHaveSingleItem();
-        sender.ShouldBeSameAs(repo);
-        (info.Kind, info.FileId, info.VariantId).ShouldBe((RepoCorruptionKind.DanglingAlias, fileId, "b"));
-
         await Should.ThrowAsync<DanglingAliasException>(async () => await repo.GetVariantAsync(fileId, "b", TestContext.CancellationToken));
-        detected.Count.ShouldBe(2);
     }
 
     // Checks the guarantees of a stream opened over a stored file, reading it only asynchronously, as the contract requires of callers.

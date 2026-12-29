@@ -17,6 +17,9 @@ namespace FulcrumFS;
 /// has been disposed, which deletes it, so that no clearing of the working directory by a session start or a run touches it. Its name has never
 /// been used, so an add that runs across a change of session goes on using it.</para>
 /// <para>
+/// <b>The new file has no ID while the pipelines run.</b> The transaction generates it once their results are ready, and gives it to
+/// <see cref="MoveIn"/>. The working directories are named after an ID of the add's own, which nothing else uses.</para>
+/// <para>
 /// <b>ACTS BY PATH, WITH NO OWNERSHIP CHECK: the working directories are created, written and deleted.</b> None is needed, so an add makes none
 /// before its pipeline. A working directory has a name that is never used twice, whichever instance made it, and nothing reads a name back: it
 /// is used only through the path that was handed out here. So one that an instance without the repository lock creates changes nothing for the
@@ -33,9 +36,11 @@ namespace FulcrumFS;
 internal sealed class RepoFileAdd : IAsyncDisposable
 {
     private readonly RepoOwner _owner;
-    private readonly FileId _fileId;
     private readonly Func<ProgressValue, ValueTask>? _progressCallback;
     private readonly CancellationToken _cancellationToken;
+
+    // What the names of the working directories of the add begin with, so that they can be told from those of another add.
+    private readonly Guid _workingId = Guid.NewGuid();
 
     // Every node whose context was created, in the order the pipelines ran: the main file first. A node is in the list from the moment its working
     // directory is reserved, so that one dispose releases everything whatever the add came to.
@@ -45,13 +50,11 @@ internal sealed class RepoFileAdd : IAsyncDisposable
     /// Initializes a new instance of the <see cref="RepoFileAdd"/> class.
     /// </summary>
     /// <param name="owner">The owner of the repository.</param>
-    /// <param name="fileId">The ID of the new file.</param>
     /// <param name="progressCallback">A callback that receives the progress of the pipelines, or <see langword="null"/>.</param>
     /// <param name="cancellationToken">A token that cancels the pipelines and the move.</param>
-    public RepoFileAdd(RepoOwner owner, FileId fileId, Func<ProgressValue, ValueTask>? progressCallback, CancellationToken cancellationToken)
+    public RepoFileAdd(RepoOwner owner, Func<ProgressValue, ValueTask>? progressCallback, CancellationToken cancellationToken)
     {
         _owner = owner;
-        _fileId = fileId;
         _progressCallback = progressCallback;
         _cancellationToken = cancellationToken;
     }
@@ -97,6 +100,7 @@ internal sealed class RepoFileAdd : IAsyncDisposable
     /// MUST BE CALLED WITH THE FILE'S LOCK HELD, once the line of the add is in the journal and has had its confirmed flush. Creates the group,
     /// moves the files into it and makes them durable, and returns the result of the add.
     /// </summary>
+    /// <param name="fileId">The ID of the new file, which the line of the add lists.</param>
     /// <param name="hook">Called once the files are in the group and not flushed yet, for the tests; <see langword="null"/> in production use.</param>
     /// <remarks>
     /// <para>
@@ -119,12 +123,12 @@ internal sealed class RepoFileAdd : IAsyncDisposable
     /// If this throws for any other reason, the group may be there in part. The caller removes it, under the same hold of the file's lock.</para>
     /// </remarks>
     /// <exception cref="IOException">The files could not be moved or flushed, or the ID is taken (see <see cref="FoundForeignGroup"/>).</exception>
-    public RepoFileGroupInfo MoveIn(Action? hook)
+    public RepoFileGroupInfo MoveIn(FileId fileId, Action? hook)
     {
         Debug.Assert(_nodes.Count >= 1 && _nodes[0].VariantId is null, "The main file is the first node of an add.");
 
         var layout = _owner.Layout;
-        var group = layout.GetGroupDirectory(_fileId.Guid);
+        var group = layout.GetGroupDirectory(fileId.Guid);
 
         bool isGroupCreated = false;
 
@@ -162,7 +166,7 @@ internal sealed class RepoFileAdd : IAsyncDisposable
             if (FoundForeignGroup || result.Status is FileMoveStatus.DestinationExists)
             {
                 FoundForeignGroup = true;
-                throw CreateIdTakenException(_fileId);
+                throw CreateIdTakenException(fileId);
             }
 
             result.ThrowIfFailed();
@@ -185,7 +189,7 @@ internal sealed class RepoFileAdd : IAsyncDisposable
 
         DurableIO.FlushDirectory(layout.FilesDirectory);
 
-        var main = CreateInfo(_nodes[0]);
+        var main = CreateInfo(fileId, _nodes[0]);
 
         if (_nodes.Count is 1)
             return new RepoFileGroupInfo(main, []);
@@ -193,7 +197,7 @@ internal sealed class RepoFileAdd : IAsyncDisposable
         var variants = new RepoFileInfo[_nodes.Count - 1];
 
         for (int i = 1; i < _nodes.Count; i++)
-            variants[i - 1] = CreateInfo(_nodes[i]);
+            variants[i - 1] = CreateInfo(fileId, _nodes[i]);
 
         return new RepoFileGroupInfo(main, variants);
     }
@@ -264,14 +268,14 @@ internal sealed class RepoFileAdd : IAsyncDisposable
         Debug.Assert((streamSource is null) != (fileSource is null), "Exactly one of the two sources is given.");
 
         // Reserved before the context can create the directory, and entered in the list at once, so that it is released whatever happens next.
-        var node = new Node(variantId, _owner.Temp.Reserve(_fileId.Guid));
+        var node = new Node(variantId, _owner.Temp.Reserve(_workingId));
         _nodes.Add(node);
 
         var workingDirectory = node.Reservation.Path;
 
         var context = streamSource is not null
-            ? streamSource.CreateContext(_fileId, variantId, workingDirectory, parentRootExtension, _cancellationToken)
-            : new FileProcessingContext(_fileId, variantId, workingDirectory, fileSource!, _cancellationToken);
+            ? streamSource.CreateContext(variantId, workingDirectory, parentRootExtension, _cancellationToken)
+            : new FileProcessingContext(variantId, workingDirectory, fileSource!, _cancellationToken);
 
         node.Context = context;
 
@@ -319,7 +323,7 @@ internal sealed class RepoFileAdd : IAsyncDisposable
 
         // The main file is known by its name, so it may have any extension.
         if (variantId is not null)
-            RepoVariantAdd.ThrowIfMarkerExtension(_fileId, variantId, context.Extension);
+            RepoVariantAdd.ThrowIfMarkerExtension(fileId: null, variantId, context.Extension);
 
         node.Extension = context.Extension;
         node.RootVariantId = variantId ?? FileRepoPaths.MainFileName;
@@ -340,15 +344,15 @@ internal sealed class RepoFileAdd : IAsyncDisposable
 
     // The file that an add returns for a node. An alias is an addressable variant that resolves to its data file, so it is given by the path and the
     // size of that file, which is always one that this add stored: the alias itself is never handed out.
-    private RepoFileInfo CreateInfo(Node node)
+    private RepoFileInfo CreateInfo(FileId fileId, Node node)
     {
         if (!node.IsAlias)
-            return new RepoFileInfo(_fileId, node.VariantId, node.Path!, node.Length);
+            return new RepoFileInfo(fileId, node.VariantId, node.Path!, node.Length);
 
         foreach (var root in _nodes)
         {
             if (!root.IsAlias && root.RootVariantId == node.RootVariantId)
-                return new RepoFileInfo(_fileId, node.VariantId, root.Path!, root.Length);
+                return new RepoFileInfo(fileId, node.VariantId, root.Path!, root.Length);
         }
 
         throw new UnreachableException("An alias of a new file always resolves to a data file of the same add.");

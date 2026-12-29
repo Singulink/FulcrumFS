@@ -7,7 +7,8 @@ namespace FulcrumFS;
 internal enum RepoTransactionStep
 {
     /// <summary>
-    /// An add has run its pipelines in the working directory and has not looked at the lock again, entered the journal or taken the file's lock yet.
+    /// An add has run its pipelines in the working directory and has not looked at the lock again, entered the journal, generated the ID of the new
+    /// file or taken the file's lock yet.
     /// </summary>
     AddPipelineCompleted,
 
@@ -118,6 +119,11 @@ internal sealed class RepoTransactionFactory
     internal Action<RepoTransactionStep, RepoTransaction>? StepHook { get; set; }
 
     /// <summary>
+    /// Gets or sets the test hook that gives the ID of each new file in place of the generator. <see langword="null"/> in all production use.
+    /// </summary>
+    internal Func<FileId>? FileIdHook { get; set; }
+
+    /// <summary>
     /// Begins a transaction. It does no I/O, takes no lock and enters nothing in the journal: the transaction enters the journal at the first add,
     /// deletion or staging of each batch, once the instance holds the lock and has a session.
     /// </summary>
@@ -127,7 +133,15 @@ internal sealed class RepoTransactionFactory
     /// </remarks>
     public RepoTransaction Begin() => new(this);
 
-    internal FileId CreateFileId() => Options.FileIdMode is FileIdMode.Secure ? FileId.CreateSecure() : _idGenerator.CreateSequential();
+    // The ID of a new file. An add calls this once its pipelines have run, so that a sequential ID goes by when the file was stored and an add whose
+    // pipeline fails uses none.
+    internal FileId CreateFileId()
+    {
+        if (FileIdHook is { } hook)
+            return hook();
+
+        return Options.FileIdMode is FileIdMode.Secure ? FileId.CreateSecure() : _idGenerator.CreateSequential();
+    }
 
     internal void NoteClassifierFailure(Exception error)
     {

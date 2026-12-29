@@ -145,7 +145,7 @@ public sealed class Tests
         var source = new MemoryStream(TestPdf.Create(300, 300));
 
         await using var context = new FileProcessingContext(
-            FileId.CreateSecure(), null, workDir, source, ".pdf", leaveOpen: false, TestContext.CancellationToken);
+            null, workDir, source, ".pdf", leaveOpen: false, TestContext.CancellationToken);
         await processor.ToPipeline().ExecuteAsync(context, progressCallback: null, knownRepoFileSource: false, isMainPipeline: true);
 
         var result = await context.GetSourceAsSeekableStreamAsync(preferInMemory: false, maxInMemoryCopySize: 0);

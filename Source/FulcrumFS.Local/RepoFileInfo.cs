@@ -81,7 +81,8 @@ public sealed class RepoFileInfo : IRepoFile
     /// <returns>A new <see cref="FileStream"/> opened for reading.</returns>
     /// <remarks>
     /// This is the recommended way to read a repository file. The returned stream allows other readers to access the file concurrently and allows the
-    /// repository to delete the file while it is still open.
+    /// repository to delete the file while it is still open. A stream that is open when its file is replaced or removed goes on reading the content it was
+    /// opened on, to its end.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="accessPattern"/> is not a defined <see cref="FileAccessPattern"/> value.</exception>
     public FileStream Open(FileAccessPattern accessPattern)

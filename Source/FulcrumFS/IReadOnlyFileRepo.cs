@@ -22,34 +22,19 @@ namespace FulcrumFS;
 /// <see cref="TimeoutException"/> when the repository could not be reached in time, or the failure itself where trying again would not mend it, and an
 /// <see cref="IOException"/> for an I/O error. An <see cref="OperationCanceledException"/> when its token is cancelled. A
 /// <see cref="RepoCorruptedException"/> when the file group that it reads is damaged so that the call cannot answer. An
-/// <see cref="ArgumentNullException"/> for an argument that is <see langword="null"/>, which the call itself throws, before it returns a task. And,
-/// from a call that succeeded, what a handler of <see cref="CorruptionDetected"/> threw for damage that the call found. An implementation says what
-/// else it refuses, as the local one does for a call made from inside a callback of its housekeeping.</para>
+/// <see cref="ArgumentNullException"/> for an argument that is <see langword="null"/>, which the call itself throws, before it returns a task. An
+/// implementation says what else comes out of a call, as the local one does for a call made from inside a callback of its housekeeping and for what a
+/// handler of one of its events threw.</para>
+/// <para>
+/// <b>Damage in the repository</b> is told to the caller of an operation only where it bears on the answer: by the exception that the call throws, a
+/// <see cref="RepoCorruptedException"/> or a <see cref="DanglingAliasException"/>, and by <see cref="IRepoFileGroup.DanglingAliases"/> of a group. An
+/// implementation may also report damage to whoever hosts the repository, that which its own work finds included, as the local one does through its
+/// <c>CorruptionDetected</c> event.</para>
 /// <para>
 /// Implementations must be safe for concurrent use, so that one instance can serve a whole application.</para>
 /// </remarks>
 public interface IReadOnlyFileRepo
 {
-    /// <summary>
-    /// Occurs when the repository finds corruption: damage in a file group, such as a variant alias whose source data file is missing, or damage in a
-    /// file of the repository's own bookkeeping.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The handler receives the repository and a <see cref="RepoCorruptionInfo"/> that describes the damage. It is raised for each piece of damage that
-    /// is found, in addition to whatever the operation that found it does about it, so that monitoring and repair tooling can observe it.</para>
-    /// <para>
-    /// <b>It is raised only after the work that found the damage is done.</b> Damage that a fetch, an open or a variant operation found itself is that
-    /// call's own: it is raised at the end of the call, and an exception that a handler throws comes out of the call and undoes nothing. A call that
-    /// fails throws its own exception instead, and its handlers' exceptions are not thrown. Damage that the repository's own work found, in the
-    /// background or while it opened the repository, is raised by the next operation that finishes, and an exception that a handler throws for it never
-    /// comes out of that operation. Each implementation says where the exceptions that are not thrown are reported.</para>
-    /// <para>
-    /// Every subscriber is called, one by one, whatever the others throw. Several exceptions come out as one <see cref="AggregateException"/>, and a single
-    /// one as itself.</para>
-    /// </remarks>
-    event RepoEventHandler<IReadOnlyFileRepo, RepoCorruptionInfo>? CorruptionDetected;
-
     /// <summary>
     /// Gets an existing main file.
     /// </summary>
@@ -70,7 +55,7 @@ public interface IReadOnlyFileRepo
     /// implementation opens it for the call.</param>
     /// <remarks>
     /// A variant alias whose source data file is missing is not listed in <see cref="IRepoFileGroup.VariantFiles"/> but in
-    /// <see cref="IRepoFileGroup.DanglingAliases"/>, and it is reported through <see cref="CorruptionDetected"/>.
+    /// <see cref="IRepoFileGroup.DanglingAliases"/>.
     /// </remarks>
     /// <exception cref="RepoFileNotFoundException">The file does not exist.</exception>
     ValueTask<IRepoFileGroup> GetGroupAsync(FileId fileId, CancellationToken cancellationToken = default);
@@ -102,7 +87,8 @@ public interface IReadOnlyFileRepo
     /// implementation opens it for the call.</param>
     /// <remarks>
     /// This is equivalent to <see cref="GetAsync(FileId, CancellationToken)"/> followed by <see cref="IRepoFile.OpenReadAsync(FileAccessPattern, CancellationToken)"/>, and
-    /// the stream behaves the same way: it is seekable, may support only asynchronous reads, and the access pattern is only a hint.
+    /// the stream behaves the same way, also when the file is replaced or removed while it is open: it is seekable, may support only asynchronous reads,
+    /// and the access pattern is only a hint.
     /// </remarks>
     /// <exception cref="RepoFileNotFoundException">The file does not exist.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="accessPattern"/> is not a defined value.</exception>
@@ -119,8 +105,8 @@ public interface IReadOnlyFileRepo
     /// implementation opens it for the call.</param>
     /// <remarks>
     /// This is equivalent to <see cref="GetVariantAsync(FileId, string, CancellationToken)"/> followed by
-    /// <see cref="IRepoFile.OpenReadAsync(FileAccessPattern, CancellationToken)"/>, and the stream behaves the same way: it is seekable, may support only
-    /// asynchronous reads, and the access pattern is only a hint.
+    /// <see cref="IRepoFile.OpenReadAsync(FileAccessPattern, CancellationToken)"/>, and the stream behaves the same way, also when the variant is
+    /// replaced or removed while it is open: it is seekable, may support only asynchronous reads, and the access pattern is only a hint.
     /// </remarks>
     /// <exception cref="RepoFileNotFoundException">The file or the variant does not exist.</exception>
     /// <exception cref="DanglingAliasException">The variant is an alias whose source data file is missing (a subtype of

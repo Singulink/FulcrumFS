@@ -3,8 +3,8 @@ using Singulink.Enums;
 namespace FulcrumFS;
 
 /// <summary>
-/// Describes damage that a repository found, which its <see cref="IReadOnlyFileRepo.CorruptionDetected"/> event reports: damage in the group of a
-/// file, or damage in a file of the repository's journal.
+/// Describes damage that a repository found, for an implementation that reports it to whoever hosts the repository, as the local one does through its
+/// <c>CorruptionDetected</c> event: damage in the group of a file, or damage in a file of the repository's journal.
 /// </summary>
 /// <remarks>
 /// Damage in the group of a file has the ID of that file in <see cref="FileId"/>, and <see cref="JournalFilePath"/> is <see langword="null"/>. Damage

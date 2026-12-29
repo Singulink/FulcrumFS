@@ -37,9 +37,9 @@ public sealed class ImplementationSpiTests
         MemberInfo?[] members =
         [
             typeof(FileProcessingContext).GetConstructor(
-                [typeof(FileId), typeof(string), typeof(IAbsoluteDirectoryPath), typeof(IAbsoluteFilePath), typeof(CancellationToken)]),
+                [typeof(string), typeof(IAbsoluteDirectoryPath), typeof(IAbsoluteFilePath), typeof(CancellationToken)]),
             typeof(FileProcessingContext).GetConstructor(
-                [typeof(FileId), typeof(string), typeof(IAbsoluteDirectoryPath), typeof(Stream), typeof(string), typeof(bool), typeof(CancellationToken)]),
+                [typeof(string), typeof(IAbsoluteDirectoryPath), typeof(Stream), typeof(string), typeof(bool), typeof(CancellationToken)]),
             typeof(FileProcessingContext).GetMethod(nameof(FileProcessingContext.ReleaseSourceAsync)),
             typeof(FileProcessingPipeline).GetMethod(nameof(FileProcessingPipeline.ExecuteAsync)),
             typeof(FileProcessingPipeline).GetProperty(nameof(FileProcessingPipeline.AllVariants)),
@@ -93,21 +93,20 @@ public sealed class ImplementationSpiTests
     {
         var dir = NewTestDir();
         var sourceFile = dir.CombineFile("source.bin", PathOptions.None);
-        var fileId = FileId.CreateSecure();
 
         foreach (string invalid in (string[])["Thumb", string.Empty, "a.b", "$main"])
         {
-            Should.Throw<ArgumentException>(() => new FileProcessingContext(fileId, invalid, dir.CombineDirectory("work"), sourceFile, default))
+            Should.Throw<ArgumentException>(() => new FileProcessingContext(invalid, dir.CombineDirectory("work"), sourceFile, default))
                 .ParamName.ShouldBe("variantId");
 
-            Should.Throw<ArgumentException>(() => new FileProcessingContext(fileId, invalid, dir.CombineDirectory("work"), new MemoryStream(), ".bin", false, default))
+            Should.Throw<ArgumentException>(() => new FileProcessingContext(invalid, dir.CombineDirectory("work"), new MemoryStream(), ".bin", false, default))
                 .ParamName.ShouldBe("variantId");
         }
 
-        await using (var main = new FileProcessingContext(fileId, null, dir.CombineDirectory("work1"), sourceFile, default))
+        await using (var main = new FileProcessingContext(null, dir.CombineDirectory("work1"), sourceFile, default))
             main.VariantId.ShouldBeNull();
 
-        await using (var variant = new FileProcessingContext(fileId, "thumb", dir.CombineDirectory("work2"), new MemoryStream(), ".BIN", false, default))
+        await using (var variant = new FileProcessingContext("thumb", dir.CombineDirectory("work2"), new MemoryStream(), ".BIN", false, default))
         {
             variant.VariantId.ShouldBe("thumb");
             variant.Extension.ShouldBe(".bin");
@@ -175,7 +174,7 @@ public sealed class ImplementationSpiTests
         byte[] content = [9, 8, 7];
         var pipeline = new FileProcessingPipeline(new RewriteProcessor(content));
 
-        var context = new FileProcessingContext(FileId.CreateSecure(), null, workDir, new MemoryStream([1, 2, 3]), ".bin", false, TestContext.CancellationToken);
+        var context = new FileProcessingContext(null, workDir, new MemoryStream([1, 2, 3]), ".bin", false, TestContext.CancellationToken);
         IAbsoluteFilePath result;
 
         await using (context)
@@ -218,7 +217,7 @@ public sealed class ImplementationSpiTests
         {
             var workDir = dir.CombineDirectory("work" + Interlocked.Increment(ref _counter).ToString(System.Globalization.CultureInfo.InvariantCulture));
             string? variantId = isMainPipeline ? null : "variant";
-            var context = new FileProcessingContext(FileId.CreateSecure(), variantId, workDir, new MemoryStream([1, 2, 3]), ".bin", false, default);
+            var context = new FileProcessingContext(variantId, workDir, new MemoryStream([1, 2, 3]), ".bin", false, default);
 
             await using (context)
             {
@@ -237,7 +236,7 @@ public sealed class ImplementationSpiTests
         {
             var workDir = dir.CombineDirectory(leaveOpen ? "leave-open" : "owned");
             var source = new MemoryStream([1, 2, 3]);
-            var context = new FileProcessingContext(FileId.CreateSecure(), null, workDir, source, ".bin", leaveOpen, TestContext.CancellationToken);
+            var context = new FileProcessingContext(null, workDir, source, ".bin", leaveOpen, TestContext.CancellationToken);
 
             var workFile = context.GetNewWorkFile(".bin");
             workFile.ParentDirectory.Create();
@@ -259,7 +258,7 @@ public sealed class ImplementationSpiTests
     {
         var workDir = NewTestDir().CombineDirectory("work");
         var source = new CloseFailingStream(failEveryTime: true);
-        var context = new FileProcessingContext(FileId.CreateSecure(), null, workDir, source, ".bin", false, TestContext.CancellationToken);
+        var context = new FileProcessingContext(null, workDir, source, ".bin", false, TestContext.CancellationToken);
 
         var workFile = context.GetNewWorkFile(".bin");
         workFile.ParentDirectory.Create();
@@ -281,7 +280,7 @@ public sealed class ImplementationSpiTests
     {
         var workDir = NewTestDir().CombineDirectory("work");
         var source = new MemoryStream([1, 2, 3]);
-        var context = new FileProcessingContext(FileId.CreateSecure(), null, workDir, source, ".bin", false, TestContext.CancellationToken);
+        var context = new FileProcessingContext(null, workDir, source, ".bin", false, TestContext.CancellationToken);
 
         // A file whose deletion the operating system denies: on Windows a read-only file, and elsewhere a file in a directory that cannot be written to. The
         // denial is an UnauthorizedAccessException, which the path library throws as an UnauthorizedIOAccessException.
@@ -378,7 +377,7 @@ public sealed class ImplementationSpiTests
         var sibling = DirectoryPath.GetTemp().CombineDirectory(workingDir.Name + "2", PathOptions.None);
 
         await using var source = new MemoryStream([1, 2, 3]);
-        var context = new FileProcessingContext(FileId.CreateSecure(), null, workingDir, source, ".bin", leaveOpen: true, TestContext.CancellationToken);
+        var context = new FileProcessingContext(null, workingDir, source, ".bin", leaveOpen: true, TestContext.CancellationToken);
 
         await using (context)
         {

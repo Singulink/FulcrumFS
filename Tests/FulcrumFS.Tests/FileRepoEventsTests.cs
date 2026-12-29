@@ -193,16 +193,15 @@ public sealed class FileRepoEventsTests
     // An operation's own corruption, as the fetches and the adds raise it
 
     [TestMethod]
-    public async Task OwnCorruption_IsRaisedThroughTheInterface_AndComesOutOfAnOperationThatSucceeded_OrIsListedForOneThatFailed()
+    public async Task OwnCorruption_ComesOutOfAnOperationThatSucceeded_OrIsListedForOneThatFailed()
     {
         var owners = new RepoOwnerTestHarness();
         await using var repo = await FileRepoTestHarness.CreateAsync(owners);
         var damage = new RepoGroupDamage(RepoGroupDamageKind.MalformedAlias, FileId.CreateSequential(), "thumb", "thumb.x.alias");
         var thrown = new InvalidOperationException("The handler failed.");
-        var raised = new List<(IReadOnlyFileRepo Sender, RepoCorruptionInfo Info)>();
+        var raised = new List<(FileRepo Sender, RepoCorruptionInfo Info)>();
 
-        IReadOnlyFileRepo view = repo;
-        view.CorruptionDetected += (sender, info) =>
+        repo.CorruptionDetected += (sender, info) =>
         {
             raised.Add((sender, info));
             throw thrown;

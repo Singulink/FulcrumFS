@@ -261,10 +261,6 @@ public interface IFileRepoTransaction : IAsyncDisposable
     /// <para>
     /// In every case the transaction is finished afterwards. On a transaction that is finished already the call does nothing and does not throw, so a
     /// catch block that rolls back is safe in every case.</para>
-    /// <para>
-    /// A rollback that finds corruption in the repository reports it through <see cref="IReadOnlyFileRepo.CorruptionDetected"/> once it is done, and an
-    /// exception that a handler of that event throws comes out of this call. The transaction is rolled back all the same. An implementation whose
-    /// rollback reads nothing of the files, as that of a local repository, never does.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The database commit of the transaction is running.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled while the call waited for another call on the transaction.</exception>

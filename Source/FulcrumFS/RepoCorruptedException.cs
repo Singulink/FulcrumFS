@@ -4,9 +4,9 @@ namespace FulcrumFS;
 
 /// <summary>
 /// The exception that is thrown when an operation cannot proceed because the repository is in a corrupted state that requires external intervention. An
-/// example is a variant that has two data files in the same generation. See the
-/// <see cref="IReadOnlyFileRepo.CorruptionDetected"/> event for programmatic discovery of this and other corruption conditions; the
-/// <see cref="RepoCorruptionInfo.Kind"/> on the event carries the specific kind that triggered this throw.
+/// example is a variant that has two data files in the same generation. An implementation may also report the corruption to whoever hosts the repository,
+/// as the local one does through its <c>CorruptionDetected</c> event, whose <see cref="RepoCorruptionInfo.Kind"/> is the specific kind that triggered
+/// this throw.
 /// </summary>
 public class RepoCorruptedException : Exception
 {

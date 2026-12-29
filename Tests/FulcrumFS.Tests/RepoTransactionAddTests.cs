@@ -61,30 +61,124 @@ public sealed class RepoTransactionAddTests
     {
         await using var h = await RepoTransactionTestHarness.CreateAsync();
         var transaction = h.Begin();
-        (int Transactions, int Reserved, int LeftByClearing, bool FileLocked, bool HasGroup) atPipelineEnd = default;
+        var file = FileId.CreateSequential();
+        int idsGenerated = 0;
+        (int Transactions, int Reserved, int LeftByClearing, int IdsGenerated, bool FileLocked, int Groups) atPipelineEnd = default;
+
+        h.Factory.FileIdHook = () =>
+        {
+            idsGenerated++;
+            return file;
+        };
 
         h.Factory.StepHook = (step, _) =>
         {
             if (step is not RepoTransactionStep.AddPipelineCompleted)
                 return;
 
-            var file = h.FileBeingAdded();
-
             // A clearing of the working directory, as a session start and every run make it, leaves what the add has reserved.
             h.Owner.Temp.Clear();
 
             atPipelineEnd = (
-                h.Journal.TransactionCount, h.Owner.Temp.ReservedCount, h.TempEntries().Count, h.Owner.FileLocks.IsLocked(file.Guid), h.HasGroup(file));
+                h.Journal.TransactionCount, h.Owner.Temp.ReservedCount, h.TempEntries().Count, idsGenerated, h.Owner.FileLocks.IsLocked(file.Guid),
+                h.GroupCount());
         };
 
         var added = await RepoTransactionTestHarness.AddAsync(transaction);
 
-        atPipelineEnd.ShouldBe((0, 1, 1, false, false));
+        // The new file has no ID until its pipeline has run, and then one.
+        atPipelineEnd.ShouldBe((0, 1, 1, 0, false, 0));
+        (added, idsGenerated).ShouldBe((file, 1));
 
         // Once the add is done with its working directory, the directory is gone and its reservation released.
         h.Owner.Temp.ReservedCount.ShouldBe(0);
         h.TempEntries().ShouldBeEmpty();
         h.HasGroup(added).ShouldBeTrue();
+    }
+
+    [TestMethod]
+    public async Task Add_UnderWay_KeepsItsWorkingDirectory_ThroughARunAndASessionStart()
+    {
+        await using var h = await RepoTransactionTestHarness.CreateAsync();
+        var transaction = h.Begin();
+        var gate = new RepoOwnerTestHarness.Gate();
+
+        // The pipeline of the variant waits while the result of the main file is in its working directory with nothing open on it, so that only the
+        // reservation keeps a clearing from deleting it.
+        var pipeline = FileProcessingPipeline.Empty.WithVariant("thumb", new ActingRewriteProcessor(gate.Enter, [9, 9]));
+        var add = Task.Run(() => RepoTransactionTestHarness.AddAsync(transaction, pipeline: pipeline));
+        gate.WaitUntilReached();
+
+        string underWay = h.TempEntries().ShouldHaveSingleItem();
+
+        // An entry that nothing has reserved any more is cleared each time.
+        LeaveEntry();
+        (await h.RunAsync()).TempEntriesLeft.ShouldBe(0);
+        h.TempEntries().ShouldBe([underWay]);
+
+        LeaveEntry();
+        await h.EndSessionAndTakeAgainAsync();
+        h.Owner.SessionCount.ShouldBe(2);
+        h.TempEntries().ShouldBe([underWay]);
+
+        gate.Open();
+        var file = await add;
+
+        h.ReadMain(file).ShouldBe("content");
+        h.Owner.Temp.ReservedCount.ShouldBe(0);
+        h.TempEntries().ShouldBeEmpty();
+
+        void LeaveEntry()
+        {
+            using var left = h.Owner.Temp.Reserve(Guid.NewGuid());
+            left.Path.Create();
+            File.WriteAllText(left.Path.CombineFile("1.txt", PathOptions.None).PathExport, "left by an add");
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Add_ThatEndedAndCouldNotRemoveItsWorkingDirectory_LeavesItToTheNextRunOrSessionStart(bool sessionStart)
+    {
+        RepoOwnerTestHarness.RequireWindows("A file that is open without sharing deletion cannot be deleted");
+
+        await using var h = await RepoTransactionTestHarness.CreateAsync();
+        var transaction = h.Begin();
+        FileStream? held = null;
+
+        // Something of the pipeline still has a file open in the working directory when the add ends, as a process that has not exited has.
+        h.Factory.StepHook = (step, _) =>
+        {
+            if (step is RepoTransactionStep.AddPipelineCompleted)
+            {
+                var directory = h.Repo.Layout.TempDirectory.CombineDirectory(h.TempEntries().ShouldHaveSingleItem(), PathOptions.None);
+                held = directory.CombineFile("held.tmp", PathOptions.None).OpenStream(FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            }
+        };
+
+        FileId file;
+
+        try
+        {
+            file = await RepoTransactionTestHarness.AddAsync(transaction);
+            h.TempEntries().Count.ShouldBe(1);
+            h.Owner.Temp.ReservedCount.ShouldBe(0);
+        }
+        finally
+        {
+            held?.Dispose();
+        }
+
+        (await transaction.CommitAsync(_ => Task.CompletedTask)).Outcome.ShouldBe(JournalCommitOutcome.Committed);
+
+        if (sessionStart)
+            await h.EndSessionAndTakeAgainAsync();
+        else
+            (await h.RunAsync()).TempEntriesLeft.ShouldBe(0);
+
+        h.TempEntries().ShouldBeEmpty();
+        h.ReadMain(file).ShouldBe("content");
     }
 
     [TestMethod]
@@ -293,7 +387,10 @@ public sealed class RepoTransactionAddTests
         var ex = await Should.ThrowAsync<InvalidOperationException>(
             () => RepoTransactionTestHarness.AddAsync(transaction, pipeline: FileProcessingPipeline.Empty.WithVariant("thumb", processor)));
 
-        ex.Message.ShouldContain($"variant 'thumb' cannot be added with the extension '{extension}'");
+        // The new file has no ID that the message could name.
+        ex.Message.ShouldBe(
+            $"Variant 'thumb' of the new file cannot be added with the extension '{extension}', which the repository uses for its own entries.");
+
         h.GroupCount().ShouldBe(0);
         h.Owner.Temp.ReservedCount.ShouldBe(0);
         h.TempEntries().ShouldBeEmpty();
@@ -454,6 +551,23 @@ public sealed class RepoTransactionAddTests
         // A sequential ID is a version 7 UUID, which carries its time, and a secure one is a random version 4 UUID.
         file.Guid.Version.ShouldBe(expectedVersion);
         repo.HasGroup(file.Guid).ShouldBeTrue();
+    }
+
+    [TestMethod]
+    public async Task Add_SequentialIds_GoByTheOrderInWhichTheFilesWereStored_AndNotByWhenTheirAddsBegan()
+    {
+        await using var h = await RepoTransactionTestHarness.CreateAsync();
+        var (slow, quick) = (h.Begin(), h.Begin());
+        FileId? storedFirst = null;
+
+        // Another add begins and ends while the pipeline of this one runs.
+        var pipeline = new FileProcessingPipeline(new ActingRewriteProcessor(
+            () => storedFirst = RepoTransactionTestHarness.AddAsync(quick).GetAwaiter().GetResult(), [1]));
+
+        var storedLast = await RepoTransactionTestHarness.AddAsync(slow, pipeline: pipeline);
+
+        storedFirst.ShouldNotBeNull();
+        storedLast.ToOrderedBytes().AsSpan().SequenceCompareTo(storedFirst.ToOrderedBytes()).ShouldBeGreaterThan(0);
     }
 
     // The source stream
@@ -644,15 +758,14 @@ public sealed class RepoTransactionAddTests
         await using var h = await RepoTransactionTestHarness.CreateAsync();
         var transaction = h.Begin();
         KeyLockHolder? other = null;
-        FileId? taken = null;
+        var taken = FileId.CreateSequential();
+
+        h.Factory.FileIdHook = () => taken;
 
         h.Factory.StepHook = (step, _) =>
         {
             if (step is RepoTransactionStep.AddPipelineCompleted)
-            {
-                taken = h.FileBeingAdded();
                 other = KeyLockHolder.Lock(h.Owner, taken.Guid);
-            }
         };
 
         var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -675,10 +788,11 @@ public sealed class RepoTransactionAddTests
         transaction.Journal.ShouldBeNull();
         (h.Journal.TransactionCount, h.Journal.FileCount).ShouldBe((0, 0));
         h.Repo.ReadJournal().Lines.ShouldBeEmpty();
-        h.HasGroup(taken!).ShouldBeFalse();
+        h.HasGroup(taken).ShouldBeFalse();
         h.TempEntries().ShouldBeEmpty();
 
         h.Factory.StepHook = null;
+        h.Factory.FileIdHook = null;
         h.HasGroup(await RepoTransactionTestHarness.AddAsync(transaction)).ShouldBeTrue();
     }
 
@@ -688,17 +802,10 @@ public sealed class RepoTransactionAddTests
         await using var h = await RepoTransactionTestHarness.CreateAsync();
         var (transaction, first) = await h.OpenTransactionAsync();
         var journal = transaction.Journal!;
-        IAbsoluteFilePath? othersMain = null;
-        FileId? taken = null;
+        var taken = FileId.CreateSequential();
+        var othersMain = RepoOwnerTestHarness.CreateGroup(h.Repo.Layout, taken.Guid);
 
-        h.Factory.StepHook = (step, _) =>
-        {
-            if (step is RepoTransactionStep.AddPipelineCompleted)
-            {
-                taken = h.FileBeingAdded();
-                othersMain = RepoOwnerTestHarness.CreateGroup(h.Repo.Layout, taken.Guid);
-            }
-        };
+        h.Factory.FileIdHook = () => taken;
 
         var ex = await Should.ThrowAsync<IOException>(() => RepoTransactionTestHarness.AddAsync(transaction, "second"));
 
@@ -706,12 +813,12 @@ public sealed class RepoTransactionAddTests
 
         // Checked before the line: neither the add's clean-up nor the rollback of the transaction touches the other file's group.
         h.AddsOf(journal).ShouldBe([first.Guid]);
-        h.Journal.TryGetFileStatus(taken!.Guid, out _).ShouldBeFalse();
+        h.Journal.TryGetFileStatus(taken.Guid, out _).ShouldBeFalse();
         transaction.EndReason.ShouldBeNull();
 
         await transaction.RollbackAsync();
 
-        othersMain!.Exists.ShouldBeTrue();
+        othersMain.Exists.ShouldBeTrue();
         h.HasGroup(first).ShouldBeFalse();
     }
 
@@ -720,29 +827,22 @@ public sealed class RepoTransactionAddTests
     {
         await using var h = await RepoTransactionTestHarness.CreateAsync();
         var transaction = h.Begin();
-        JournalTransaction? other = null;
-        FileId? taken = null;
+        var taken = FileId.CreateSequential();
 
-        h.Factory.StepHook = (step, _) =>
-        {
-            if (step is RepoTransactionStep.AddPipelineCompleted)
-            {
-                // Another transaction added a file under this ID and its group is gone again, as after an add that was discarded: the line is
-                // left.
-                taken = h.FileBeingAdded();
-                other = h.Journal.Begin();
-                h.Journal.AddAsync(other, taken.Guid).AsTask().GetAwaiter().GetResult().ShouldBe(JournalAddResult.Added);
-            }
-        };
+        // Another transaction added a file under this ID and its group is gone again, as after an add that was discarded: the line is left.
+        var other = h.Journal.Begin();
+        (await h.Journal.AddAsync(other, taken.Guid)).ShouldBe(JournalAddResult.Added);
+
+        h.Factory.FileIdHook = () => taken;
 
         var ex = await Should.ThrowAsync<IOException>(() => RepoTransactionTestHarness.AddAsync(transaction));
 
         ex.Message.ShouldContain("already in use");
         transaction.EndReason.ShouldBeNull();
         transaction.Journal.ShouldBeNull();
-        h.HasGroup(taken!).ShouldBeFalse();
-        h.Journal.TryGetFileStatus(taken!.Guid, out var status).ShouldBeTrue();
-        status.TransactionId.ShouldBe(other!.TransactionId);
+        h.HasGroup(taken).ShouldBeFalse();
+        h.Journal.TryGetFileStatus(taken.Guid, out var status).ShouldBeTrue();
+        status.TransactionId.ShouldBe(other.TransactionId);
         h.AddsOf(other).ShouldBe([taken.Guid]);
     }
 
@@ -785,16 +885,25 @@ public sealed class RepoTransactionAddTests
     // An add that fails
 
     [TestMethod]
-    public async Task Add_PipelineFails_LeavesNothingButHasNotEnteredTheJournal()
+    public async Task Add_PipelineFails_LeavesNothing_HasNotEnteredTheJournal_AndGeneratesNoFileId()
     {
         await using var h = await RepoTransactionTestHarness.CreateAsync();
         var transaction = h.Begin();
+        bool idGenerated = false;
+
+        h.Factory.FileIdHook = () =>
+        {
+            idGenerated = true;
+            return FileId.CreateSequential();
+        };
+
         var failure = new InvalidOperationException("The processor failed.");
         var pipeline = new FileProcessingPipeline(new ActingRewriteProcessor(() => throw failure, [1]));
 
         (await Should.ThrowAsync<FileProcessingException>(() => RepoTransactionTestHarness.AddAsync(transaction, pipeline: pipeline)))
             .InnerException.ShouldBeSameAs(failure);
 
+        idGenerated.ShouldBeFalse();
         transaction.EndReason.ShouldBeNull();
         transaction.Journal.ShouldBeNull();
         h.Journal.TransactionCount.ShouldBe(0);

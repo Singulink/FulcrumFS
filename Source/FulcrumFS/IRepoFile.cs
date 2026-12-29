@@ -90,9 +90,12 @@ public interface IRepoFile
     /// whichever pattern is passed. The local implementation opens the file with <see cref="FileOptions.SequentialScan"/> or
     /// <see cref="FileOptions.RandomAccess"/>.</para>
     /// <para>
-    /// An open stream must not prevent the file from being deleted. The local implementation opens the file as <c>RepoFileInfo.Open</c> does, with
-    /// <see cref="FileShare.Read"/> | <see cref="FileShare.Delete"/>: other readers can open the file concurrently, and the repository can delete the file
-    /// while the stream is still open.</para>
+    /// An open stream must not prevent the file from being replaced or removed. <b>A stream that is open when its file is replaced or removed either goes
+    /// on reading the content it was opened on or fails with an <see cref="IOException"/>.</b> It never returns content of two versions.</para>
+    /// <para>
+    /// The streams of the local implementation go on reading. It opens the file as <c>RepoFileInfo.Open</c> does, with <see cref="FileShare.Read"/> |
+    /// <see cref="FileShare.Delete"/>: other readers can open the file concurrently, and the repository can delete the file while the stream is still
+    /// open.</para>
     /// </remarks>
     /// <exception cref="IOException">The content is no longer available, for example because a cleanup pass physically removed the file after it was
     /// fetched.</exception>

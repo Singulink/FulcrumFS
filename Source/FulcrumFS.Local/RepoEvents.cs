@@ -438,7 +438,7 @@ internal sealed class RepoEvents
         RepoEventInvoker.InvokeEach(CorruptionDetected, info, ref thrown);
 
         if (Repository is { } repository)
-            RepoEventInvoker.InvokeEach<IReadOnlyFileRepo, RepoCorruptionInfo>(repository.CorruptionDetectedHandler, repository, info, ref thrown);
+            RepoEventInvoker.InvokeEach(repository.CorruptionDetectedHandler, repository, info, ref thrown);
     }
 
     // The subscribers of the overdue housekeeping: the handler property's, and then the public event's, each on its own.

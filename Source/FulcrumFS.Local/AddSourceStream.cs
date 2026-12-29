@@ -23,7 +23,6 @@ internal sealed class AddSourceStream
     /// Creates the processing context that reads the stream, which takes it over.
     /// </summary>
     public FileProcessingContext CreateContext(
-        FileId fileId,
         string? variantId,
         IAbsoluteDirectoryPath tempWorkingDir,
         string extension,
@@ -31,7 +30,7 @@ internal sealed class AddSourceStream
     {
         Debug.Assert(!_isTakenOver, "Only one context can take the stream over.");
 
-        var context = new FileProcessingContext(fileId, variantId, tempWorkingDir, _stream, extension, _leaveOpen, cancellationToken);
+        var context = new FileProcessingContext(variantId, tempWorkingDir, _stream, extension, _leaveOpen, cancellationToken);
         _isTakenOver = true;
 
         return context;

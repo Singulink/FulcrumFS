@@ -31,7 +31,12 @@ namespace FulcrumFS;
 /// undoes nothing, unless the call fails and throws its own exception. <see cref="HousekeepingRunCompleted"/> is raised by the run itself. Any other
 /// event is raised by the next operation that finishes, and what its handlers throw is listed in the result of the next housekeeping run (see
 /// <see cref="FileRepoRunResult.EventHandlerExceptions"/>). A dispose never throws a handler's exception. A handler runs on the thread of the operation
-/// that raises its event, which for the repository's background work is a thread of the thread pool.</para>
+/// that raises its event, which for the repository's background work is a thread of the thread pool. <see cref="TransactionCompletionFailed"/> is the
+/// one event that <see cref="IFileRepo"/> has. The others are only here, for the code that creates the repository to subscribe to.</para>
+/// <para>
+/// <b>Open streams.</b> A stream that is open when its file is replaced, retired or removed goes on reading the content it was opened on, to its end.
+/// This holds for every stream that the instance or a <see cref="RepoFileInfo"/> opens, and is more than <see cref="IRepoFile"/> promises for every
+/// implementation, whose streams may fail instead.</para>
 /// <para>
 /// <b>Disposing</b> the instance cancels a housekeeping run that is under way, waits for its steps, and gives the lock up. Dispose it with
 /// <see cref="DisposeAsync"/> where possible: <see cref="Dispose"/> blocks for the same wait.</para>

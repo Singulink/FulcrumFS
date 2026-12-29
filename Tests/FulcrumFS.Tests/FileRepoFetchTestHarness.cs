@@ -103,9 +103,9 @@ internal static class FileRepoFetchTestHarness
     }
 
     // Collects what the public corruption event reports, with its sender.
-    public static List<(IReadOnlyFileRepo Sender, RepoCorruptionInfo Info)> TrackCorruption(FileRepo repo)
+    public static List<(FileRepo Sender, RepoCorruptionInfo Info)> TrackCorruption(FileRepo repo)
     {
-        var raised = new List<(IReadOnlyFileRepo Sender, RepoCorruptionInfo Info)>();
+        var raised = new List<(FileRepo Sender, RepoCorruptionInfo Info)>();
 
         repo.CorruptionDetected += (sender, info) =>
         {

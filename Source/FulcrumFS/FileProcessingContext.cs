@@ -7,6 +7,10 @@ namespace FulcrumFS;
 /// <summary>
 /// Represents the context for processing a file, providing access to the source file or stream and methods to create new work files or directories.
 /// </summary>
+/// <remarks>
+/// The context does not say which file of the repository is processed: a new file has no ID while its pipeline runs, since a repository can generate the ID
+/// once it stores the result.
+/// </remarks>
 public sealed class FileProcessingContext : IAsyncDisposable
 {
     private readonly IAbsoluteDirectoryPath _tempWorkingDir;
@@ -15,11 +19,6 @@ public sealed class FileProcessingContext : IAsyncDisposable
     private bool _leaveOpen;
 
     private int _lastWorkEntryId;
-
-    /// <summary>
-    /// Gets the file ID that is being processed in the pipeline.
-    /// </summary>
-    public FileId FileId { get; }
 
     /// <summary>
     /// Gets the variant ID of the file being processed in the pipeline, or <see langword="null"/> if the file is not a variant.
@@ -90,7 +89,6 @@ public sealed class FileProcessingContext : IAsyncDisposable
     /// <summary>
     /// Initializes a new instance of the <see cref="FileProcessingContext"/> class whose source is the specified file.
     /// </summary>
-    /// <param name="fileId">The ID of the file group the processed file belongs to.</param>
     /// <param name="variantId">The normalized ID of the variant being processed, or <see langword="null"/> if the main file is being processed.</param>
     /// <param name="tempWorkingDir">A directory reserved for this context. It does not need to exist: work files and directories are created inside it, and it
     /// is deleted with everything in it when the context is disposed.</param>
@@ -104,7 +102,6 @@ public sealed class FileProcessingContext : IAsyncDisposable
     /// <exception cref="ArgumentException"><paramref name="variantId"/> is not <see langword="null"/> or a valid normalized variant ID.</exception>
     [EditorBrowsable(EditorBrowsableState.Never)]
     public FileProcessingContext(
-        FileId fileId,
         string? variantId,
         IAbsoluteDirectoryPath tempWorkingDir,
         IAbsoluteFilePath sourceFile,
@@ -112,7 +109,6 @@ public sealed class FileProcessingContext : IAsyncDisposable
     {
         ThrowIfInvalidVariantId(variantId);
 
-        FileId = fileId;
         VariantId = variantId;
         _tempWorkingDir = tempWorkingDir;
 
@@ -124,7 +120,6 @@ public sealed class FileProcessingContext : IAsyncDisposable
     /// <summary>
     /// Initializes a new instance of the <see cref="FileProcessingContext"/> class whose source is the specified stream.
     /// </summary>
-    /// <param name="fileId">The ID of the file group the processed file belongs to.</param>
     /// <param name="variantId">The normalized ID of the variant being processed, or <see langword="null"/> if the main file is being processed.</param>
     /// <param name="tempWorkingDir">A directory reserved for this context. It does not need to exist: work files and directories are created inside it, and it
     /// is deleted with everything in it when the context is disposed.</param>
@@ -142,7 +137,6 @@ public sealed class FileProcessingContext : IAsyncDisposable
     /// <paramref name="extension"/> is not a valid file extension.</exception>
     [EditorBrowsable(EditorBrowsableState.Never)]
     public FileProcessingContext(
-        FileId fileId,
         string? variantId,
         IAbsoluteDirectoryPath tempWorkingDir,
         Stream stream,
@@ -152,7 +146,6 @@ public sealed class FileProcessingContext : IAsyncDisposable
     {
         ThrowIfInvalidVariantId(variantId);
 
-        FileId = fileId;
         VariantId = variantId;
         _tempWorkingDir = tempWorkingDir;
 

@@ -126,7 +126,7 @@ public sealed partial class FileRepo
         List<Exception>? thrown = null;
 
         for (int i = 0; i < found.Count; i++)
-            RepoEventInvoker.InvokeEach<IReadOnlyFileRepo, RepoCorruptionInfo>(handler, this, found[i].ToCorruptionInfo(), ref thrown);
+            RepoEventInvoker.InvokeEach(handler, this, found[i].ToCorruptionInfo(), ref thrown);
 
         if (!isFailing)
             RepoEventInvoker.ThrowIfAny(thrown);

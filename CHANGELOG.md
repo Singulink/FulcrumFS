@@ -10,6 +10,9 @@ In development on the `format-v3` branch. This section grows as the work lands.
 - `ThrowWhenMainSourceUnchanged` is now `UnchangedMainSourceMode`, an enum with the values `Store` (the default) and `Throw`, also as the parameter of `ToPipeline`
 - A `FileSourceUnchangedException` that a processor throws itself fails the add of a variant, where it stored an alias if the option was set. A processor reports that it made no changes through its result
 - `RepoVariantPendingCleanupException` is gone: a retired variant can be added again at once, whatever its retirement left on disk
+- `CorruptionDetected` is no longer on `IFileRepo`. It is an event of `FileRepo`, whose handlers receive the `FileRepo`: subscribe to it where the repository is created. Through the interfaces, damage shows in the exceptions that a call throws (`RepoCorruptedException`, `DanglingAliasException`) and in `IRepoFileGroup.DanglingAliases`
+- `FileProcessingContext` has no `FileId`, and its constructors have no `fileId` parameter. The ID of a new file is generated once its pipeline has run, so a pipeline that fails uses none, and sequential IDs follow the order in which files were stored and not the order in which their adds began
+- `IFileRepo` and `IRepoFile` promise less about a stream that is open when its file is replaced or removed: it either goes on reading the content it was opened on or fails with an `IOException`, and never returns content of two versions. An implementation may do either. The streams of `FileRepo` go on reading, as before
 
 ### New
 

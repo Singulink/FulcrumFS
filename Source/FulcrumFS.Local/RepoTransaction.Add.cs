@@ -37,12 +37,12 @@ internal sealed partial class RepoTransaction
     /// <item><b>The floor of free space.</b> The add is refused while the free space of the repository's volume is below the floor (see
     /// <see cref="RepoOwner.EnsureFreeSpaceForAdd"/>), before anything is written.</item>
     /// <item>The lock is made sure of.</item>
-    /// <item>The pipelines run in working directories of their own, which are reserved. No lock of a file is held and the transaction has not
-    /// entered the journal for this file: an add that fails here has nothing on disk but its working directories.</item>
+    /// <item>The pipelines run in working directories of their own, which are reserved. The new file has no ID yet, no lock of a file is held and the
+    /// transaction has not entered the journal for this file: an add that fails here has nothing on disk but its working directories.</item>
     /// <item>The lock is made sure of again, since a pipeline can run for minutes, and the transaction enters the journal if this is the first
     /// operation of its batch.</item>
-    /// <item>The add takes the file's lock, which it holds until it returns, and checks that the new file ID is not taken: the lock is free and
-    /// there is no group.</item>
+    /// <item>The ID of the new file is generated. The add takes the file's lock, which it holds until it returns, and checks that the ID is not taken:
+    /// the lock is free and there is no group.</item>
     /// <item>The file enters the journal's set of files being added and the line of the add is appended to the journal, in one hold of the
     /// journal lock, and the add waits for the confirmed flush of that line: the line is on disk, and the instance was the owner by a check that
     /// began after it was. <b>A file being added is listed before it exists.</b></item>
@@ -148,8 +148,7 @@ internal sealed partial class RepoTransaction
 
         await EnsureLockAsync(cancellationToken).ConfigureAwait(false);
 
-        var fileId = _factory.CreateFileId();
-        var add = new RepoFileAdd(_owner, fileId, progressCallback, cancellationToken);
+        var add = new RepoFileAdd(_owner, progressCallback, cancellationToken);
 
         try
         {
@@ -172,7 +171,7 @@ internal sealed partial class RepoTransaction
 
             try
             {
-                return await AddToGroupAsync(add, journal, fileId, cancellationToken).ConfigureAwait(false);
+                return await AddToGroupAsync(add, journal, cancellationToken).ConfigureAwait(false);
             }
             finally
             {
@@ -195,9 +194,10 @@ internal sealed partial class RepoTransaction
     }
 
     // The second half of an add: under the file's lock, the journal first and the group only if the journal says so.
-    private async ValueTask<RepoFileGroupInfo> AddToGroupAsync(
-        RepoFileAdd add, JournalTransaction journal, FileId fileId, CancellationToken cancellationToken)
+    private async ValueTask<RepoFileGroupInfo> AddToGroupAsync(RepoFileAdd add, JournalTransaction journal, CancellationToken cancellationToken)
     {
+        // The new file gets its ID here, where the lock below is the first thing that needs it.
+        var fileId = _factory.CreateFileId();
         var fileGuid = fileId.Guid;
         bool isLocked = false;
 
@@ -235,7 +235,7 @@ internal sealed partial class RepoTransaction
                 // passed, that instance had not begun to read the journal: it reads the line and rolls the transaction back. A group that is
                 // created after that is listed by no unfinished transaction of the new owner and is never referenced, which costs its space.
                 var hook = _factory.StepHook;
-                return add.MoveIn(hook is null ? null : () => hook(RepoTransactionStep.AddFilesMoved, this));
+                return add.MoveIn(fileId, hook is null ? null : () => hook(RepoTransactionStep.AddFilesMoved, this));
             }
             catch
             {

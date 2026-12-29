@@ -20,7 +20,7 @@ The repository and the objects it returns each have an interface, implemented by
 
 | Interface | Local implementation | Role |
 |---|---|---|
-| <xref:FulcrumFS.IFileRepo> | <xref:FulcrumFS.FileRepo> | Transactions, fetches, variants, enumeration, cleanup and events. |
+| <xref:FulcrumFS.IFileRepo> | <xref:FulcrumFS.FileRepo> | Transactions, fetches, variants, enumeration, cleanup, and the event of a commit that could not be completed. |
 | <xref:FulcrumFS.IFileRepoTransaction> | <xref:FulcrumFS.FileRepoTransaction> | Adds and deletes main files, committed or rolled back as a whole. |
 | <xref:FulcrumFS.IFileRepoStagedTransaction> | <xref:FulcrumFS.FileRepoStagedTransaction> | A transaction for many deletions, committed in two calls. |
 | <xref:FulcrumFS.IFileRepoStage> | <xref:FulcrumFS.FileRepoStage> | The second of those two calls. |
@@ -63,6 +63,7 @@ Creating and configuring a repository depends on where it is stored, so these me
 - <xref:FulcrumFS.FileRepo.EnsureCreated*> and <xref:FulcrumFS.FileRepo.EnsureInitialized*>, which create, repair and open the directory.
 - <xref:FulcrumFS.FileRepo.FilesDirectory> and <xref:FulcrumFS.RepoFileInfo.Path>, the local paths, and <xref:FulcrumFS.RepoFileInfo.Open*>, which returns a <xref:System.IO.FileStream>.
 - <xref:FulcrumFS.RepoFileInfo.Length>, a property that reads the size once and keeps it (use <xref:FulcrumFS.RepoFileInfo.Path> for a live read). The interface has the method <xref:FulcrumFS.IRepoFile.GetLengthAsync*?displayProperty=nameWithType> instead, which also reads the size once and caches it.
+- <xref:FulcrumFS.FileRepo.CorruptionDetected>, the event that reports damage in the repository. Through the interface, code learns of damage only from the call that meets it: by its exception, or by <xref:FulcrumFS.IRepoFileGroup.DanglingAliases>.
 - <xref:FulcrumFS.FileRepo.Dispose*>, which releases the repository lock. The interface is not disposable, because code that uses a repository does not own it.
 
 <xref:FulcrumFS.IFileRepo.DeleteMode?displayProperty=nameWithType>, <xref:FulcrumFS.IFileRepo.FileIdMode?displayProperty=nameWithType> and <xref:FulcrumFS.IFileRepo.IsReadOnly?displayProperty=nameWithType> are on the interface even though they come from the options, because applications base decisions on them:

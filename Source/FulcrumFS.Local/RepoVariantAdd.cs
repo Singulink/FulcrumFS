@@ -369,7 +369,7 @@ internal sealed class RepoVariantAdd : IAsyncDisposable
         _nodes.Add(node);
 
         var workingDirectory = node.Reservation.Path;
-        var context = new FileProcessingContext(_fileId, variantId, workingDirectory, source, _cancellationToken);
+        var context = new FileProcessingContext(variantId, workingDirectory, source, _cancellationToken);
 
         node.Context = context;
 
@@ -429,12 +429,17 @@ internal sealed class RepoVariantAdd : IAsyncDisposable
     /// Throws if the result of a variant's pipeline has the extension of an alias, a delete marker or a rebase marker: a data file with it would be read
     /// as one, and a delete marker retires its variant.
     /// </summary>
-    public static void ThrowIfMarkerExtension(FileId fileId, string variantId, string extension)
+    /// <param name="fileId">The ID of the file, or <see langword="null"/> for a new file, which has none while its pipelines run.</param>
+    /// <param name="variantId">The ID of the variant.</param>
+    /// <param name="extension">The extension of the result.</param>
+    public static void ThrowIfMarkerExtension(FileId? fileId, string variantId, string extension)
     {
         if (RepoGroupEntry.IsMarkerExtension(extension))
         {
+            string variant = fileId is null ? $"Variant '{variantId}' of the new file" : $"File ID '{fileId}' variant '{variantId}'";
+
             throw new InvalidOperationException(
-                $"File ID '{fileId}' variant '{variantId}' cannot be added with the extension '{extension}', which the repository uses for its own entries.");
+                $"{variant} cannot be added with the extension '{extension}', which the repository uses for its own entries.");
         }
     }
 
