@@ -17,6 +17,15 @@ public sealed class FFprobeUtilsTests
     // this close to the expected one counts as equal to it.
     private const double DurationTolerance = 0.0001;
 
+    // FFmpeg 9.1 reports the total of the sample durations as the duration of a video with reordered frames, and later builds report the time from the start of
+    // its first frame to the end of its last one (FFmpeg commit 9c91b8b77c). These are the later values for the files where the two differ, which have gaps
+    // between their last frames.
+    private static readonly Dictionary<string, (double Format, double VideoStream)> _laterFFmpegDurations = new()
+    {
+        ["bbb_sunflower_1080p_60fps_normal-1s.mp4"] = (1.083, 1.05),
+        ["bbb_sunflower_1080p_60fps_normal-25s.mp4"] = (25.066333, 25.033333),
+    };
+
     private static readonly IAbsoluteDirectoryPath _appDir = DirectoryPath.GetAppBase();
     private static readonly IAbsoluteDirectoryPath _videosDir = _appDir.CombineDirectory("Videos");
 
@@ -32,7 +41,7 @@ public sealed class FFprobeUtilsTests
     internal async Task ValidateReading(string file, FFprobeUtils.VideoFileInfo expectedInfo)
     {
         var actualInfo = await FFprobeUtils.GetVideoFileAsync(_videosDir.CombineFile(file), TestContext.CancellationToken);
-        actualInfo = WithExpectedValuesWhereFFmpegBuildsDiffer(actualInfo, expectedInfo);
+        actualInfo = WithExpectedValuesWhereFFmpegBuildsDiffer(file, actualInfo, expectedInfo);
         actualInfo.FormatName.ShouldBe(expectedInfo.FormatName);
         if (actualInfo.FormatName != expectedInfo.FormatName ||
             actualInfo.Duration != expectedInfo.Duration ||
@@ -46,8 +55,12 @@ public sealed class FFprobeUtilsTests
         }
     }
 
-    private static FFprobeUtils.VideoFileInfo WithExpectedValuesWhereFFmpegBuildsDiffer(FFprobeUtils.VideoFileInfo actual, FFprobeUtils.VideoFileInfo expected)
+    private static FFprobeUtils.VideoFileInfo WithExpectedValuesWhereFFmpegBuildsDiffer(
+        string file,
+        FFprobeUtils.VideoFileInfo actual,
+        FFprobeUtils.VideoFileInfo expected)
     {
+        (double Format, double VideoStream)? later = _laterFFmpegDurations.TryGetValue(file, out var durations) ? durations : null;
         var streams = actual.Streams;
 
         if (streams.Length == expected.Streams.Length)
@@ -61,7 +74,7 @@ public sealed class FFprobeUtilsTests
                     // FFmpeg 9.1 reports no profile for an H.266 stream and later builds do, so one that is reported where none is expected is accepted.
                     (FFprobeUtils.VideoStreamInfo a, FFprobeUtils.VideoStreamInfo e) => a with
                     {
-                        Duration = ExpectedIfClose(a.Duration, e.Duration),
+                        Duration = ExpectedIfClose(a.Duration, e.Duration, later?.VideoStream),
                         ProfileName = e.ProfileName is null && e.CodecName == VideoCodec.VVC.Name ? null : a.ProfileName,
                     },
                     (FFprobeUtils.AudioStreamInfo a, FFprobeUtils.AudioStreamInfo e) => a with { Duration = ExpectedIfClose(a.Duration, e.Duration) },
@@ -72,10 +85,12 @@ public sealed class FFprobeUtilsTests
             streams = builder.ToImmutable();
         }
 
-        return new(actual.FormatName, ExpectedIfClose(actual.Duration, expected.Duration), streams);
+        return new(actual.FormatName, ExpectedIfClose(actual.Duration, expected.Duration, later?.Format), streams);
 
-        static double? ExpectedIfClose(double? actual, double? expected) =>
-            actual is { } a && expected is { } e && Math.Abs(a - e) <= DurationTolerance ? expected : actual;
+        static double? ExpectedIfClose(double? actual, double? expected, double? laterExpected = null) =>
+            IsClose(actual, expected) || IsClose(actual, laterExpected) ? expected : actual;
+
+        static bool IsClose(double? actual, double? expected) => actual is { } a && expected is { } e && Math.Abs(a - e) <= DurationTolerance;
     }
 
     private static string ToPrettyString(FFprobeUtils.VideoFileInfo info)
