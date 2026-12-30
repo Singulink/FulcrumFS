@@ -36,14 +36,17 @@ namespace FulcrumFS;
 public interface IFileRepo : IReadOnlyFileRepo
 {
     /// <summary>
-    /// Occurs when a commit could not be completed after the application's database commit had returned. The database holds the commit, and the files of
-    /// the transaction are kept until they are resolved against the database.
+    /// Occurs when a commit could not be completed, or could not be confirmed as completed, after the application's database commit had returned. The
+    /// database holds the commit, and the files of the transaction are kept until they are resolved against the database.
     /// </summary>
     /// <remarks>
     /// <para>
     /// The handler receives the repository and a <see cref="RepoTransactionCompletionFailureInfo"/> with the ID of the transaction and the failure. Once the
     /// application's database commit has returned, a commit does not throw for a failure of its own: it is raised through this event instead, once, by the
     /// commit call itself, before that call returns.</para>
+    /// <para>
+    /// An implementation that could not learn whether the repository recorded the commit, such as one that reaches its repository over a network and
+    /// lost the answer, raises the event too. The commit may then have been recorded all the same, in which case nothing is left to resolve.</para>
     /// <para>
     /// <b>An exception that a handler throws comes out of the commit call and undoes nothing.</b> The transaction is committed all the same, so a call
     /// site must not take an exception from a commit to mean that nothing was committed, and must not run its database work again because of it. Every

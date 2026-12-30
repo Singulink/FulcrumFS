@@ -1,12 +1,12 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// Describes a commit that the repository could not record after its database commit had returned, which the repository's
-/// <see cref="IFileRepo.TransactionCompletionFailed"/> event reports.
+/// Describes a commit that the repository could not record, or could not confirm that it recorded, after its database commit had returned, which the
+/// repository's <see cref="IFileRepo.TransactionCompletionFailed"/> event reports.
 /// </summary>
 /// <remarks>
 /// <para>
-/// A commit that the repository cannot record in the session in which its transaction was staged, and the commit of a transaction that the
+/// In the local repository, a commit that the repository cannot record in the session in which its transaction was staged, and the commit of a transaction that the
 /// repository had already ended as one whose outcome it does not know (for example because it stayed staged for too long), is recorded as a late
 /// commit, which is tried once. This info is given when the late commit failed: the repository lock could not be taken, or the commit could not be
 /// written or its write could not be confirmed.</para>
@@ -32,7 +32,8 @@ public sealed class RepoTransactionCompletionFailureInfo
     }
 
     /// <summary>
-    /// Gets the ID under which the repository's journal records the transaction: sixteen lowercase hexadecimal digits.
+    /// Gets the ID under which the repository records the transaction. Its form depends on the implementation: that of the local repository is sixteen
+    /// lowercase hexadecimal digits, as in its journal.
     /// </summary>
     public string TransactionId { get; }
 
