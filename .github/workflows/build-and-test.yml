@@ -7,8 +7,9 @@ on:
     branches: [ main ]
 
   # Weekly, whether or not anything was pushed: ffmpeg is built from upstream build systems that are followed at their heads, so a change there, or a new
-  # FFmpeg release that breaks a test, shows up within a week instead of at the next push. (GitHub runs a scheduled workflow on the default branch only, and
-  # pauses it after 60 days without activity in the repository.)
+  # FFmpeg release that breaks a test, shows up within a week instead of at the next push. The weekly run is also the one whose Windows job builds FFmpeg's
+  # current master in place of the latest release, so a failure of its video tests can come from a change in FFmpeg that no release has yet. (GitHub runs
+  # a scheduled workflow on the default branch only, and pauses it after 60 days without activity in the repository.)
   schedule:
     - cron: '23 5 * * 1'
 
@@ -162,6 +163,9 @@ jobs:
       if: ${{ runner.os == 'Windows' && success() }}
       env:
         FFMPEG_OUTPUT_DIR: ${{ github.workspace }}/Binaries
+
+        # The latest FFmpeg release, which is what users build by default, except in the weekly run, which builds FFmpeg's current master.
+        FFMPEG_VERSION: ${{ github.event_name == 'schedule' && 'master' || 'latest' }}
       run: |
         New-Item -ItemType Directory -Force -Path $env:FFMPEG_OUTPUT_DIR | Out-Null
         .\.github\scripts\build-ffmpeg\windows\bootstrap-windows.ps1

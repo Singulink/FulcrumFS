@@ -2,7 +2,9 @@
 # sources from several third-party servers that are occasionally unavailable, so a transient failure (e.g. a download link being temporarily down) should not
 # fail the whole CI run on the first try. build-ffmpeg.ps1 deletes the work directory an earlier attempt left behind, so each retry starts from a clean slate.
 #
-# CI builds FFmpeg's current master (users get the latest release by default), which is how the video tests keep running against current FFmpeg.
+# The workflow names the FFmpeg version to build in FFMPEG_VERSION. Runs for a push or a pull request build the latest release, which is what users get by
+# default, so that a failure there comes from a change of ours. The weekly run builds FFmpeg's current master instead, which shows what the next release
+# changes for the video tests before it is out.
 
 $ErrorActionPreference = 'Stop'
 
@@ -18,13 +20,14 @@ if (-not $env:FFMPEG_OUTPUT_DIR) {
 # Total number of attempts (1 initial + 2 retries).
 $maxAttempts = 3
 $buildScript = Join-Path $PSScriptRoot '..\..\..\..\Tools\FFmpeg\build-ffmpeg.ps1'
+$ffmpegVersion = if ($env:FFMPEG_VERSION) { $env:FFMPEG_VERSION } else { 'latest' }
 
 for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-    Write-Host "ffmpeg build attempt $attempt of $maxAttempts..."
+    Write-Host "ffmpeg build attempt $attempt of $maxAttempts (FFmpeg version: $ffmpegVersion)..."
 
     # Run the build in a child pwsh process so a thrown error or non-zero exit does not abort this
     # retry loop, and so each attempt starts from clean process state.
-    & pwsh -NoProfile -File $buildScript -OutputDir $env:FFMPEG_OUTPUT_DIR -FFmpegVersion master
+    & pwsh -NoProfile -File $buildScript -OutputDir $env:FFMPEG_OUTPUT_DIR -FFmpegVersion $ffmpegVersion
     $status = $LASTEXITCODE
 
     if ($status -eq 0) {
