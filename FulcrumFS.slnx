@@ -4,6 +4,9 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
+  <Folder Name="/Benchmarks/">
+    <Project Path="Benchmarks/FulcrumFS.Benchmarks/FulcrumFS.Benchmarks.csproj" />
+  </Folder>
   <Folder Name="/Source/">
     <Project Path="Source/FulcrumFS.Core/FulcrumFS.Core.csproj" />
     <Project Path="Source/FulcrumFS.Documents/FulcrumFS.Documents.csproj" />

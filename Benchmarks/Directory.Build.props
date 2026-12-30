@@ -1,0 +1,22 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+  <!--
+    A benchmark project is built in two forms from the same source: against the projects of this branch, and with -p:FulcrumFSBaseline=true against the
+    released packages. The paths are set here because NuGet restores into the intermediate directory, whose path is read before the project file is: each form
+    has a restore of its own, and neither overwrites the output of the other.
+  -->
+  <PropertyGroup>
+    <BenchmarkForm>v3</BenchmarkForm>
+    <BenchmarkForm Condition="'$(FulcrumFSBaseline)' == 'true'">v2</BenchmarkForm>
+
+    <BaseIntermediateOutputPath>$(MSBuildProjectDirectory)/obj/$(BenchmarkForm)/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildProjectDirectory)/bin/$(BenchmarkForm)/</BaseOutputPath>
+
+    <!-- The generated source files of the other form are not part of this one. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
+
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>
