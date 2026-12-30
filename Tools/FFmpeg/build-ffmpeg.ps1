@@ -13,8 +13,9 @@ param(
     # The directory to copy ffmpeg.exe and ffprobe.exe into.
     [Parameter(Mandatory = $true, Position = 0)] [string] $OutputDir,
 
-    # The FFmpeg release to build (for example 9.0.2), "latest" for the latest release (looked up when the build starts), or "master" for FFmpeg's current
-    # master. The libraries are always built at the heads of their repositories.
+    # The FFmpeg release to build (for example 9.0.2), "latest" for the latest release with the fixes its release branch has had since (looked up when the
+    # build starts), or "master" for FFmpeg's current master. The libraries are always built at the heads of their repositories, which a release as it was
+    # tagged can stop compiling with until its next point release: prefer "latest" to the number of the latest release.
     [string] $FFmpegVersion = 'latest',
 
     # The directory to build in, which media-autobuild_suite needs to be a short path without spaces. It must not exist, unless an earlier run of this script
@@ -45,15 +46,29 @@ if ($WorkDir.Contains(' ')) {
 
 $ffmpegRepo = 'https://git.ffmpeg.org/ffmpeg.git'
 
-# The tag of the requested release (FFmpeg tags release X.Y.Z as nX.Y.Z), or nothing for master, which the suite builds by default.
+# What to build: the tag of the requested release (FFmpeg tags release X.Y.Z as nX.Y.Z), the release branch of the latest release (release/X.Y), or nothing
+# for master, which the suite builds by default.
+#
+# The latest release is built at the head of its release branch and not at its tag. The suite builds every library at the head of its repository, and FFmpeg
+# puts the fixes that keep a release compiling with newer libraries on the release branch, where they wait for the next point release. FFmpeg 9.1 as tagged,
+# for example, stopped compiling when Vulkan-Headers 1.4.370 dropped a name it used, weeks before a 9.1.1 existed.
 $ffmpegTag = $null
+$ffmpegBranch = $null
 if ($FFmpegVersion -ne 'master') {
     $releaseTags = @(git ls-remote --tags --refs $ffmpegRepo | ForEach-Object { ($_ -split '\s+')[1] -replace '^refs/tags/', '' } |
         Where-Object { $_ -match '^n\d+\.\d+(\.\d+)?$' })
     if ($LASTEXITCODE -ne 0 -or $releaseTags.Count -eq 0) { throw "Could not list the FFmpeg releases at $ffmpegRepo." }
 
     if ($FFmpegVersion -eq 'latest') {
-        $ffmpegTag = $releaseTags | Sort-Object { [version]$_.Substring(1) } | Select-Object -Last 1
+        $latestTag = $releaseTags | Sort-Object { [version]$_.Substring(1) } | Select-Object -Last 1
+        $latestVersion = [version]$latestTag.Substring(1)
+        $ffmpegBranch = "release/$($latestVersion.Major).$($latestVersion.Minor)"
+
+        # The branch is taken from the latest tag and not from the list of branches: a release branch exists before its first release is tagged.
+        $branchRef = @(git ls-remote --heads --refs $ffmpegRepo "refs/heads/$ffmpegBranch")
+        if ($LASTEXITCODE -ne 0 -or $branchRef.Count -eq 0) {
+            throw "Could not find the branch $ffmpegBranch of FFmpeg $($latestTag.Substring(1)) at $ffmpegRepo."
+        }
     }
     elseif ($releaseTags -contains "n$FFmpegVersion") {
         $ffmpegTag = "n$FFmpegVersion"
@@ -63,7 +78,12 @@ if ($FFmpegVersion -ne 'master') {
     }
 }
 
-Write-Host "Building FFmpeg $(if ($ffmpegTag) { $ffmpegTag.Substring(1) } else { 'master' })."
+if ($ffmpegBranch) {
+    Write-Host "Building FFmpeg $($latestTag.Substring(1)) with the fixes of its release branch ($ffmpegBranch)."
+}
+else {
+    Write-Host "Building FFmpeg $(if ($ffmpegTag) { $ffmpegTag.Substring(1) } else { 'master' })."
+}
 
 # The build starts from a clean slate. A work directory that an earlier run of this script made (it has the marker file) is deleted, which on CI removes what a
 # failed attempt left behind (e.g. a partial git clone or a stale build\compilation_failed marker). Any other folder is someone's own (a developer's suite,
@@ -96,7 +116,7 @@ foreach ($f in 'ffmpeg_options.txt', 'mpv_options.txt') {
     Copy-Item -Force -Path (Join-Path $PSScriptRoot "windows\$f") -Destination (Join-Path $buildDir $f)
 }
 
-$ffmpegPath = if ($ffmpegTag) { "$ffmpegRepo#tag=$ffmpegTag" } else { $ffmpegRepo }
+$ffmpegPath = if ($ffmpegBranch) { "$ffmpegRepo#branch=$ffmpegBranch" } elseif ($ffmpegTag) { "$ffmpegRepo#tag=$ffmpegTag" } else { $ffmpegRepo }
 $ini = [System.IO.File]::ReadAllLines((Join-Path $PSScriptRoot 'windows\media-autobuild_suite.ini')) | ForEach-Object {
     if ($_.StartsWith('ffmpegPath=')) { "ffmpegPath=$ffmpegPath" }
     elseif ($_.StartsWith('cores=')) { "cores=$Cores" }

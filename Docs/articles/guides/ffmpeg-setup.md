@@ -102,7 +102,7 @@ The build needs only [Git](https://git-scm.com/) and around 20 GB of disk space:
 
 | Parameter | Meaning |
 | --- | --- |
-| `-FFmpegVersion` | The FFmpeg release to build, such as `9.0.2`, `latest` (the default) for the latest release, or `master` for FFmpeg's current master. The libraries are always built at the heads of their repositories. |
+| `-FFmpegVersion` | The FFmpeg release to build, such as `9.0.2`, `latest` (the default) for the latest release with the fixes its release branch has had since, or `master` for FFmpeg's current master. The libraries are always built at the heads of their repositories, which a release as it was tagged can stop compiling with until its next point release, so prefer `latest` to the number of the latest release. |
 | `-WorkDir` | The directory to build in, which must be a short path without spaces. |
 | `-Cores` | The number of processors to compile with. By default, all of them. |
 
