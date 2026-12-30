@@ -358,8 +358,14 @@ partial class Tests
             ],
             TestContext.CancellationToken);
 
-        // Extract video frame from the combined video:
-        var pipeline = new VideoFrameExtractionProcessor(VideoFrameExtractionProcessingOptions.Standard).ToPipeline();
+        // Extract video frame from the combined video, at a fixed time that is between two frames of file2. A fraction of the duration can select a different
+        // frame in each file: file2's video starts 33 ms late, which FFmpeg builds later than 9.1 write to the combined file as a longer first frame, so the
+        // video is longer there (FFmpeg commit be76dd7498). The times of all other frames are the same in both files.
+        var pipeline = new VideoFrameExtractionProcessor(VideoFrameExtractionProcessingOptions.Standard with
+        {
+            ImageTimestamp = TimeSpan.FromSeconds(0.325),
+            ImageTimestampFraction = null,
+        }).ToPipeline();
 
         await using var stream = FilePath.ParseAbsolute(combinedVideoPath).OpenAsyncStream(access: FileAccess.Read, share: FileShare.Read);
 
