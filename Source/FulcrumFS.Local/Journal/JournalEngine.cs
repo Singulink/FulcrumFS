@@ -122,6 +122,18 @@ internal enum JournalStep
     /// journal lock held, so the hook must not call into the journal. It is there for what a crash between the move and the deletion leaves.
     /// </summary>
     ResolutionMoved,
+
+    /// <summary>
+    /// A run has noted the transactions that are staged, and has not begun to wait for them yet.
+    /// </summary>
+    StagedNoted,
+
+    /// <summary>
+    /// The cut of a run has made the new segment the active one, and has not noted the unfinished transactions nor marked those that it reports yet.
+    /// Raised with the journal lock held, so the hook must not call into the journal. It is there so that a test can have a rollback begin between the
+    /// switch and the marks, which gets no further than the lock.
+    /// </summary>
+    SegmentSwitched,
 }
 
 /// <summary>
@@ -179,6 +191,8 @@ internal sealed partial class JournalEngine
     // - It is held for an append or a short read, never across a flush, a wait, an ownership check, a database commit or a pipeline. Nothing is
     //   created under it either.
     // - A change in memory and the line that says it are one hold.
+    // - The marks of a run are set in the hold of its cut, and a rollback reads the mark in the hold that appends its line. The end of a staging tells
+    //   the run that waits for it in the hold that ends it, which only queues the run's continuation: nothing of the run goes on in the hold.
     // - It orders things within one process only. What an instance that has lost the repository lock can still do is settled by the confirmed
     //   flush.
     private readonly LeafLock _lock = new();
@@ -523,27 +537,6 @@ internal sealed partial class JournalEngine
     {
         using (_lock.EnterGuard())
             return _registry.Contains(id);
-    }
-
-    /// <summary>
-    /// Marks a staged transaction as reported to the backup by a run, and returns <see langword="false"/> if the transaction is not in memory
-    /// and staged. From this moment a rollback of the transaction appends <c>B</c> and removes no group.
-    /// </summary>
-    /// <remarks>
-    /// Marks exist only under a backup policy, and the run that sets them does so in the hold of its cut; this is the mark alone, which the
-    /// rollback after a report is built on. A rollback reads the mark in the same hold of the journal lock in which it appends its <c>B</c> or its
-    /// <c>U</c>, so a transaction whose groups are already being removed directly is never marked.
-    /// </remarks>
-    public bool TryMarkReported(JournalTransactionId id)
-    {
-        using (_lock.EnterGuard())
-        {
-            if (!_registry.TryGet(id, out var transaction) || transaction.State is not JournalTransactionState.Staged)
-                return false;
-
-            transaction.IsReported = true;
-            return true;
-        }
     }
 
     /// <summary>

@@ -38,7 +38,8 @@ internal sealed class JournalEngineTestHarness
     // The hold that wrote the session ID last, or anything else that stands for another owner.
     private volatile object? _owner;
 
-    public JournalEngineTestHarness(JournalEngineOptions? options = null)
+    // With manual timers, a wait that the journal makes ends only when the test moves the clock.
+    public JournalEngineTestHarness(JournalEngineOptions? options = null, bool hasManualTimers = false)
     {
         string name = "JournalEngine_" + _run + "_" + Interlocked.Increment(ref _counter).ToString(CultureInfo.InvariantCulture);
 
@@ -46,6 +47,7 @@ internal sealed class JournalEngineTestHarness
         BaseDirectory.Create();
 
         Options = options ?? new JournalEngineOptions();
+        EngineTime = hasManualTimers ? Time.ManualTimers : Time;
         Journal = new JournalDirectory(BaseDirectory);
         Journal.Create();
 
@@ -64,6 +66,8 @@ internal sealed class JournalEngineTestHarness
 
     public DateTime UtcNow => Time.UtcNow.UtcDateTime;
 
+    private TimeProvider EngineTime { get; }
+
     // The first instance, which most tests have alone.
     public Instance Main { get; }
 
@@ -74,11 +78,22 @@ internal sealed class JournalEngineTestHarness
     public static Guid NewFile() => FileId.CreateSequential().Guid;
 
     // A harness whose first instance has taken the lock and started its first session, on an empty journal.
-    public static async Task<JournalEngineTestHarness> StartedAsync(JournalEngineOptions? options = null)
+    public static async Task<JournalEngineTestHarness> StartedAsync(JournalEngineOptions? options = null, bool hasManualTimers = false)
     {
-        var h = new JournalEngineTestHarness(options);
+        var h = new JournalEngineTestHarness(options, hasManualTimers);
         await h.Main.TakeAsync();
         return h;
+    }
+
+    // The mark alone, for a test of what follows from it. The journal has no operation that sets it: it is set by the cut of a run that noted the
+    // transaction and waited for it (see JournalEngineReportTests).
+    public static void MarkReported(JournalEngine engine, JournalTransaction transaction)
+    {
+        using (engine.Lock.EnterGuard())
+        {
+            transaction.State.ShouldBe(JournalTransactionState.Staged);
+            transaction.IsReported = true;
+        }
     }
 
     // Another instance on the same repository, as another process is: it sees the same journal directory and the same groups, and has a journal,
@@ -162,7 +177,7 @@ internal sealed class JournalEngineTestHarness
             _harness = harness;
 
             Host = new FakeJournalHost(harness._disk);
-            Engine = new JournalEngine(harness.Journal, Host, harness.Time, harness.Options);
+            Engine = new JournalEngine(harness.Journal, Host, harness.EngineTime, harness.Options);
 
             // A late commit asks its host for the take. Unless a test says otherwise, the instance makes it if it does not hold the lock.
             Host.Taking = async () =>

@@ -2,10 +2,11 @@ namespace FulcrumFS.Journal;
 
 /// <content>
 /// The changes that the later steps of a run make in the directory of the lost files, as operations of the journal (the plan's 5.4 and 16.2 item
-/// 6): the move that ends a resolution together with the deletion of its lost file, after the test for a late commit; the deletion of a lost file
-/// whose files have gone; and the rename of a lost file dated ahead of the clock. Each is one hold of the journal lock with what belongs to it in
-/// memory, so that the rules of the lock are written once: nothing is created or flushed in the hold. The caller creates the day folder of a
-/// waiting file and flushes the file before the hold, and flushes the folder that the file was moved into after it.
+/// 6): the move that ends a resolution together with the deletion of its lost file, after the test for a late commit; the deletion of a lost
+/// file whose files have gone; the rename of a lost file dated ahead of the clock; and the rename of one that a run reported. Each is one hold
+/// of the journal lock with what belongs to it in memory, so that the rules of the lock are written once: nothing is created or flushed in the
+/// hold. The caller creates the day folder of a waiting file and flushes the file before the hold, and flushes the folder that the file was
+/// moved into after it.
 /// </content>
 /// <remarks>
 /// Each acts by path, and the ownership check that covers it is the caller's: the run's check before its step, or the one it makes before each
@@ -117,7 +118,7 @@ internal sealed partial class JournalEngine
     }
 
     /// <summary>
-    /// Renames a lost file, in one hold of the journal lock, with a move that does not overwrite: a run gives a lost file that is dated ahead of the
+    /// Renames a lost file, in one hold of the journal lock, with a move that does not overwrite. A run gives a lost file that is dated ahead of the
     /// clock the current time, so that a clock that was once wrong cannot hold it for ever (the plan's 5.6).
     /// </summary>
     /// <param name="lostFile">The lost file as it is named now.</param>
@@ -151,8 +152,33 @@ internal sealed partial class JournalEngine
         };
     }
 
-    // SEAM (the plan's 5.6 and 16.2 item 6, phase 3): the rename of a lost file to .reported, once a run under a policy has reported the
-    // transaction's files as indeterminate, is an operation here as well, in one hold with what belongs to it in memory.
+    /// <summary>
+    /// Renames a lost file from <c>.lost</c> to <c>.reported</c>, in one hold of the journal lock, with a move that does not overwrite: a run under a
+    /// backup policy does so for each lost file that its change set reported, so that no later run reports it again (the plan's 5.6 and 7.1).
+    /// </summary>
+    /// <param name="lostFile">The lost file as it is named now, under the extension <c>.lost</c>.</param>
+    /// <returns><see cref="JournalLostFileChange.Made"/> if it has the new name; <see cref="JournalLostFileChange.NameTaken"/> or
+    /// <see cref="JournalLostFileChange.Failed"/> if it does not, in which case it is left as it is and the next run reports it again.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>Only after the change set has been committed.</b> A lost file under the new name counts as reported, so one that was renamed and not reported
+    /// would never reach the backup.</para>
+    /// <para>
+    /// <b>The rename is not flushed.</b> One that does not survive, or that an interrupted run did not get to, only makes a later run report the file
+    /// again, which is harmless (the plan's 7.2). Either name is the same lost file to everything that lists or reads them.</para>
+    /// <para>
+    /// Nothing in memory changes with it, as for <see cref="RenameLostFile"/>: the time at which this session made the transaction lost and the note of a
+    /// late commit are held by the ID, and the time in the name stays. What a run remembers by the whole name is the run's to change.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentException">The lost file has the extension <c>.reported</c> already.</exception>
+    /// <exception cref="IOException">The move failed in a way that none of its statuses stands for.</exception>
+    public JournalLostFileChange RenameLostFileToReported(JournalLostFileName lostFile)
+    {
+        if (lostFile.IsReported)
+            throw new ArgumentException("The lost file has been reported already.", nameof(lostFile));
+
+        return RenameLostFile(lostFile, lostFile.AsReported());
+    }
 
     // A file that is gone already, or whose deletion only waits for something else to close its handle, needs nothing more. A deletion creates and
     // flushes nothing, so it is made in the hold.

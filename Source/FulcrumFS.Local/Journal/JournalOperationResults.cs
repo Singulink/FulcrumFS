@@ -106,7 +106,8 @@ internal enum JournalAttemptResult
 
 /// <summary>
 /// What became of a change that a run asked for in the directory of the lost files (see <see cref="JournalEngine.EndResolution"/>,
-/// <see cref="JournalEngine.DeleteLostFile"/> and <see cref="JournalEngine.RenameLostFile"/>).
+/// <see cref="JournalEngine.DeleteLostFile"/>, <see cref="JournalEngine.RenameLostFile"/> and
+/// <see cref="JournalEngine.RenameLostFileToReported"/>).
 /// </summary>
 internal enum JournalLostFileChange
 {

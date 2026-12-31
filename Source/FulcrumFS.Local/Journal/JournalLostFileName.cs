@@ -64,6 +64,12 @@ internal readonly struct JournalLostFileName : IEquatable<JournalLostFileName>, 
     /// </summary>
     public int Length => StemLength + Extension.Length;
 
+    /// <summary>
+    /// Gets the name that the lost file has once it has been reported to the backup: the same transaction and time, with the extension
+    /// <c>.reported</c>.
+    /// </summary>
+    public JournalLostFileName AsReported() => new(Transaction, Time, isReported: true);
+
     private string Extension => IsReported ? ReportedExtension : LostExtension;
 
     public static bool operator ==(JournalLostFileName left, JournalLostFileName right) => left.Equals(right);

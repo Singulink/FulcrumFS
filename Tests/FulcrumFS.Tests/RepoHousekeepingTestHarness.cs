@@ -290,7 +290,7 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
     {
         var tx = await StagedAsync(adds, deletes);
 
-        Journal.TryMarkReported(tx.Id).ShouldBeTrue();
+        JournalEngineTestHarness.MarkReported(Journal, tx.Transaction);
         (await Journal.RollbackAsync(tx.Transaction)).Outcome.ShouldBe(JournalRollbackOutcome.SentThroughRun);
 
         return tx;

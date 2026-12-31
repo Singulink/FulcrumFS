@@ -74,12 +74,13 @@ internal enum JournalTransactionState
 /// It holds no list of the files the transaction added: those are in the owner's one set (see <see cref="JournalRegistry"/>), which a rollback
 /// takes them from.</para>
 /// <para>
-/// Threading. <see cref="State"/>, the mark, the note of an attempt and of how it ended, the acceptance of a rollback, the note of a call that is
-/// under way with the time that the last one ended, and the count of the deletions that the registry counts change only under the journal lock, in
-/// <see cref="JournalEngine"/>: the report of how an attempt ended can come from a failure hook on any thread. Everything else belongs to the caller
-/// that drives the transaction, which serializes its calls: the public transaction does that with its own lock. Ending a transaction never waits for
-/// that lock, so a session start is not held up by a pipeline or by a database commit that hangs. A run that rolls an idle transaction back is the one
-/// other thing that changes what belongs to the caller, and it does so only while no call is under way.</para>
+/// Threading. <see cref="State"/>, the mark, the note of a run that waits for the transaction, the note of an attempt and of how it ended, the
+/// acceptance of a rollback, the note of a call that is under way with the time that the last one ended, and the count of the deletions that the
+/// registry counts change only under the journal lock, in <see cref="JournalEngine"/>: the report of how an attempt ended can come from a failure
+/// hook on any thread. Everything else belongs to the caller that drives the transaction, which serializes its calls: the public transaction does
+/// that with its own lock. Ending a transaction never waits for that lock, so a session start is not held up by a pipeline or by a database commit
+/// that hangs. A run that rolls an idle transaction back is the one other thing that changes what belongs to the caller, and it does so only while no
+/// call is under way.</para>
 /// </remarks>
 internal sealed class JournalTransaction
 {
@@ -133,10 +134,22 @@ internal sealed class JournalTransaction
     /// Gets or sets the state. It is changed only under the journal lock, and can be read anywhere: a value read outside the lock may be out of date by the
     /// time it is used, so whatever depends on it is decided under the lock.
     /// </summary>
+    /// <remarks>
+    /// A change that ends the staging of a transaction that a run waits for tells the run (see <see cref="AwaitedBy"/>). It is made here so that no way in
+    /// which a transaction can finish is missed.
+    /// </remarks>
     public JournalTransactionState State
     {
         get => _state;
-        internal set => _state = value;
+        internal set {
+            _state = value;
+
+            if (AwaitedBy is { } note && value is not JournalTransactionState.Staged)
+            {
+                AwaitedBy = null;
+                note.NoteFinishedLocked();
+            }
+        }
     }
 
     /// <summary>
@@ -201,7 +214,21 @@ internal sealed class JournalTransaction
     /// Gets or sets a value indicating whether a run has reported the transaction to the backup while it was staged. From the moment the mark is
     /// set, a rollback of the transaction goes through a run. Read and set under the journal lock.
     /// </summary>
+    /// <remarks>
+    /// It is set in the hold of the run's cut, and nowhere else (see <see cref="JournalStagedNote"/>). It stands even if the run then reports nothing, because
+    /// its change set could not be committed, and it is never taken back: the rollback then goes through a run without need, which is harmless.
+    /// </remarks>
     public bool IsReported { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the note of the run that waits for the transaction to finish, or <see langword="null"/> if none does. Read and set under the journal
+    /// lock.
+    /// </summary>
+    /// <remarks>
+    /// A run that gave its wait up leaves the note here until the transaction finishes or the next run takes its own, which replaces it. That is harmless:
+    /// one run at a time is inside its steps, so nothing waits on the note that is replaced.
+    /// </remarks>
+    internal JournalStagedNote? AwaitedBy { get; set; }
 
     /// <summary>
     /// Gets a value indicating whether every database commit attempt since the staging is known not to have committed: no attempt was started, or each one

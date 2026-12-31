@@ -440,8 +440,9 @@ internal sealed partial class RepoHousekeeping
 
         RemoveEmptyDayFolders();
 
-        // SEAM (the plan's 7.1 step 6, phase 3): under a policy, and under the journal lock, the lost files that this run reported are renamed
-        // to .reported here, and no others.
+        // Under a backup policy, the lost files that this run reported, and no others.
+        if (!RenameReportedLostFiles())
+            return false;
 
         // What a later run goes by when it decides whether a waiting file is due: the folders that are left, and what is known of them.
         NoteWaitingDays(isFinal: true);

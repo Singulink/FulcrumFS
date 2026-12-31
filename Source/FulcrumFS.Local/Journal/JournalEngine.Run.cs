@@ -1,8 +1,9 @@
 namespace FulcrumFS.Journal;
 
 /// <content>
-/// What a housekeeping run asks of the journal: the hold of its cut, the ending of staged transactions that are over age, the rollback of open ones
-/// that are idle, the finishing of rollbacks, and the forgetting of lost transactions whose lost files are written. The run itself is not here.
+/// What a housekeeping run asks of the journal: the hold of its cut, with the marks that a backup policy adds, the ending of staged transactions
+/// that are over age, the rollback of open ones that are idle, the finishing of rollbacks, and the forgetting of lost transactions whose lost
+/// files are written. The run itself is not here.
 /// </content>
 internal sealed partial class JournalEngine
 {
@@ -35,17 +36,30 @@ internal sealed partial class JournalEngine
     private readonly List<JournalWaitingDay> _waitingDays = [];
 
     /// <summary>
-    /// Makes the hold of a run's cut: makes a newly created segment the active one, and notes which transactions are unfinished in memory at
-    /// that moment, in one hold of the journal lock.
+    /// Makes the hold of the cut of a run without a backup policy, which marks nothing (see <see cref="TryCut(JournalSegment,
+    /// HashSet{JournalTransactionId}, JournalStagedNote?, CancellationToken)"/>).
+    /// </summary>
+    public bool TryCut(JournalSegment next, HashSet<JournalTransactionId> unfinished, CancellationToken cancellationToken = default)
+    {
+        return TryCut(next, unfinished, null, cancellationToken);
+    }
+
+    /// <summary>
+    /// Makes the hold of a run's cut: makes a newly created segment the active one, notes which transactions are unfinished in memory at that
+    /// moment, and marks those that the run reports as staged, in one hold of the journal lock.
     /// </summary>
     /// <param name="next">The new segment, which the run has created and flushed outside the journal lock, under the number above the highest of
     /// its listing. The session owns it once the cut is made.</param>
     /// <param name="unfinished">The set that the IDs of the transactions that are unfinished in memory are added to: those that are not staged,
     /// staged, or being rolled back. A lost transaction is not one of them, although the session still holds it and its files are still in the
     /// set: its <c>L</c> line decides what a run does with it.</param>
+    /// <param name="note">The run's note of the staged transactions, for which it has waited, or <see langword="null"/> for a run without a backup
+    /// policy. Each noted transaction that is still staged is marked as reported, and the note then holds which they are and the time of the cut.
+    /// </param>
     /// <param name="cancellationToken">The run's token. A run that has been cancelled makes no cut.</param>
-    /// <returns><see langword="true"/> if the cut was made; <see langword="false"/> if the run has been cancelled, the journal has no session or
-    /// the session has ended, in which case nothing has changed, nothing was noted, and the segment is still the run's to close.</returns>
+    /// <returns><see langword="true"/> if the cut was made; <see langword="false"/> if the run has been cancelled, the journal has no session, the
+    /// session has ended or the note is of another session, in which case nothing has changed, nothing was noted or marked, and the segment is still
+    /// the run's to close.</returns>
     /// <remarks>
     /// <para>
     /// A run carries the lines of each transaction that is noted here into its carry as they are, and decides every other transaction of its
@@ -53,15 +67,24 @@ internal sealed partial class JournalEngine
     /// line that is appended before this hold is in the segment that the cut closes and its transaction is in memory as that line left it, and a
     /// line that is appended after it is in the new segment. So no transaction is ever found in neither.</para>
     /// <para>
+    /// <b>The marks are set in the same hold,</b> and a rollback reads the mark in the hold in which it appends its <c>B</c> or its <c>U</c>. So a noted
+    /// transaction either finished before the cut, and the run reports it by the line that says so, or is marked by it, and its rollback goes through
+    /// a run. A transaction that was staged after the note is not marked: it is unreported, and its rollback removes its groups directly.</para>
+    /// <para>
     /// <b>The flush of the closed segment belongs to the writer:</b> the next shared flush makes it first and then closes the handle, whoever
     /// asks for it (<see cref="JournalSession.FlushAsync()"/>). A run that is cancelled after its cut leaves nothing undone.</para>
     /// <para>
     /// The run creates the segment, which is what acts by path here, after the ownership check that precedes the step; this hold creates
     /// nothing.</para>
     /// </remarks>
-    public bool TryCut(JournalSegment next, HashSet<JournalTransactionId> unfinished, CancellationToken cancellationToken = default)
+    /// <exception cref="InvalidOperationException">The noted transactions have not been waited for, or a cut was already made with the note.</exception>
+    public bool TryCut(
+        JournalSegment next, HashSet<JournalTransactionId> unfinished, JournalStagedNote? note, CancellationToken cancellationToken = default)
     {
-        if (_session is not { } session)
+        if (note is { IsWaitOver: false } or { IsCut: true })
+            throw new InvalidOperationException("A cut takes a note once, after the wait for the transactions in it.");
+
+        if (_session is not { } session || (note is not null && !ReferenceEquals(note.Session, session)))
             return false;
 
         using var journal = session.EnterLock();
@@ -69,6 +92,8 @@ internal sealed partial class JournalEngine
 
         if (cancellationToken.IsCancellationRequested || !journal.TrySwitchSegment(next))
             return false;
+
+        StepHook?.Invoke(JournalStep.SegmentSwitched, default);
 
         foreach (var transaction in _registry.Transactions)
         {
@@ -79,6 +104,9 @@ internal sealed partial class JournalEngine
         // Until a carry that was written from it is in place, the segment that the cut closed is input that no run has consumed.
         _hasClosedInput = true;
         _closedInputLength += closedLength;
+
+        // Read in the hold and after the switch: every line of the input was appended before it.
+        note?.MarkLocked(_time.GetTimestamp());
 
         return true;
     }

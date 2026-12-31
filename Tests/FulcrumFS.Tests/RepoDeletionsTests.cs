@@ -276,7 +276,7 @@ public sealed class RepoDeletionsTests
         var staged = await h.StagedAsync();
 
         // A transaction that a run has reported is known to the backup, so a deletion of its file leaves through a run like any other.
-        h.Journal.TryMarkReported(staged.Id).ShouldBeTrue();
+        JournalEngineTestHarness.MarkReported(h.Journal, staged.Transaction);
 
         (await CarryOutAsync(h, staged.Added[0])).ShouldBe(RepoDeletionOutcome.Removed);
     }

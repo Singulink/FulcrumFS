@@ -122,6 +122,32 @@ public sealed class FileRepoReadOnlyEnumerateTests
     }
 
     [TestMethod]
+    public async Task LostFileThatIsRenamedAsReportedBetweenTheListingAndTheReading_IsReadUnderItsNewName()
+    {
+        await using var t = await FileRepoEnumerateTestHarness.CreateAsync();
+        var h = t.Journal;
+        var file = h.CreateFile();
+        var name = new JournalLostFileName(JournalTransactionId.Create(), h.UtcNow);
+
+        h.WriteLost(name.Transaction, name.Time, isReported: false, JournalLine.Add(file));
+
+        await using var reader = FileRepo.OpenReadOnly(t.Owners.BaseDirectory);
+        var readings = new List<int>();
+
+        // The first reading finds the name gone that it listed, which alone would leave the file without its flag.
+        reader.ReadOnlyAccess.FlagsReadingHook = reading =>
+        {
+            readings.Add(reading);
+
+            if (reading is 1)
+                h.Journal.RenameLostFileToReported(name).ShouldBe(JournalLostFileChange.Made);
+        };
+
+        (await FlagsAsync(reader)).ShouldBe(new Dictionary<Guid, string> { [file] = Indeterminate });
+        readings.ShouldBe([1, 2]);
+    }
+
+    [TestMethod]
     public async Task RecordsThatChangeDuringEachReading_FailTheEnumeration_AfterThreeReadings()
     {
         await using var t = await FileRepoEnumerateTestHarness.CreateAsync();

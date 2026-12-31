@@ -93,7 +93,7 @@ public sealed class RepoHousekeepingResolutionCrashTests
 
     // Whether the run of this workload reaches a step. Those that it does not reach are of what it does not hold, which RepoHousekeepingCrashTests
     // interrupts: waiting files dated ahead, late commits, waiting files that are due, lost files and waiting files that the run writes, and touched
-    // groups.
+    // groups. Without a backup policy it renames no lost file as reported: RepoHousekeepingReportedTests interrupts that.
     private static bool IsReached(RepoHousekeepingStep step) => step is not (
         RepoHousekeepingStep.NothingToConsume or
         RepoHousekeepingStep.WaitingFileMovingFromAhead or
@@ -104,6 +104,7 @@ public sealed class RepoHousekeepingResolutionCrashTests
         RepoHousekeepingStep.WaitingFileDeleting or
         RepoHousekeepingStep.LostFileDeleting or
         RepoHousekeepingStep.ResolvedLostFileDeleting or
+        RepoHousekeepingStep.LostFileRenamingToReported or
         RepoHousekeepingStep.TouchedGroupTidying or
         RepoHousekeepingStep.TouchRemoving);
 

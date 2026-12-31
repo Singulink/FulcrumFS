@@ -632,7 +632,7 @@ public sealed class JournalEngineSessionStartTests
         (int Transactions, int Files, bool HasLostReading, bool HasLateNote)? afterEnding = null;
 
         (await h.Engine.RollbackAsync(lost)).Outcome.ShouldBe(JournalRollbackOutcome.BecameLost);
-        h.Engine.TryMarkReported(staged.TransactionId).ShouldBeTrue();
+        JournalEngineTestHarness.MarkReported(h.Engine, staged);
 
         h.Time.Advance(h.Options.LongestDatabaseCommit + TimeSpan.FromSeconds(1));
         h.Engine.TryBeginAttempt(staged).ShouldBe(JournalAttemptResult.Started);

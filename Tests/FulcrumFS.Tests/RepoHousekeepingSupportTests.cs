@@ -316,7 +316,7 @@ public sealed class RepoHousekeepingSupportTests
         var unfinished = await h.Main.OpenAsync();
         var committed = await h.Main.AttemptingAsync();
 
-        h.Engine.TryMarkReported(reported.TransactionId).ShouldBeTrue();
+        JournalEngineTestHarness.MarkReported(h.Engine, reported);
         (await h.Engine.RollbackAsync(lost)).Outcome.ShouldBe(JournalRollbackOutcome.BecameLost);
         (await h.Engine.CommitAsync(committed)).Outcome.ShouldBe(JournalCommitOutcome.Committed);
 

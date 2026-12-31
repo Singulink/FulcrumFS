@@ -197,6 +197,11 @@ internal enum RepoHousekeepingStep
     FilesDeleted,
 
     /// <summary>
+    /// A lost file that the run reported to the backup is about to be renamed to <c>.reported</c>.
+    /// </summary>
+    LostFileRenamingToReported,
+
+    /// <summary>
     /// A lost file that the deletion step flagged, and whose files have all gone, is about to be deleted. The day folders that the consume step
     /// emptied have been removed.
     /// </summary>
@@ -966,6 +971,7 @@ internal sealed partial class RepoHousekeeping
         _rollbackFiles.ClearAndTrim();
         _waitingToDelete.ClearAndTrim();
         _lostToDelete.ClearAndTrim();
+        _lostReported.ClearAndTrim();
         _stuckFound.ClearAndTrim();
         _lateCommitsSettled.ClearAndTrim();
         _lateCommitsWithFilesLeft.ClearAndTrim();

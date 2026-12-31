@@ -254,7 +254,7 @@ public sealed class JournalEngineRollbackTests
         int flushes = 0;
         int checks = h.Main.Hold!.Checks;
 
-        h.Engine.TryMarkReported(transaction.TransactionId).ShouldBeTrue();
+        JournalEngineTestHarness.MarkReported(h.Engine, transaction);
         h.Main.Files().Values.ShouldAllBe(s => s.IsReported && !s.HoldsDeletions);
 
         h.Main.Session!.StepHook = (step, _) => flushes += step is JournalSessionStep.Flushing ? 1 : 0;
@@ -274,30 +274,6 @@ public sealed class JournalEngineRollbackTests
         files.ShouldAllBe(f => h.HasGroup(f));
         (transaction.State, h.Engine.FileCount, h.Engine.TransactionCount).ShouldBe((JournalTransactionState.RolledBack, 0, 0));
         (await h.Engine.CommitAsync(transaction)).Outcome.ShouldBe(JournalCommitOutcome.TransactionEnded);
-    }
-
-    [TestMethod]
-    public async Task Mark_AndTheBeginningOfARollback_AreOneHold_SoATransactionGetsBOrU_NeverBoth()
-    {
-        var h = await JournalEngineTestHarness.StartedAsync();
-        var transaction = await h.Main.StagedAsync();
-        bool? markedAfterU = null;
-
-        // A run tries to mark the transaction just after its rollback has begun to remove its groups directly.
-        h.Engine.StepHook = (step, id) =>
-        {
-            if (step is JournalStep.RollbackAppended)
-                markedAfterU = h.Engine.TryMarkReported(id);
-        };
-
-        (await h.Engine.RollbackAsync(transaction)).Outcome.ShouldBe(JournalRollbackOutcome.RolledBack);
-
-        markedAfterU.ShouldBe(false);
-        h.Kinds(transaction).ShouldBe("ASUE");
-
-        // A transaction that is not staged is never marked either.
-        var open = await h.Main.OpenAsync();
-        h.Engine.TryMarkReported(open.TransactionId).ShouldBeFalse();
     }
 
     [TestMethod]
