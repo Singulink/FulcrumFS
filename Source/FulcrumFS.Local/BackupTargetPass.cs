@@ -79,14 +79,22 @@ internal sealed class BackupTargetPass
     public long NewestSealedRun => _targets.NewestSealedRun;
 
     /// <summary>
-    /// Gets the token that is cancelled when the pass has to stop: the session ended, the instance was disposed, or the target was removed from the policy.
+    /// Gets the token that is cancelled when the pass has to stop: the session ended, the instance was disposed, or the target was removed from the policy. The
+    /// end of the pass does not cancel it: the callbacks that the host has registered on it say that something was cut short.
     /// </summary>
     public CancellationToken CancellationToken => _cancellation.Token;
 
     // The fields below are read and written under the lock of the targets.
 
-    // Whether the pass was cancelled, and gets no entry of the gate any more.
+    // Whether the pass was cancelled or has ended, and gets no entry of the gate any more.
     internal bool IsRevoked { get; private set; }
+
+    // The reading of the clock at which the pass was cancelled.
+    internal long RevokedTimestamp { get; private set; }
+
+    // Whether a session start has found since the pass began that the target has another chain, or none any more: what the pass finds of its chain says nothing
+    // about the target then.
+    internal bool IsOfFormerChain { get; set; }
 
     // The number of entries of the gate that the pass holds.
     internal int EntriesHeld { get; set; }
@@ -201,6 +209,9 @@ internal sealed class BackupTargetPass
         }
     }
 
+    // MUST BE CALLED WITHIN THE LOCK OF THE TARGETS. Notes that the pass has returned: what it may have left behind gets no entry of the gate from here on.
+    internal void End() => IsRevoked = true;
+
     // MUST BE CALLED WITHIN THE LOCK OF THE TARGETS. The callbacks of the token run on the thread pool.
     internal void Revoke()
     {
@@ -208,7 +219,8 @@ internal sealed class BackupTargetPass
             return;
 
         IsRevoked = true;
-        _ = _cancellation.CancelAsync();
+        RevokedTimestamp = _targets.Time.GetTimestamp();
+        _cancellation.CancelAsync().ObserveFailure();
     }
 }
 

@@ -112,6 +112,248 @@ public sealed class RepoBackupTargetsStopTests
         h.Work.RunsOf("local").ShouldBe([1]);
     }
 
+    [TestMethod]
+    public async Task PassThatWasToFollowACancelledOne_IsNotMadeInTheNextSession_BeforeARunHasCompleted()
+    {
+        await using var h = await OpenWithChainsAsync("local", "offsite");
+        var hanging = h.Work.HoldNext("local", ignoresCancellation: true);
+        h.CompleteRun(2);
+        await hanging.EnteredAsync();
+        await RestartSessionAsync(h);
+
+        // The run asks for a pass, which has to wait for the cancelled one, and the session ends before it can start.
+        h.CompleteRun(3);
+        await h.SettleAsync(3, "offsite");
+        await RestartSessionAsync(h);
+        hanging.Release();
+
+        // The cancelled one has returned once the next can start.
+        await RepoOwnerTestHarness.WaitUntilAsync(() => !h.Work.IsRunning("local"));
+        await Task.Delay(100, TestContext.CancellationToken);
+        h.Work.RunsOf("local").ShouldBe([1, 2]);
+
+        await RepoOwnerTestHarness.WaitUntilAsync(() =>
+        {
+            h.CompleteRun(4);
+            return h.StateOf("local").AppliedThroughRun is 4;
+        });
+    }
+
+    [TestMethod]
+    public async Task CancelledPass_SaysNothingMoreOfItsChain()
+    {
+        await using var h = await OpenWithChainsAsync("local");
+        var hanging = h.Work.HoldNext("local", ignoresCancellation: true);
+        h.CompleteRun(2);
+        var pass = await hanging.EnteredAsync();
+        pass.ReportChain(new BackupChainReport { ChainBytes = 1 });
+        h.StatusOf("local").ChainBytes.ShouldBe(1);
+
+        await RestartSessionAsync(h);
+        pass.ReportChain(new BackupChainReport { ChainBytes = 2 });
+        h.StatusOf("local").ChainBytes.ShouldBeNull();
+        hanging.Release();
+    }
+
+    [TestMethod]
+    public async Task ProviderThatAnswersAfterThePassWasCancelled_HasItsTargetNotUsed()
+    {
+        await using var h = await OpenWithChainsAsync("local", "offsite");
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        h.Provider.Inside = async (target, _) =>
+        {
+            if (target is "local")
+            {
+                asked.TrySetResult();
+                await answer.Task;
+            }
+        };
+
+        h.CompleteRun(2);
+        await asked.Task.WaitAsync(_timeout, TestContext.CancellationToken);
+        await RestartSessionAsync(h);
+        h.CompleteRun(3);
+        answer.SetResult();
+
+        // The next pass follows the cancelled one, which has not come to the target.
+        await h.SettleAsync(3, "local");
+        h.Work.RunsOf("local").ShouldBe([1, 3]);
+    }
+
+    // The change of the kind is that of another instance, whose cursor for the new kind the old pass must not take for its own.
+    [TestMethod]
+    public async Task CancelledPass_OfATargetWhoseContentHasChanged_SeesNothingOfTheNewOne()
+    {
+        await using var h = await OpenWithChainsAsync("local");
+        var hanging = h.Work.HoldNext("local", ignoresCancellation: true);
+        h.CompleteRun(2);
+        var pass = await hanging.EnteredAsync();
+        pass.Position.Cursor.ShouldNotBeNull();
+        RepoOwnerTestHarness.FailHealthCheck(h.Owner);
+
+        var target = new BackupPolicyTarget("local") { Content = BackupTargetContent.DeletedFilesOnly };
+        h.Repo.AttachPolicyOnDisk(new BackupPolicy(Month, target) { TimeValidation = BackupTimeValidation.SystemClock });
+        var cursor = new BackupCursorFile(Guid.NewGuid(), BackupTargetContent.DeletedFilesOnly, ChangeSet(5));
+        BackupKeyFile.Write(h.Repo.Layout.Backup.GetCursorFile("local"), cursor.GetContent());
+
+        await EnsureLockAsync(h);
+        h.StateOf("local").AppliedThroughRun.ShouldBe(5);
+        pass.Position.HasNoChain.ShouldBeTrue();
+        hanging.Release();
+    }
+
+    // A target that waits for a call that hangs
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task WaitForATargetWhoseCancelledPassHangs_ReturnsOnceThePassHasHadTheAccessWait(bool isWaitingBefore)
+    {
+        await using var h = await OpenWithChainsAsync("local", "offsite");
+        var hanging = h.Work.HoldNext("local", ignoresCancellation: true);
+        h.CompleteRun(2);
+        await hanging.EnteredAsync();
+        await RestartSessionAsync(h);
+
+        // Until a run would have gone on with the target, nothing is missing.
+        h.StatusOf("local").Failure.ShouldBeNull();
+        h.CompleteRun(3);
+        await h.SettleAsync(3, "offsite");
+        var wait = isWaitingBefore ? h.WaitAsync() : null;
+
+        if (wait is not null)
+        {
+            await Task.Delay(50, TestContext.CancellationToken);
+            wait.IsCompleted.ShouldBeFalse();
+        }
+
+        h.Repo.Time.Advance(RepoOwnerTestHarness.Timeout);
+
+        // The clock of the tests fires no timer, and what a run does has the wait look again.
+        h.CompleteRun(4);
+        await h.SettleAsync(4, "offsite");
+        var statuses = await (wait ?? h.WaitAsync());
+
+        // The other target may still be at work on the last run.
+        statuses.Select(s => s.TargetId).ShouldBe(["local", "offsite"]);
+        (statuses[0].State, statuses[0].AppliedThroughRun, statuses[1].AppliedThroughRun >= 3).ShouldBe((BackupTargetState.Behind, 1, true));
+        statuses[0].Failure.ShouldBeOfType<IOException>().Message.ShouldContain("has not returned");
+        statuses[1].Failure.ShouldBeNull();
+        h.Work.RunsOf("local").ShouldBe([1, 2]);
+
+        // It goes on by itself once the call has returned.
+        hanging.Release();
+        await h.SettleAsync(4, "local");
+        (h.Work.PassesOf("local").Count, h.StatusOf("local").Failure).ShouldBe((3, null));
+    }
+
+    // By the timer of the wait, with nothing that has it look again.
+    [TestMethod]
+    public async Task WaitForATargetWhoseCancelledPassHangs_ReturnsByItself()
+    {
+        await using var h = await OpenWithChainsAsync("local");
+        await h.Owner.DisposeAsync();
+        await h.OpenOwnerAsync(hasManualTimers: true);
+        var hanging = h.Work.HoldNext("local", ignoresCancellation: true);
+        h.CompleteRun(2);
+        await hanging.EnteredAsync();
+        await RestartSessionAsync(h);
+        h.CompleteRun(3);
+
+        int timers = h.Repo.Time.ManualTimersSet;
+        var wait = h.WaitAsync();
+        await RepoOwnerTestHarness.WaitUntilAsync(() => h.Repo.Time.ManualTimersSet > timers);
+        wait.IsCompleted.ShouldBeFalse();
+
+        h.Repo.Time.Advance(RepoOwnerTestHarness.Timeout);
+        (await wait).ShouldHaveSingleItem().Failure.ShouldNotBeNull();
+        hanging.Release();
+    }
+
+    [TestMethod]
+    [DataRow("failed before")]
+    [DataRow("stopped before")]
+    [DataRow("without a chain")]
+    [DataRow("question")]
+    public async Task TargetWhoseCancelledCallHangs_SaysSo_WithWhatItSaidBefore(string what)
+    {
+        await using var h = await OpenAsync("local", "offsite");
+        h.CompleteRun(1, "offsite");
+        await h.SettleAsync(1, "offsite");
+        var answer = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ScriptedBackupTargetWork.HeldPass? hanging = null;
+        Exception failure = what is "stopped before" ? new BackupTargetStoppedException("The chain is closed.") : new IOException("The target is full.");
+
+        if (what is "question")
+        {
+            var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            h.Work.HighestRun = (_, _) =>
+            {
+                asked.TrySetResult();
+                return answer.Task;
+            };
+
+            var question = h.Targets.AskHighestRunsAsync(TestContext.CancellationToken);
+            await asked.Task.WaitAsync(_timeout, TestContext.CancellationToken);
+            RepoOwnerTestHarness.FailHealthCheck(h.Owner);
+            await question.WaitAsync(_timeout, TestContext.CancellationToken);
+        }
+        else
+        {
+            if (what is not "without a chain")
+            {
+                h.CompleteRun(2, "local");
+                await h.SettleAsync(2, "local");
+                h.Work.Script("local", _ => throw failure);
+                h.CompleteRun(3);
+                await RepoOwnerTestHarness.WaitUntilAsync(() => h.StatusOf("local").Failure == failure && !h.Work.IsRunning("local"));
+                await RepoOwnerTestHarness.WaitUntilAsync(() => h.StateOf("local").State is BackupTargetState.Failed or BackupTargetState.Stopped);
+            }
+
+            hanging = h.Work.HoldNext("local", ignoresCancellation: true);
+            h.CompleteRun(4, "local");
+            await hanging.EnteredAsync();
+            RepoOwnerTestHarness.FailHealthCheck(h.Owner);
+        }
+
+        await EnsureLockAsync(h);
+        h.CompleteRun(5);
+        await h.SettleAsync(5, "offsite");
+
+        // There is nothing to wait for where the target has no chain, or where the pass has had its time.
+        h.Repo.Time.Advance(RepoOwnerTestHarness.Timeout);
+        var status = (await h.WaitAsync(targetId: "local")).ShouldHaveSingleItem();
+
+        switch (what)
+        {
+            case "failed before":
+                (status.State, status.Failure!.InnerException).ShouldBe((BackupTargetState.Failed, failure));
+                break;
+            case "stopped before":
+                (status.State, status.Failure).ShouldBe((BackupTargetState.Stopped, failure));
+                break;
+            default:
+                (status.State, status.Failure!.InnerException).ShouldBe((BackupTargetState.Behind, null));
+                status.Failure.Message.ShouldContain("has not returned");
+                break;
+        }
+
+        // And no longer once the call has returned.
+        h.Work.Script("local", null);
+        hanging?.Release();
+        answer.TrySetResult(0);
+        int run = 5;
+
+        await RepoOwnerTestHarness.WaitUntilAsync(() =>
+        {
+            h.CompleteRun(++run, "local");
+            return h.StatusOf("local") is { AppliedThroughRun: not null, Failure: null };
+        });
+    }
+
     // A dispose
 
     [TestMethod]
@@ -346,6 +588,32 @@ public sealed class RepoBackupTargetsStopTests
     }
 
     [TestMethod]
+    public async Task PolicyChange_ThatTakesATargetAway_CancelsTheQuestionToIt()
+    {
+        await using var h = await OpenAsync("local", "offsite");
+        var asked = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var never = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        h.Work.HighestRun = (target, token) =>
+        {
+            if (target is "offsite")
+                return Task.FromResult(7L);
+
+            asked.TrySetResult(token);
+            return never.Task;
+        };
+
+        var question = h.Targets.AskHighestRunsAsync(TestContext.CancellationToken);
+        var questionToken = await asked.Task.WaitAsync(_timeout, TestContext.CancellationToken);
+        await h.ChangeTargetsAsync("offsite").WaitAsync(_timeout, TestContext.CancellationToken);
+
+        // The run that asks goes on without the target, long before the access wait is over.
+        questionToken.IsCancellationRequested.ShouldBeTrue();
+        (await question.WaitAsync(_timeout / 2, TestContext.CancellationToken)).ShouldBe([new BackupTargetHighestRun("offsite", 7)]);
+        never.SetResult(1);
+    }
+
+    [TestMethod]
     public async Task PolicyChange_ThatFailsOnceTheGateIsClosed_LetsTheWorkGoOnWhereItWasCancelled()
     {
         await using var h = await OpenWithChainsAsync("local");
@@ -522,6 +790,12 @@ public sealed class RepoBackupTargetsStopTests
     }
 
     private static async Task EnsureLockAsync(BackupTargetWorkTestHarness h) => await h.Owner.EnsureLockAsync().AsTask().WaitAsync(_timeout);
+
+    private static async Task RestartSessionAsync(BackupTargetWorkTestHarness h)
+    {
+        RepoOwnerTestHarness.FailHealthCheck(h.Owner);
+        await EnsureLockAsync(h);
+    }
 
     // A pass of the target "local" for the run 2 that is inside the gate.
     private static async Task<(ScriptedBackupTargetWork.HeldPass Held, BackupGateEntry Entry)> EnterGateAsync(BackupTargetWorkTestHarness h)

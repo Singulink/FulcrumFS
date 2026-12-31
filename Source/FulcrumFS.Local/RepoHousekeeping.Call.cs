@@ -503,6 +503,6 @@ internal sealed partial class RepoHousekeeping
         public bool IsDone { get; set; }
 
         // The callbacks of the token run on the thread pool, so that nothing of the run goes on inside the caller that left.
-        public void Cancel() => _ = _cancellation?.CancelAsync();
+        public void Cancel() => _cancellation?.CancelAsync().ObserveFailure();
     }
 }

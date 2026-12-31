@@ -36,6 +36,31 @@ public sealed partial class FileRepo
     }
 
     /// <summary>
+    /// Gets the chains that get no more backups and that the instance has yet to close, on whatever target they are. Empty if there are none.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Such a chain is one of a target that the policy no longer names, or names with other content. The instance tries to close it, and tries again at each
+    /// later housekeeping run for as long as it cannot: the target cannot be reached, the target provider does not know it, or something else is working on the
+    /// chain. A chain that stays open can be restored from, but its backups never expire, so it takes up its space for good.</para>
+    /// <para>
+    /// <see cref="BackupChainLeftOpen.Failure"/> says what the last attempt failed with.</para>
+    /// <para>
+    /// <b>The instance remembers these chains in memory only.</b> One that is here when the application ends stays open and is not tried again, so an
+    /// application that is about to end notes them, and closes them itself.</para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The instance is read-only.</exception>
+    public IReadOnlyList<BackupChainLeftOpen> BackupChainsToClose
+    {
+        get {
+            if (RefuseIfReadOnly() is { } refusal)
+                throw refusal;
+
+            return Owner.BackupTargets.GetChainsToClose();
+        }
+    }
+
+    /// <summary>
     /// Attaches a backup policy to the repository, or changes the one that is attached.
     /// </summary>
     /// <param name="policy">The policy that the repository is to have.</param>
@@ -149,7 +174,9 @@ public sealed partial class FileRepo
     /// <see cref="RunHousekeepingAsync(CancellationToken)"/> and then this.</para>
     /// <para>
     /// The first full backup of a target can take as long as copying the whole repository, and work on a target that does not answer has no limit of its own: use
-    /// the token, or name the target that matters.</para>
+    /// the token, or name the target that matters. Only work that the instance has cancelled, and that has not returned for
+    /// <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/> since, is not waited for: nothing can be started for the target until it returns, and the status
+    /// says so (see <see cref="BackupTargetStatus.Failure"/>).</para>
     /// <para>
     /// <b>This version of the library does not make the backups yet,</b> so every target is behind and the call returns at once.</para>
     /// </remarks>

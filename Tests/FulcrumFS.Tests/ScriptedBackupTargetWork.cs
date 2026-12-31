@@ -39,6 +39,13 @@ internal sealed class ScriptedBackupTargetWork : IBackupTargetWork
 
     public List<BackupTargetPass> PassesOf(string targetId) => Passes.FindAll(p => p.TargetId == targetId);
 
+    // Whether a pass of a target is inside the work.
+    public bool IsRunning(string targetId)
+    {
+        lock (_sync)
+            return _running.Contains(targetId);
+    }
+
     // The numbers of the last change sets of the passes of a target, in order.
     public List<long> RunsOf(string targetId) => PassesOf(targetId).ConvertAll(p => p.Through.Run);
 

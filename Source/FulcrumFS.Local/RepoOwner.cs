@@ -135,6 +135,11 @@ internal enum RepoOwnerStep
     BackupTargetsCalled,
 
     /// <summary>
+    /// The pass of a backup target has read again the files that say how far its target is, and has not set what they say yet.
+    /// </summary>
+    TargetPositionRead,
+
+    /// <summary>
     /// A dispose has marked the instance as disposed and has not cancelled the instance's lifetime yet.
     /// </summary>
     DisposeMarked,
@@ -739,7 +744,9 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
         }
 
         StepHook?.Invoke(RepoOwnerStep.DisposeMarked);
-        _lifetime.Cancel();
+
+        // Not waited for: what follows the token runs on the thread pool, so that nothing of it can keep the lock from being given up.
+        _lifetime.CancelAsync().ObserveFailure();
         timer?.Dispose();
 
         if (run is not null)
@@ -1133,7 +1140,7 @@ internal sealed class RepoRun : IDisposable
     }
 
     // The callbacks of the token run on the thread pool, so that nothing of the run goes on inside the check that cancelled it.
-    internal void Cancel() => _ = _cancellation.CancelAsync();
+    internal void Cancel() => _cancellation.CancelAsync().ObserveFailure();
 }
 
 /// <summary>

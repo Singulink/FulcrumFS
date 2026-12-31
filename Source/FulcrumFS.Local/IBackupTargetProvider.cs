@@ -11,6 +11,10 @@ namespace FulcrumFS;
 /// The calls are made in the background as well as from the calls of the application, and several can be under way at the same time. The provider must
 /// observe the cancellation token it is given. No lock of the repository is held while it is called.</para>
 /// <para>
+/// A call that sets the backup policy does not wait for a request that it has cancelled. An application that makes the call again while an earlier request
+/// still hangs gets a second request beside the first, though one call never makes two at the same time. A provider that blocks its thread holds one thread
+/// of the thread pool for each.</para>
+/// <para>
 /// <see cref="BackupTargetProvider"/> creates providers from a delegate or from a fixed set of targets.</para>
 /// </remarks>
 public interface IBackupTargetProvider

@@ -260,6 +260,32 @@ public sealed class RepoBackupTargetsTests
         (h.StatusOf("offsite").State, h.Targets.ReadGate().DestroyableThrough, h.Targets.IsWorkDue).ShouldBe((BackupTargetState.Stopped, null, true));
     }
 
+    // The reclaim runs inside a pass, before its end, and can find the chain of that pass's own target.
+    [TestMethod]
+    public async Task StopThatIsNotedDuringAPass_EndsWithTheNextOneThatCompletes()
+    {
+        await using var h = await OpenWithChainsAsync("local");
+        var reason = new BackupTargetStoppedException("The chain is closed.");
+
+        h.Work.Script("local", async pass =>
+        {
+            await ScriptedBackupTargetWork.SucceedAsync(pass);
+            h.Targets.NoteStopped("local", reason);
+        });
+
+        h.CompleteRun(2);
+        await h.WaitForStateAsync("local", BackupTargetState.Stopped);
+        (h.StatusOf("local").Failure, h.StatusOf("local").AppliedThroughRun, h.Targets.IsWorkDue).ShouldBe((reason, 2, true));
+        h.Targets.ReadGate().DestroyableThrough.ShouldBeNull();
+
+        // A run that has nothing to report makes the pass that looks at the chain again.
+        h.Work.Script("local", null);
+        h.CompleteRun(2);
+        await h.SettleAsync(2, "local");
+        h.Work.RunsOf("local").ShouldBe([1, 2, 2]);
+        (h.StatusOf("local").Failure, h.Targets.ReadGate().DestroyableThrough).ShouldBe((null, ChangeSet(2)));
+    }
+
     [TestMethod]
     public async Task TargetThatTheProviderDoesNotKnow_IsNotProvided_AndAProviderThatThrowsIsAFailure()
     {
@@ -428,6 +454,109 @@ public sealed class RepoBackupTargetsTests
         await h.SettleAsync(3, "local", "offsite");
         (h.StatusOf("local").State, h.CursorOnDisk("local")!.ChainId, h.Targets.ReadGate().DestroyableThrough)
             .ShouldBe((BackupTargetState.UpToDate, chain, ChangeSet(3)));
+    }
+
+    // Unlike one that cannot be parsed, it says nothing about the chain: the file is there, and something else has it open.
+    [TestMethod]
+    public async Task TargetWhoseCursorIsDenied_HasFailed_AndIsNotStopped()
+    {
+        RepoOwnerTestHarness.RequireWindows("A file that is open without sharing cannot be read");
+
+        await using var h = await OpenWithChainsAsync("local", "offsite");
+        await h.Owner.DisposeAsync();
+
+        using (new FileStream(h.Repo.Layout.Backup.GetCursorFile("local").PathExport, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            await h.OpenOwnerAsync();
+            h.StateOf("local").ShouldBe((BackupTargetState.Failed, null));
+
+            // The pass looks at the file again, and finds the same.
+            h.CompleteRun(2);
+            h.StateOf("local").State.ShouldBe(BackupTargetState.ApplyRunning);
+            await RepoOwnerTestHarness.WaitUntilAsync(() => h.StateOf("local").State is not BackupTargetState.ApplyRunning);
+            h.StateOf("local").ShouldBe((BackupTargetState.Failed, null));
+            (h.Targets.ReadGate().DestroyableThrough, h.Work.RunsOf("local").Count).ShouldBe((null, 1));
+            await h.SettleAsync(2, "offsite");
+        }
+
+        h.CompleteRun(3);
+        await h.SettleAsync(3, "local", "offsite");
+        (h.StatusOf("local").Failure, h.Targets.ReadGate().DestroyableThrough).ShouldBe((null, ChangeSet(3)));
+    }
+
+    [TestMethod]
+    public async Task TargetWhoseFilesAreGoneWhenAPassLooksAtThemAgain_GetsNoPass_AndANewBaseByTheNextRun()
+    {
+        await using var h = await OpenWithChainsAsync("local");
+        var cursorFile = h.Repo.Layout.Backup.GetCursorFile("local");
+        await h.Owner.DisposeAsync();
+        File.WriteAllText(cursorFile.PathExport, "version=1\n");
+        await h.OpenOwnerAsync();
+        h.StateOf("local").State.ShouldBe(BackupTargetState.Stopped);
+        cursorFile.Delete();
+
+        // Neither the target nor the provider is asked for anything.
+        int requests = h.Provider.Requests.Count;
+        h.CompleteRun(2);
+        await RepoOwnerTestHarness.WaitUntilAsync(() => h.StateOf("local").State is not BackupTargetState.ApplyRunning and not BackupTargetState.BaseRunning);
+        (h.Work.RunsOf("local").Count, h.Provider.Requests.Count, h.Targets.ReadGate().DestroyableThrough).ShouldBe((1, requests, null));
+        h.StatusOf("local").Failure.ShouldNotBeNull();
+
+        (await h.Targets.AskHighestRunsAsync(TestContext.CancellationToken)).ShouldHaveSingleItem().TargetId.ShouldBe("local");
+        h.CompleteRun(3, "local");
+        await h.SettleAsync(3, "local");
+        h.Work.PassesOf("local")[^1].StartsBase.ShouldBeTrue();
+        h.StatusOf("local").Failure.ShouldBeNull();
+    }
+
+    [TestMethod]
+    [DataRow("same chain", true)]
+    [DataRow("denied", true)]
+    [DataRow("another chain", false)]
+    [DataRow("no chain", false)]
+    public async Task StopOfATarget_IsKeptByASessionStart_UnlessTheTargetHasAnotherChainOrNone(string what, bool isKept)
+    {
+        if (what is "denied")
+            RepoOwnerTestHarness.RequireWindows("A file that is open without sharing cannot be read");
+
+        await using var h = await OpenWithChainsAsync("local", "offsite");
+        var cursorFile = h.Repo.Layout.Backup.GetCursorFile("local");
+        var reason = new BackupTargetStoppedException("The chain is closed.");
+        h.Targets.NoteStopped("local", reason);
+        RepoOwnerTestHarness.FailHealthCheck(h.Owner);
+
+        switch (what)
+        {
+            case "denied":
+                // A session in between that cannot read the file learns nothing from it.
+                using (new FileStream(cursorFile.PathExport, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    await h.Owner.EnsureLockAsync(TestContext.CancellationToken);
+                    (h.StateOf("local"), h.StatusOf("local").Failure).ShouldBe(((BackupTargetState.Stopped, null), reason));
+                }
+
+                RepoOwnerTestHarness.FailHealthCheck(h.Owner);
+                break;
+
+            case "another chain":
+                // Another instance that had the repository in between has started a new one.
+                WriteCursor(h.Repo, "local", Guid.NewGuid(), 1);
+                break;
+
+            case "no chain":
+                cursorFile.Delete();
+                break;
+        }
+
+        await h.Owner.EnsureLockAsync(TestContext.CancellationToken);
+        var state = isKept ? BackupTargetState.Stopped : what is "no chain" ? BackupTargetState.Behind : BackupTargetState.UpToDate;
+        (h.StatusOf("local").State, h.StatusOf("local").Failure).ShouldBe((state, isKept ? reason : null));
+        h.Targets.ReadGate().DestroyableThrough.ShouldBe(what is "another chain" ? ChangeSet(1) : null);
+
+        // And a pass that completes ends it, as in the session that it was noted in.
+        h.CompleteRun(2, "local");
+        await h.SettleAsync(2, "local", "offsite");
+        h.Targets.ReadGate().DestroyableThrough.ShouldBe(ChangeSet(2));
     }
 
     [TestMethod]

@@ -464,7 +464,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
 
         // The callbacks run elsewhere, since one of them can wait for the call that is failing here.
         if (exception.Kind is BackupTargetErrorKind.LeaseLost)
-            _ = _leaseLost.CancelAsync();
+            _leaseLost.CancelAsync().ObserveFailure();
 
         throw exception;
     }

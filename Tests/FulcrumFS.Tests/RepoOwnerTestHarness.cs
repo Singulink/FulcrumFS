@@ -64,12 +64,13 @@ internal sealed class RepoOwnerTestHarness
     // The floor of free space is off unless a test sets one, so that no test depends on how full the volume of the machine is. The removal rule is
     // Manual unless a test gives one: nothing is removed that a test did not ask for. So is the schedule: no run is made that a test did not ask for.
     //
-    // A repository of format version 1 or 2 is upgraded only by an owner that the test allows to.
+    // A repository of format version 1 or 2 is upgraded only by an owner that the test allows to. With manual timers, what the owner waits for by its clock
+    // runs out when the test moves the clock, and only then.
     public RepoOwner NewOwner(
         IAbsoluteDirectoryPath? baseDirectory = null, TimeSpan? accessWait = null, TimeSpan? sessionStartCleanupWait = null,
         TimeSpan? takeRetryDelay = null, long minimumFreeSpace = 0, JournalEngineOptions? journal = null, DeletedFileRemoval? removalRule = null,
         IIndeterminateFileResolver? resolver = null, HousekeepingSchedule? schedule = null, bool allowUpgrade = false,
-        FileRepoBackupServices? backupServices = null, IBackupTargetWork? backupTargetWork = null)
+        FileRepoBackupServices? backupServices = null, IBackupTargetWork? backupTargetWork = null, bool hasManualTimers = false)
     {
         var options = new RepoOwnerOptions
         {
@@ -89,7 +90,7 @@ internal sealed class RepoOwnerTestHarness
             ReferenceTime = ReferenceTime,
         };
 
-        return new RepoOwner(baseDirectory ?? BaseDirectory, Time, options);
+        return new RepoOwner(baseDirectory ?? BaseDirectory, hasManualTimers ? Time.ManualTimers : Time, options);
     }
 
     // An owner on the system clock, for the tests of waits that have to run out, set up as an application sets it up but for the waits: the

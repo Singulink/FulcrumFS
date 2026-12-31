@@ -44,8 +44,8 @@ public sealed class RepoBackupTargetsWaitTests
         await h.WaitForStateAsync("local", BackupTargetState.Failed);
         RepoOwnerTestHarness.FailHealthCheck(h.Owner);
 
-        // The wait takes the lock, as every operation does.
-        (await h.WaitAsync(2, "local")).ShouldHaveSingleItem().State.ShouldBe(BackupTargetState.Behind);
+        // The wait takes the lock, as every operation does. The failure is still the last that is known of the target.
+        (await h.WaitAsync(2, "local")).ShouldHaveSingleItem().State.ShouldBe(BackupTargetState.Failed);
         (h.Owner.IsLockHeld, h.Work.PassesOf("local").Count).ShouldBe((true, 2));
     }
 
@@ -447,7 +447,7 @@ public sealed class RepoBackupTargetsWaitTests
     // The closing of chains
 
     [TestMethod]
-    public async Task LeftoversThatASessionStartRemoves_AreClosedByTheNextRun_Once()
+    public async Task LeftoversThatASessionStartRemoves_AreClosedByTheNextRun_AndWhatCannotBeByEachLaterOneUntilItIs()
     {
         await using var h = await OpenWithChainsAsync("local");
         await h.Owner.DisposeAsync();
@@ -465,14 +465,106 @@ public sealed class RepoBackupTargetsWaitTests
 
         h.Work.Closing = (target, _) => target is "third" ? throw new IOException("The target cannot be reached.") : Task.CompletedTask;
         h.CompleteRun(2);
-        await RepoOwnerTestHarness.WaitUntilAsync(() => h.Work.Closings.Count is 2);
+        await RepoOwnerTestHarness.WaitUntilAsync(() => h.Work.Closings.Count is 2 && ChainsToClose(h).Count is 1);
         h.Work.Closings.Order().ShouldBe([("offsite", chain), ("third", begun)]);
 
-        // One that failed is not tried again.
+        // One that failed is tried again by the next run, and by the one after that. The target is then one that the provider does not know.
         await h.SettleAsync(2, "local");
+        (ChainsToClose(h).ShouldHaveSingleItem(), h.Targets.IsWorkDue).ShouldBe((("third", begun), true));
+
+        await CompleteRunsUntilAsync(h, 3, () => h.Work.Closings.Count >= 4);
+        ChainsToClose(h).ShouldBe([("third", begun)]);
+
+        h.Work.Closing = (_, _) => Task.CompletedTask;
+        await CompleteRunsUntilAsync(h, 100, () => ChainsToClose(h).Count is 0);
+
+        // And then no more. A run starts nothing for a target that is still busy with the one before.
+        int closings = h.Work.Closings.Count;
+        await h.SettleAsync(1, "local");
+        h.Work.Closings.Count(c => c == ("offsite", chain)).ShouldBe(1);
+        h.CompleteRun(200);
+        await h.SettleAsync(200, "local");
+        await RepoOwnerTestHarness.WaitUntilAsync(() => !h.Targets.IsWorkDue);
+        h.Work.Closings.Count.ShouldBe(closings);
+    }
+
+    [TestMethod]
+    public async Task ChainWhoseTargetIsNotProvided_IsKeptUntilItIs()
+    {
+        await using var h = await OpenAsync("local");
+        await h.Owner.DisposeAsync();
+        var chain = Guid.NewGuid();
+        WriteCursor(h.Repo, "unknown", chain, 1);
+        await h.OpenOwnerAsync();
+
+        int requests = h.Provider.Requests.Count;
+        await CompleteRunsUntilAsync(h, 2, () => h.Provider.Requests.Count >= requests + 2);
+        (h.Work.Closings.Count, ChainsToClose(h).ShouldHaveSingleItem()).ShouldBe((0, ("unknown", chain)));
+    }
+
+    [TestMethod]
+    public async Task ChainWhoseClosingHangs_IsNotTriedAgainBeforeThatHasReturned()
+    {
+        await using var h = await OpenAsync(_shortWait, "local");
+        await h.Owner.DisposeAsync();
+        var chain = Guid.NewGuid();
+        WriteCursor(h.Repo, "offsite", chain, 1);
+        await h.OpenOwnerAsync();
+        var hang = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        h.Work.Closing = (_, token) =>
+        {
+            token.Register(() => cancelled.TrySetResult());
+            return hang.Task;
+        };
+
+        // Given up after the access wait, and not returned.
+        await CompleteRunsUntilAsync(h, 2, () => cancelled.Task.IsCompleted);
+
+        for (int run = 5000; run <= 5002; run++)
+            h.CompleteRun(run);
+
+        await Task.Delay(100, TestContext.CancellationToken);
+        (h.Work.Closings.Count, ChainsToClose(h).Count).ShouldBe((1, 1));
+
+        // One that closes the chain in the end has closed it.
+        hang.SetResult();
+        await RepoOwnerTestHarness.WaitUntilAsync(() => ChainsToClose(h).Count is 0);
+        h.Work.Closings.Count.ShouldBe(1);
+    }
+
+    // The target has no chain of its own, so nothing but the closing makes a check.
+    [TestMethod]
+    public async Task ClosingOfAChain_FollowsAnOwnershipCheck_AndIsLeftToALaterSessionIfThatFails()
+    {
+        await using var h = await OpenAsync("local");
+        await h.Owner.DisposeAsync();
+        var chain = Guid.NewGuid();
+        WriteCursor(h.Repo, "offsite", chain, 1);
+        await h.OpenOwnerAsync();
+
+        RepoOwnerTestHarness.FailNextProbe(h.Owner);
+        h.CompleteRun(2);
+        await RepoOwnerTestHarness.WaitUntilAsync(() => !h.Owner.IsLockHeld);
+        (h.Work.Closings.Count, ChainsToClose(h).ShouldHaveSingleItem()).ShouldBe((0, ("offsite", chain)));
+
+        await h.Owner.EnsureLockAsync(TestContext.CancellationToken);
         h.CompleteRun(3);
-        await h.SettleAsync(3, "local");
-        (h.Work.Closings.Count, h.Targets.IsWorkDue).ShouldBe((2, false));
+        await RepoOwnerTestHarness.WaitUntilAsync(() => ChainsToClose(h).Count is 0);
+        h.Work.Closings.ShouldBe([("offsite", chain)]);
+    }
+
+    [TestMethod]
+    public async Task StatusOfATarget_NamesTheChainsOnItThatAreToBeClosed()
+    {
+        await using var h = await OpenAsync("local", "offsite");
+        var (chain, gone) = (Guid.NewGuid(), Guid.NewGuid());
+        h.Targets.CloseAtNextRun([new("local", chain), new("third", gone), new("local", chain)]);
+
+        ChainsToClose(h).ShouldBe([("local", chain), ("third", gone)]);
+        h.StatusOf("local").ChainsToClose.ShouldHaveSingleItem().ChainId.ShouldBe(chain);
+        h.StatusOf("offsite").ChainsToClose.ShouldBeEmpty();
     }
 
     [TestMethod]
@@ -560,6 +652,63 @@ public sealed class RepoBackupTargetsWaitTests
         result.Changed.ShouldBeTrue();
         h.Work.Closings.ShouldBe([("offsite", chain)]);
         result.ChainsLeftOpen.Select(c => (c.TargetId, c.ChainId)).ShouldBe(what is "closed" ? [] : [("offsite", chain)]);
+        ChainsToClose(h).Count.ShouldBe(what is "closed" ? 0 : 1);
+    }
+
+    // The call gives the closing up and has the host told so: were that lost, the attempt would never return, and no run could make another.
+    [TestMethod]
+    public async Task ChainThatAPolicyChangeCouldNotCloseInTime_IsClosedByTheNextRun()
+    {
+        await using var h = await OpenAsync(_shortWait, "local");
+        var chain = Guid.NewGuid();
+        WriteCursor(h.Repo, "offsite", chain, 1);
+        h.Work.Closing = (_, token) => Task.Delay(Timeout.Infinite, token);
+
+        var result = await h.Owner.SetBackupPolicyAsync(NewPolicy("local", "offsite"), BackupPolicyChanges.None, TestContext.CancellationToken)
+            .WaitAsync(_timeout, TestContext.CancellationToken);
+        var left = result.ChainsLeftOpen.ShouldHaveSingleItem();
+        left.ChainId.ShouldBe(chain);
+        left.Failure.ShouldBeOfType<TimeoutException>();
+
+        h.Work.Closing = (_, _) => Task.CompletedTask;
+        await CompleteRunsUntilAsync(h, 2, () => ChainsToClose(h).Count is 0);
+        h.Work.Closings.Distinct().ShouldBe([("offsite", chain)]);
+    }
+
+    // The provider sees the cancellation and returns, and what it has registered goes on.
+    [TestMethod]
+    public async Task PolicyChangeThatADisposeEnds_DoesNotWaitForWhatTheProviderDoesAtTheCancellation()
+    {
+        await using var h = await OpenAsync("local");
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var unblock = new ManualResetEventSlim();
+
+        h.Provider.Inside = async (_, token) =>
+        {
+            token.Register(() =>
+            {
+                blocked.SetResult();
+                unblock.Wait(_timeout);
+            });
+
+            asked.SetResult();
+            await blocked.Task;
+            token.ThrowIfCancellationRequested();
+        };
+
+        var change = h.Owner.SetBackupPolicyAsync(NewPolicy("local", "offsite"), BackupPolicyChanges.None, TestContext.CancellationToken);
+        await asked.Task.WaitAsync(_timeout, TestContext.CancellationToken);
+
+        try
+        {
+            await h.Owner.DisposeAsync().AsTask().WaitAsync(_timeout / 3, TestContext.CancellationToken);
+            await Should.ThrowAsync<ObjectDisposedException>(() => change.WaitAsync(_timeout / 3));
+        }
+        finally
+        {
+            unblock.Set();
+        }
     }
 
     [TestMethod]
@@ -595,7 +744,57 @@ public sealed class RepoBackupTargetsWaitTests
 
         var result = await h.Owner.SetBackupPolicyAsync(NewPolicy("local"), BackupPolicyChanges.None, TestContext.CancellationToken);
         result.ChainsLeftOpen.Select(c => (c.TargetId, c.ChainId)).ShouldBe([("local", chain)]);
-        (h.Work.Closings.Count, TargetFiles(h.Repo.Layout).Count).ShouldBe((0, 0));
+        (h.Work.Closings.Count, TargetFiles(h.Repo.Layout).Count, ChainsToClose(h).Count).ShouldBe((0, 0, 0));
+    }
+
+    // The attach is on disk and in force, though the call that made it failed: the one that is made again changes nothing.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Attach_ThatFailsOnceItIsInForce_LeavesTheChainsToTheNextCall_WhateverThatDoes(bool changes)
+    {
+        await using var h = await OpenAsync();
+        var chain = Guid.NewGuid();
+        WriteCursor(h.Repo, "local", chain, 1);
+
+        h.Owner.StepHook = step =>
+        {
+            if (step is RepoOwnerStep.PolicyInfoFileWritten)
+                throw new InvalidOperationException("The call was interrupted.");
+        };
+
+        await Should.ThrowAsync<InvalidOperationException>(
+            () => h.Owner.SetBackupPolicyAsync(NewPolicy("local"), BackupPolicyChanges.None, TestContext.CancellationToken));
+        h.Owner.StepHook = null;
+
+        var policy = changes ? NewPolicy(2 * Month, "local") : NewPolicy("local");
+        var result = await h.Owner.SetBackupPolicyAsync(policy, BackupPolicyChanges.None, TestContext.CancellationToken);
+        (result.Changed, result.Attached).ShouldBe((changes, false));
+        result.ChainsLeftOpen.Select(c => (c.TargetId, c.ChainId)).ShouldBe([("local", chain)]);
+
+        // Once is enough.
+        (await h.Owner.SetBackupPolicyAsync(policy, BackupPolicyChanges.None, TestContext.CancellationToken)).ChainsLeftOpen.ShouldBeEmpty();
+        h.Work.Closings.ShouldBeEmpty();
+    }
+
+    private static List<(string TargetId, Guid ChainId)> ChainsToClose(BackupTargetWorkTestHarness h)
+    {
+        return [.. h.Targets.GetChainsToClose().Select(c => (c.TargetId, c.ChainId))];
+    }
+
+    // Completes one run after another until what they bring about has come about.
+    private static async Task CompleteRunsUntilAsync(BackupTargetWorkTestHarness h, int first, Func<bool> condition)
+    {
+        int run = first;
+
+        await RepoOwnerTestHarness.WaitUntilAsync(() =>
+        {
+            if (condition())
+                return true;
+
+            h.CompleteRun(run++);
+            return false;
+        });
     }
 
     // Holds the wait for the backup targets up until the call that the test is about has been made.

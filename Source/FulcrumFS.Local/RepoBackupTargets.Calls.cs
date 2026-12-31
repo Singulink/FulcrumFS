@@ -125,44 +125,72 @@ internal sealed partial class RepoBackupTargets
     }
 
     /// <summary>
-    /// Keeps chains that get no more backups for the next run to close (see <see cref="StartWork"/>): a session start calls no target.
+    /// Gets the chains that get no more backups and are still to be closed, in the order in which they were noted.
+    /// </summary>
+    public IReadOnlyList<BackupChainLeftOpen> GetChainsToClose()
+    {
+        lock (_sync)
+            return _chainsToClose.ConvertAll(c => c.Chain);
+    }
+
+    /// <summary>
+    /// Keeps chains that get no more backups for the next run to close (see <see cref="StartWork"/>): a session start calls no target. One that cannot be
+    /// closed is tried again at each later run, for as long as the instance lives.
     /// </summary>
     public void CloseAtNextRun(IReadOnlyCollection<BackupChainLeftOpen> chains)
     {
         lock (_sync)
-            _chainsToClose.AddRange(chains);
+            KeepToCloseLocked(chains);
     }
 
     /// <summary>
-    /// Tries to close chains that get no more backups, all at the same time and for no longer than the usual access wait, and returns those that it could not
-    /// close, in their order. It is called with nothing held.
+    /// Tries to close chains that get no more backups, all at the same time and for no longer than the usual access wait, and returns those that are not closed
+    /// by then, in their order. These are kept for the next run as in <see cref="CloseAtNextRun"/>. It is called with nothing held.
     /// </summary>
     /// <param name="chains">The chains.</param>
     /// <param name="cancellationToken">A token that ends the attempt. It does not throw for it: what is not closed by then is left open.</param>
     public async Task<IReadOnlyList<BackupChainLeftOpen>> CloseChainsAsync(IReadOnlyList<BackupChainLeftOpen> chains, CancellationToken cancellationToken)
     {
-        if (chains.Count is 0 || _work is null || _owner.BackupServices is null)
+        if (chains.Count is 0)
             return chains;
 
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        List<ChainToClose> kept;
+
+        lock (_sync)
+            kept = KeepToCloseLocked(chains);
+
+        if (_work is not null && _owner.BackupServices is not null)
+            await TryCloseAsync(kept, cancellationToken).ConfigureAwait(false);
+
+        lock (_sync)
+            return [.. kept.Where(_chainsToClose.Contains).Select(c => c.Chain)];
+    }
+
+    // Tries to close every chain that is still to be closed, as a part of step 8 of a run.
+    private async Task CloseChainsOfRunAsync(Session session)
+    {
+        // A chain is only closed by the owner of the repository. If the check fails, the session has ended, and a run of a later one closes them.
+        if (!_owner.ConfirmOwnership())
+            return;
+
+        List<ChainToClose> chains;
+
+        lock (_sync)
+            chains = _chainsToClose.FindAll(c => c.Attempt is null);
+
+        await TryCloseAsync(chains, session.CancellationToken).ConfigureAwait(false);
+    }
+
+    // Makes an attempt for each of the chains that has none under way, and waits for those of all of them for no longer than the access wait. Closing a chain
+    // never holds anything up (decision 183), so what has not returned by then is cancelled and not waited for: its callbacks are code of the host.
+    private async Task TryCloseAsync(List<ChainToClose> chains, CancellationToken cancellationToken)
+    {
+        using var cancellation = new HostCancellation(cancellationToken);
         var token = cancellation.Token;
-        bool[] isClosed = new bool[chains.Count];
+        List<Task> attempts;
 
-        var attempts = chains.Select((chain, i) => RunDetachedAsync(async () =>
-        {
-            try
-            {
-                bool isProvided = await CallAsync(
-                    chain.TargetId, TargetCallKind.Closing, (target, request) => _work.CloseChainAsync(target, request, chain.ChainId, token), token)
-                    .ConfigureAwait(false);
-
-                Volatile.Write(ref isClosed[i], isProvided);
-            }
-            catch
-            {
-                // Closing a chain never holds anything up (decision 183): it stays open, and can be closed by itself.
-            }
-        })).ToList();
+        lock (_sync)
+            attempts = chains.ConvertAll(c => c.Attempt ??= RunDetachedAsync(() => AttemptToCloseAsync(c, token)));
 
         _owner.StepHook?.Invoke(RepoOwnerStep.BackupTargetsCalled);
 
@@ -170,30 +198,74 @@ internal sealed partial class RepoBackupTargets
         {
             await Task.WhenAll(attempts).WaitAsync(AccessWait, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+        catch (OperationCanceledException)
         {
         }
+        catch (TimeoutException ex)
+        {
+            lock (_sync)
+            {
+                foreach (var chain in chains.Where(c => c.Attempt is not null))
+                    chain.NoteFailure(new TimeoutException("The backup target did not close the chain within the access wait.", ex));
+            }
+        }
 
-        await cancellation.CancelAsync().ConfigureAwait(false);
-        return [.. chains.Where((_, i) => !Volatile.Read(ref isClosed[i]))];
+        cancellation.Cancel();
     }
 
-    // Closes the chains that leftovers named, as a part of step 8 of a run. Each is tried once: what cannot be closed stays open until it is closed by itself. An
-    // attempt that the end of the session cut short is made again after the next session's first run.
-    private async Task CloseLeftoversAsync(List<BackupChainLeftOpen> chains, Session session)
+    // One attempt to close a chain, up to its return. It never throws.
+    private async Task AttemptToCloseAsync(ChainToClose chain, CancellationToken cancellationToken)
     {
-        // A chain is only closed by the owner of the repository. Made on the thread pool, since the check is I/O.
-        IReadOnlyList<BackupChainLeftOpen> left = chains;
-        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        var (targetId, chainId) = (chain.Chain.TargetId, chain.Chain.ChainId);
+        bool isClosed = false;
+        Exception? failure = null;
 
-        if (_owner.ConfirmOwnership())
-            left = await CloseChainsAsync(chains, session.CancellationToken).ConfigureAwait(false);
+        try
+        {
+            isClosed = await CallAsync(
+                targetId,
+                TargetCallKind.Closing,
+                (target, request) => _work!.CloseChainAsync(target, request, chainId, cancellationToken),
+                cancellationToken).ConfigureAwait(false);
+
+            if (!isClosed)
+                failure = new InvalidOperationException($"The backup target provider of the instance knows no target with the ID '{targetId}'.");
+        }
+        catch (Exception ex)
+        {
+            // The target is away, or something else holds the lease of the chain. A later run tries again. What comes of an attempt that was cancelled says
+            // nothing more than that.
+            if (!cancellationToken.IsCancellationRequested)
+                failure = ex;
+        }
 
         lock (_sync)
         {
-            if (_session != session)
-                _chainsToClose.AddRange(left);
+            chain.Attempt = null;
+
+            if (isClosed)
+                _chainsToClose.Remove(chain);
+            else if (failure is not null)
+                chain.NoteFailure(failure);
         }
+    }
+
+    // Returns what stands for each of the chains, which is there already for one that was noted before.
+    private List<ChainToClose> KeepToCloseLocked(IReadOnlyCollection<BackupChainLeftOpen> chains)
+    {
+        var kept = new List<ChainToClose>(chains.Count);
+
+        foreach (var chain in chains)
+        {
+            var known = _chainsToClose.Find(c => c.Chain.TargetId == chain.TargetId && c.Chain.ChainId == chain.ChainId);
+
+            if (known is null)
+                _chainsToClose.Add(known = new ChainToClose(chain));
+
+            kept.Add(known);
+        }
+
+        return kept;
     }
 
     // Asks the provider for a target and makes a call on it, both marked as calls of the host's code. Returns false if the provider does not know the target.
@@ -273,7 +345,7 @@ internal sealed partial class RepoBackupTargets
                 return;
 
             Complete(null);
-            _ = _cancellation.CancelAsync();
+            _cancellation.CancelAsync().ObserveFailure();
         }
     }
 }

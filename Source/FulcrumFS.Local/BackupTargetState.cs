@@ -21,7 +21,8 @@ public enum BackupTargetState
     BaseRunning,
 
     /// <summary>
-    /// The target lacks something, or has no complete full backup yet, and nothing is working on it at the moment. A later housekeeping run continues.
+    /// The target lacks something, or has no complete full backup yet, and nothing is working on it at the moment. A later housekeeping run continues, unless
+    /// <see cref="BackupTargetStatus.Failure"/> says that nothing can be started for the target.
     /// </summary>
     Behind,
 
@@ -31,10 +32,14 @@ public enum BackupTargetState
     NotProvided,
 
     /// <summary>
-    /// The chain of backups on the target is not the one that the repository expects there, or not as far as it expects, or it is closed. Nothing more is
-    /// written to it, and the repository destroys no deleted file until a new chain is started for the target.
+    /// The chain of backups on the target is not the one that the repository expects there, or not as far as it expects, or it is closed; or the repository's
+    /// own record of the target cannot be read. Nothing more is written to the chain, and the repository destroys no deleted file.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// Each later housekeeping run checks the chain again. The state ends when work on the target that began after the target was stopped has succeeded, since
+    /// that work has found the chain in order, for example because a volume that had been set back was replaced by the right one. A chain that is not in order
+    /// again keeps the target in this state until a new chain is started for the target. A failure to reach the target does not end the state.</para>
     /// <para>
     /// <see cref="BackupTargetStatus.Failure"/> says what was found. <b>Nothing in the chain is to be deleted or changed by hand to make the target go on.</b> That
     /// would hide that the chain differs from the repository, and not make it equal: later backups would go on with a chain that lacks files or has other content

@@ -53,9 +53,10 @@ internal sealed class BackupTargetWorkTestHarness : IAsyncDisposable
     }
 
     // Opens the repository in an instance of its own, once the one before has been disposed.
-    public async Task OpenOwnerAsync()
+    public async Task OpenOwnerAsync(bool hasManualTimers = false)
     {
-        Owner = Repo.NewOwner(accessWait: _accessWait, backupServices: Provider.ToServices(), backupTargetWork: Work);
+        Owner = Repo.NewOwner(
+            accessWait: _accessWait, backupServices: Provider.ToServices(), backupTargetWork: Work, hasManualTimers: hasManualTimers);
         (await Owner.TryEnsureLockAsync(RepoOwnerTestHarness.Timeout)).Status.ShouldBe(RepoLockStatus.Held);
     }
 

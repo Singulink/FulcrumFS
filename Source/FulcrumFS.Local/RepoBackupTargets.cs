@@ -12,15 +12,17 @@ namespace FulcrumFS;
 /// another target, so a target that hangs or fails holds up nothing but itself. One that was cancelled counts until it has returned, across sessions too,
 /// because it holds the writer of its chain until then.</para>
 /// <para>
-/// <b>What starts a pass.</b> A run that has completed its steps (<see cref="StartWork"/>), for each target; and a caller that waits, for a target that is behind
-/// (<see cref="TryWaitAsync"/>). A run finds a target whose pass is under way busy and starts nothing for it: the next run does. Two things are made up for
-/// without another run, because the run asked for them: a pass that had to wait for a cancelled one to return, and the change sets of the runs that completed
-/// while a pass made a base. A pass applies up to the last run that has completed its steps, as it was when the pass began, and no further.</para>
+/// <b>What starts a pass.</b> A run that has completed its steps (<see cref="StartWork"/>), for each target that has something to do; and a caller that waits,
+/// for a target that is behind (<see cref="TryWaitAsync"/>). A run finds a target whose pass is under way busy and starts nothing for it: the next run does.
+/// Two things are made up for without another run, because the run asked for them: a pass that had to wait for a cancelled one to return, and the change sets
+/// of the runs that completed while a pass made a base. A pass applies up to the last run that has completed its steps, as it was when the pass began, and no
+/// further.</para>
 /// <para>
 /// <b>A session.</b> Passes are made only between <see cref="OpenSession"/> and <see cref="EndSession"/>, which the owner calls where it comes to hold the lock
 /// and where it forgets it. The end of a session cancels every pass and closes the gate for it, and waits for nothing; the session start that follows waits
 /// until the gate is empty, and so does a dispose, for no longer than the access wait. <b>No pass is waited for,</b> since a call to a target can hang. In a new
-/// session nothing starts before a run has completed its steps.</para>
+/// session nothing starts before a run has completed its steps. How the last work on a target ended is kept from one session to the next, so a target that was
+/// stopped stays stopped.</para>
 /// <para>
 /// <b>Calls of the host.</b> The provider and the targets are called with no lock held, inside no run and outside the gate. A wait for the targets that is made from
 /// inside such a call would wait for itself, and is refused (<see cref="IsInsideTargetCall"/>). A dispose, an operation, a run and a change of the policy that are
@@ -41,8 +43,11 @@ internal sealed partial class RepoBackupTargets
     // By target ID, for every ID that the instance has worked on: what is under way there, whatever has become of the target in the policy since.
     private readonly Dictionary<string, Slot> _slots = new(StringComparer.Ordinal);
 
-    // Chains that leftovers of a removed target named, which the next run closes.
-    private readonly List<BackupChainLeftOpen> _chainsToClose = [];
+    // The passes that hold an entry of the gate. A pass that has ended is no longer in its slot, and is in here for as long as it has left an entry open.
+    private readonly HashSet<BackupTargetPass> _passesInside = [];
+
+    // Chains that get no more backups, from the moment they are noted until they are closed. In memory only: they are forgotten when the process ends.
+    private readonly List<ChainToClose> _chainsToClose = [];
 
     // The workers in the order of the policy, which is by ID; empty without a policy.
     private List<Worker> _workers = [];
@@ -86,16 +91,15 @@ internal sealed partial class RepoBackupTargets
 
     /// <summary>
     /// Gets a value indicating whether a run should make its step 8 although it has consumed nothing: a target is behind, its base is under way, its last pass
-    /// did not succeed, it may lack the values of the policy, or a chain is left to be closed. A target that has no chain is not a reason: a run that starts
-    /// its base seals (see <see cref="AskHighestRunsAsync"/>).
+    /// did not succeed, it may lack the values of the policy, or a chain is left to be closed, which stays a reason for as long as it cannot be. A target that
+    /// has no chain is not a reason: a run that starts its base seals (see <see cref="AskHighestRunsAsync"/>).
     /// </summary>
     public bool IsWorkDue
     {
         get {
             lock (_sync)
             {
-                return CanWorkLocked && (_chainsToClose.Count > 0 || _workers.Any(
-                    w => !w.Position.HasNoChain && (w.IsVisitDue || w.LastEnd is not PassEnd.Completed || w.Position.Base is not null || !w.IsUpTo(_newestSealed))));
+                return CanWorkLocked && (_chainsToClose.Count > 0 || _workers.Exists(w => w.IsWorkDue(_newestSealed)));
             }
         }
     }
@@ -105,6 +109,8 @@ internal sealed partial class RepoBackupTargets
     internal Guid RepositoryId => _owner.RepositoryId;
 
     internal TimeSpan AccessWait => _owner.AccessWait;
+
+    internal TimeProvider Time => _time;
 
     private bool CanWorkLocked => _session is not null && _work is not null && _owner.BackupServices is not null;
 
@@ -215,8 +221,8 @@ internal sealed partial class RepoBackupTargets
     /// none any more, and its pass is cancelled. A target that stays goes on with what it does, and gets the values of the policy at its next pass.
     /// </summary>
     /// <param name="policy">The policy, or <see langword="null"/> for none.</param>
-    /// <param name="loaded">What a session start has read, which replaces what the workers know; or <see langword="null"/> for a change of the policy, at
-    /// which a target that is added has no chain.</param>
+    /// <param name="loaded">What a session start has read, which replaces what the workers know of the chains (see <see cref="Worker.Load"/>); or
+    /// <see langword="null"/> for a change of the policy, at which a target that is added has no chain.</param>
     /// <remarks>
     /// It is called where the owner sets the policy that it knows. A change that removes a target has closed the gate for it before (see
     /// <see cref="CloseForAsync"/>).
@@ -301,7 +307,9 @@ internal sealed partial class RepoBackupTargets
 
         try
         {
-            await WaitUntilOutsideAsync(slot => workers.Any(w => w.Slot == slot), cancellationToken).WaitAsync(AccessWait, cancellationToken).ConfigureAwait(false);
+            await WaitUntilOutsideAsync(pass => workers.Any(w => w.Target.Id == pass.TargetId), cancellationToken)
+                .WaitAsync(AccessWait, cancellationToken).ConfigureAwait(false);
+
             return closing;
         }
         catch
@@ -343,23 +351,19 @@ internal sealed partial class RepoBackupTargets
     }
 
     /// <summary>
-    /// Makes step 8 of a run: starts a pass for every target that has a chain or whose base the run starts, unless one is under way, and has the chains
-    /// closed that leftovers named. It waits for nothing. <see cref="RepoOwner.StartTargetWork"/> says how a run calls it.
+    /// Makes step 8 of a run: starts a pass for every target that has something to do or whose base the run starts, unless one is under way, and tries to close
+    /// the chains that are still to be closed. It waits for nothing. <see cref="RepoOwner.StartTargetWork"/> says how a run calls it.
     /// </summary>
     /// <param name="newest">The newest change set that is sealed, which is the run's own if it sealed one.</param>
     /// <param name="basesStarted">The targets whose base the run starts, for each of which it knew the highest number (see <see cref="AskHighestRunsAsync"/>).
     /// </param>
     public void StartWork(ChangeSetReference newest, IReadOnlyCollection<string> basesStarted)
     {
-        List<BackupChainLeftOpen> toClose = [];
-        Session session;
-
         lock (_sync)
         {
             if (!CanWorkLocked)
                 return;
 
-            session = _session!;
             _completed = newest;
             _newestSealed = Math.Max(_newestSealed, newest.Run);
 
@@ -367,7 +371,8 @@ internal sealed partial class RepoBackupTargets
             {
                 bool startsBase = worker.NeedsBase && basesStarted.Contains(worker.Target.Id);
 
-                if (startsBase || !worker.Position.HasNoChain)
+                // Each target by itself: what one lacks, or a chain that cannot be closed, costs no other a request.
+                if (startsBase || worker.IsWorkDue(_newestSealed))
                 {
                     if (worker.CanStart)
                         StartLocked(worker, startsBase);
@@ -376,14 +381,14 @@ internal sealed partial class RepoBackupTargets
                 }
             }
 
-            toClose.AddRange(_chainsToClose);
-            _chainsToClose.Clear();
+            if (_chainsToClose.Exists(c => c.Attempt is null))
+            {
+                var session = _session!;
+                _ = RunDetachedAsync(() => CloseChainsOfRunAsync(session));
+            }
 
             NotifyLocked();
         }
-
-        if (toClose.Count > 0)
-            _ = CloseLeftoversAsync(toClose, session);
     }
 
     // MUST BE CALLED WITHIN THE LOCK, where the worker can start (see Worker.CanStart) and a run has completed its steps.
@@ -415,14 +420,20 @@ internal sealed partial class RepoBackupTargets
             if (pass.Position.Problem is not null)
             {
                 var position = BackupTargetPosition.Read(Directory, pass.Target);
-                Move(pass, _ => position, isCursor: false);
+                _owner.StepHook?.Invoke(RepoOwnerStep.TargetPositionRead);
 
-                if (position.Problem is { } problem)
-                    throw problem is IOException ? problem : new BackupTargetStoppedException(problem.Message, problem);
+                // On a volume that has gone away, files that are there look missing. The check, made after they were read, ends the session then.
+                if (!_owner.ConfirmOwnership() || !TrySetPosition(pass, position))
+                    throw new OperationCanceledException(pass.CancellationToken);
+
+                ThrowIfNotRead(position);
 
                 if (position.HasNoChain)
                     throw new IOException("The files that say how far the backup target is are gone. The next housekeeping run starts a new chain.");
             }
+
+            if (pass.BeganWithoutCursor)
+                NoteChainsOfOtherContent(pass);
 
             bool isProvided = await CallAsync(
                 pass.TargetId, TargetCallKind.Pass, (target, _) => _work!.MakePassAsync(target, pass, pass.CancellationToken), pass.CancellationToken)
@@ -447,8 +458,14 @@ internal sealed partial class RepoBackupTargets
             var slot = worker.Slot;
             slot.Pass = null;
 
-            // A pass that was cancelled says nothing about its target, whatever it came to.
-            if (!pass.IsRevoked)
+            // A pass that was cancelled says nothing about its target but that it has found the chain wrong, which a later one may not get to look at. If only
+            // what cancelled it made the chain look so, the next pass that completes says that.
+            if (pass.IsRevoked)
+            {
+                if (end is PassEnd.Stopped && !pass.IsOfFormerChain)
+                    worker.End(end, failure);
+            }
+            else
             {
                 if (end is PassEnd.Completed && !worker.IsUpTo(pass.Through.Run))
                 {
@@ -456,7 +473,7 @@ internal sealed partial class RepoBackupTargets
                     failure = new InvalidOperationException("The work on the backup target ended before the target had every change set of the pass.");
                 }
 
-                worker.End(end, failure);
+                worker.End(end, failure, pass);
                 pass.HasAnswered = true;
 
                 if (end is PassEnd.Completed)
@@ -470,12 +487,43 @@ internal sealed partial class RepoBackupTargets
                 }
             }
 
+            pass.End();
+
             // The target may have another worker by now, which waited for this pass to return.
             if (_workers.Find(w => w.Slot == slot) is { } current)
                 StartPendingLocked(current);
 
             NotifyLocked();
         }
+    }
+
+    // A pass that makes a base replaces the files of its target. Those that are left of the target that had the ID before, with other content, go with that if
+    // a session start could not delete them (see RepoOwner.RemoveTargetLeftoversAsync), and nothing else names their chain. They are read inside the gate, so
+    // that they are never the files that another owner of the repository has written since.
+    private void NoteChainsOfOtherContent(BackupTargetPass pass)
+    {
+        using var entry = pass.EnterGate();
+
+        foreach (var content in Enum.GetValues<BackupTargetContent>())
+        {
+            if (content == pass.Target.Content)
+                continue;
+
+            var left = BackupTargetPosition.Read(Directory, pass.Target with { Content = content });
+            ThrowIfNotRead(left);
+
+            if (left.Cursor is { } cursor)
+                CloseAtNextRun([new(pass.TargetId, cursor.ChainId)]);
+
+            if (left.Base is { } begun)
+                CloseAtNextRun([new(pass.TargetId, begun.ChainId)]);
+        }
+    }
+
+    private static void ThrowIfNotRead(BackupTargetPosition position)
+    {
+        if (position.Problem is { } problem)
+            throw problem is IOException ? problem : new BackupTargetStoppedException(problem.Message, problem);
     }
 
     private Slot GetSlotLocked(string targetId)
@@ -548,10 +596,23 @@ internal sealed partial class RepoBackupTargets
         }
     }
 
+    // A chain that gets no more backups and is to be closed.
+    private sealed class ChainToClose(BackupChainLeftOpen chain)
+    {
+        // With what the last attempt failed with.
+        public BackupChainLeftOpen Chain { get; private set; } = chain;
+
+        // The attempt that is under way, or null. One that was given up counts until it has returned, so that no number of calls piles up on a target that
+        // hangs.
+        public Task? Attempt { get; set; }
+
+        public void NoteFailure(Exception failure) => Chain = new BackupChainLeftOpen(Chain.TargetId, Chain.ChainId, failure);
+    }
+
     // How the last pass of a target, or the last question to it, ended.
     internal enum PassEnd
     {
-        // There was none since the session started, or a question was answered.
+        // There was none, or a question was answered.
         None,
         Completed,
         NotProvided,
@@ -566,7 +627,7 @@ internal sealed partial class RepoBackupTargets
 
         public CancellationToken CancellationToken => _cancellation.Token;
 
-        public void Cancel() => _ = _cancellation.CancelAsync();
+        public void Cancel() => _cancellation.CancelAsync().ObserveFailure();
     }
 
     // What is under way on the target of one ID. It is kept when the policy drops the target, so that a target that is added again under the ID waits for what
@@ -585,7 +646,22 @@ internal sealed partial class RepoBackupTargets
 
         public Slot Slot { get; } = slot;
 
-        public BackupTargetPosition Position { get; set; } = BackupTargetPosition.None;
+        // The chain that the target had when its files could last be read, or null for none.
+        private Guid? _chainId;
+
+        // The pass that was in the slot when the target was last noted as stopped, whose end does not take the stop back.
+        private BackupTargetPass? _stoppedDuring;
+
+        public BackupTargetPosition Position
+        {
+            get;
+            set {
+                field = value;
+
+                if (value.Problem is null)
+                    _chainId = GetChainId(value);
+            }
+        } = BackupTargetPosition.None;
 
         public BackupChainReport? Report { get; set; }
 
@@ -605,7 +681,8 @@ internal sealed partial class RepoBackupTargets
         // Whether a change of the policy is taking the target away.
         public bool IsHeld { get; set; }
 
-        // A stop stands until a pass has completed: a failure to reach the target says nothing about its chain.
+        // A stop stands until a pass has completed that began after it was noted: a failure to reach the target says nothing about its chain, and a pass that
+        // was under way may have looked at the chain before.
         public bool IsStopped => LastEnd is PassEnd.Stopped;
 
         public bool CanStart => !IsHeld && Slot.Pass is null;
@@ -614,27 +691,43 @@ internal sealed partial class RepoBackupTargets
 
         public bool IsUpTo(long run) => Position.Cursor is { } cursor && cursor.AsOf.Run >= run;
 
+        // Whether a run is to start a pass for the target although it does not start its base.
+        public bool IsWorkDue(long newestSealed)
+        {
+            return !Position.HasNoChain && (IsVisitDue || LastEnd is not PassEnd.Completed || Position.Base is not null || !IsUpTo(newestSealed));
+        }
+
+        // Takes what a session start has read. How the last work ended is kept, a stop above all, unless the files say that the target has another chain or
+        // none any more. Files that cannot be read do not say that.
         public void Load(BackupTargetPosition position)
         {
+            if (position.Problem is null && (position.HasNoChain ? !Position.HasNoChain : _chainId is { } chainId && chainId != GetChainId(position)))
+            {
+                (LastEnd, Failure, _stoppedDuring) = (PassEnd.None, null, null);
+
+                if (Slot.Pass is { } pass)
+                    pass.IsOfFormerChain = true;
+            }
+
             Position = position;
             Report = null;
             IsVisitDue = true;
-            LastEnd = position.Problem switch
-            {
-                null => PassEnd.None,
-                IOException => PassEnd.Failed,
-                _ => PassEnd.Stopped,
-            };
-            Failure = position.Problem;
+
+            if (position.Problem is { } problem)
+                End(problem is IOException ? PassEnd.Failed : PassEnd.Stopped, problem);
         }
 
-        public void End(PassEnd end, Exception? failure)
+        // Notes how a pass, which is given if it is one, a question or a check has ended.
+        public void End(PassEnd end, Exception? failure, BackupTargetPass? pass = null)
         {
-            if (IsStopped && end is not (PassEnd.Completed or PassEnd.Stopped))
+            if (IsStopped && end is not PassEnd.Stopped && (end is not PassEnd.Completed || ReferenceEquals(pass, _stoppedDuring)))
                 return;
 
             LastEnd = end;
             Failure = failure;
+            _stoppedDuring = end is PassEnd.Stopped ? Slot.Pass : null;
         }
+
+        private static Guid? GetChainId(BackupTargetPosition position) => position.Cursor?.ChainId ?? position.Base?.ChainId;
     }
 }

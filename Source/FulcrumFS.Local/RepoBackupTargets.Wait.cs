@@ -29,7 +29,8 @@ internal sealed partial class RepoBackupTargets
     /// <b>A wait never waits for a run,</b> only for passes. For each target that is behind it goes by one pass that reaches the run: the one that is under way,
     /// or one that it starts, and however that pass ends is the answer. A pass that does not reach the run is waited for and does not count, and neither does one
     /// that was cancelled. A target for which no pass can reach the run is not waited for: no run that high has completed its steps in this session, the target
-    /// has no chain yet, or there is nothing that provides it.</para>
+    /// has no chain yet, or there is nothing that provides it. Nor is one whose cancelled pass has not returned within the access wait: no pass can start
+    /// before it does, and its call to the target may hang for ever.</para>
     /// <para>
     /// Several waits share the passes: each finds the one that another has started.</para>
     /// </remarks>
@@ -46,6 +47,7 @@ internal sealed partial class RepoBackupTargets
         while (true)
         {
             Task changed;
+            var longest = Timeout.InfiniteTimeSpan;
 
             lock (_sync)
             {
@@ -75,7 +77,7 @@ internal sealed partial class RepoBackupTargets
 
                 // Every target is looked at, so that all the passes that are needed are started at once.
                 foreach (var worker in workers)
-                    hasToWait |= HasToWaitLocked(worker, through, passes);
+                    hasToWait |= HasToWaitLocked(worker, through, passes, ref longest);
 
                 if (!hasToWait)
                     return workers.ConvertAll(GetStatusLocked);
@@ -83,12 +85,20 @@ internal sealed partial class RepoBackupTargets
                 changed = GetChangedLocked();
             }
 
-            await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await changed.WaitAsync(longest, _time, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // A cancelled pass has not returned in time: looked at again.
+            }
         }
     }
 
-    // Whether a wait goes on for a target. Starts the pass that it needs, if there is none and one can start.
-    private bool HasToWaitLocked(Worker worker, long through, Dictionary<Worker, BackupTargetPass> passes)
+    // Whether a wait goes on for a target. Starts the pass that it needs, if there is none and one can start. The longest time after which to look again is
+    // shortened to what is left for a cancelled pass to return.
+    private bool HasToWaitLocked(Worker worker, long through, Dictionary<Worker, BackupTargetPass> passes, ref TimeSpan longest)
     {
         if (worker.IsUpTo(through))
             return false;
@@ -106,7 +116,20 @@ internal sealed partial class RepoBackupTargets
                 return false;
 
             if (!worker.CanStart)
+            {
+                if (worker.Slot.Pass is { IsRevoked: true } cancelled)
+                {
+                    var left = AccessWait - _time.GetElapsedTime(cancelled.RevokedTimestamp);
+
+                    if (left <= TimeSpan.Zero)
+                        return false;
+
+                    if (longest == Timeout.InfiniteTimeSpan || left < longest)
+                        longest = left;
+                }
+
                 return true;
+            }
 
             StartLocked(worker, startsBase: false);
             pass = worker.Slot.Pass!;
@@ -127,8 +150,28 @@ internal sealed partial class RepoBackupTargets
             LastTrimmedAt = worker.Report?.LastTrimmedAt,
             TrimmedThroughRun = worker.Report?.TrimmedThroughRun,
             TrimSkipped = worker.Report?.TrimSkipped ?? false,
-            Failure = worker.Failure,
+            Failure = GetFailureLocked(worker),
+            ChainsToClose = [.. _chainsToClose.Where(c => c.Chain.TargetId == worker.Target.Id).Select(c => c.Chain)],
         };
+    }
+
+    // What the last work failed with, unless a run has found since that nothing can be started for the target, because a call that was cancelled has not
+    // returned. A stop is said before that: it holds the gate, whatever becomes of the call.
+    private Exception? GetFailureLocked(Worker worker)
+    {
+        if (worker.IsStopped || worker.IsHeld || _completed is null)
+            return worker.Failure;
+
+        bool isBlocked = worker.Slot.Pass is { IsRevoked: true } ||
+            (worker.Position.HasNoChain && worker.Slot.Question is { IsOver: true });
+
+        if (!isBlocked)
+            return worker.Failure;
+
+        return new IOException(
+            "Nothing can be started for the backup target: work on it was cancelled, and a call to the target or to its provider has not returned since. The " +
+            "work goes on once it has returned.",
+            worker.Failure);
     }
 
     private BackupTargetState GetStateLocked(Worker worker)

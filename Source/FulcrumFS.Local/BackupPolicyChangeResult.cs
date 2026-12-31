@@ -39,7 +39,12 @@ public sealed class BackupPolicyChangeResult
     public IReadOnlyList<string> TargetsRemoved { get; } = [];
 
     /// <summary>
-    /// Gets the chains that get no more backups and that the call could not close. Empty if there are none.
+    /// Gets the chains that get no more backups and that the call did not close. Empty if there are none.
     /// </summary>
+    /// <remarks>
+    /// A call that changes a policy tries to close such chains, and the instance tries those that it could not close again at each later housekeeping run (see
+    /// <see cref="FileRepo.BackupChainsToClose"/>). A call that attaches a policy closes none and only names them here, those that an attach before it found
+    /// and that failed included.
+    /// </remarks>
     public IReadOnlyList<BackupChainLeftOpen> ChainsLeftOpen { get; }
 }

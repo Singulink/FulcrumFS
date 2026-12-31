@@ -3,6 +3,12 @@ namespace FulcrumFS;
 /// <summary>
 /// Describes the state of one target of a repository's backup policy at one moment, as the instance knows it.
 /// </summary>
+/// <remarks>
+/// How far a target is (<see cref="AppliedThroughRun"/>) is kept in the repository. The rest is what the instance has seen since it was created, also when it
+/// lost the repository in between and opened it again. An instance that is created later, such as after a restart of the application, starts without it: a
+/// target that was <see cref="BackupTargetState.Stopped"/> or <see cref="BackupTargetState.Failed"/> is reported again once the first work on it has come to
+/// the same.
+/// </remarks>
 public sealed class BackupTargetStatus
 {
     // SEAM (the plan's 7.8 and 9.1, slices T4 and T5): the other chains of the repository that the base of the target found open there. They are described by
@@ -77,5 +83,18 @@ public sealed class BackupTargetStatus
     /// Gets why the target is <see cref="BackupTargetState.Stopped"/> or <see cref="BackupTargetState.Failed"/>, or what the last work on it failed with while
     /// it is being tried again; <see langword="null"/> if there was no failure since the last work that succeeded.
     /// </summary>
+    /// <remarks>
+    /// In any other state it can also say that nothing can be started for the target: the instance cancelled earlier work on it, and a call to the target or to
+    /// the target provider has not returned since. No later run does anything for the target until that call returns.
+    /// </remarks>
     public Exception? Failure { get; internal init; }
+
+    /// <summary>
+    /// Gets the chains on the target that get no more backups and that the instance has yet to close. Empty if there are none.
+    /// </summary>
+    /// <remarks>
+    /// These are the ones of <see cref="FileRepo.BackupChainsToClose"/> that are on this target. The chain that the target gets its backups in is never among
+    /// them.
+    /// </remarks>
+    public IReadOnlyList<BackupChainLeftOpen> ChainsToClose { get; internal init; } = [];
 }

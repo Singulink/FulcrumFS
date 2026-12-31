@@ -107,6 +107,7 @@ public sealed class FileRepoBackupPolicyTests
         var repo = NewRepo(owners);
         await repo.EnsureCreatedAsync(TestContext.CancellationToken);
         (await repo.WaitForTargetsAsync(cancellationToken: TestContext.CancellationToken)).ShouldBeEmpty();
+        repo.BackupChainsToClose.ShouldBeEmpty();
         await repo.SetBackupPolicyAsync(NewPolicy("offsite", "local"), cancellationToken: TestContext.CancellationToken);
 
         var statuses = await repo.WaitForTargetsAsync(1, cancellationToken: TestContext.CancellationToken);
@@ -180,6 +181,7 @@ public sealed class FileRepoBackupPolicyTests
 
         await using var reader = FileRepo.OpenReadOnly(owners.BaseDirectory);
         Should.Throw<InvalidOperationException>(() => reader.BackupPolicy).Message.ShouldContain("'BackupPolicy' is not allowed");
+        Should.Throw<InvalidOperationException>(() => reader.BackupChainsToClose).Message.ShouldContain("'BackupChainsToClose' is not allowed");
         (await reader.GetAsync(fileId, TestContext.CancellationToken)).FileId.ShouldBe(fileId);
     }
 

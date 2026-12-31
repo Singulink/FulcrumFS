@@ -29,7 +29,7 @@ internal sealed partial class RepoBackupTargets
 
     /// <summary>
     /// Notes that the chain of a target does not match its cursor, as a reclaim found it. The target is stopped and holds the gate until a pass for it has
-    /// completed.
+    /// completed that began after this: the end of one that is under way, that of the reclaim included, does not take the stop back.
     /// </summary>
     public void NoteStopped(string targetId, Exception reason)
     {
@@ -55,7 +55,8 @@ internal sealed partial class RepoBackupTargets
             if (pass.IsRevoked)
                 return false;
 
-            pass.EntriesHeld++;
+            if (pass.EntriesHeld++ is 0)
+                _passesInside.Add(pass);
         }
 
         bool isOwner = false;
@@ -81,7 +82,10 @@ internal sealed partial class RepoBackupTargets
                 pass.Revoke();
 
             if (--pass.EntriesHeld is 0)
+            {
+                _passesInside.Remove(pass);
                 NotifyLocked();
+            }
         }
     }
 
@@ -100,6 +104,20 @@ internal sealed partial class RepoBackupTargets
         }
     }
 
+    // Sets how far the target of a pass is, as the pass has read it from disk, outside the gate. A pass that was cancelled meanwhile sets nothing: the files,
+    // and the worker that the target has by now, can be those of another chain, or of none.
+    internal bool TrySetPosition(BackupTargetPass pass, BackupTargetPosition position)
+    {
+        lock (_sync)
+        {
+            if (pass.IsRevoked || FindLocked(pass) is not { } worker)
+                return false;
+
+            worker.Position = position;
+            return true;
+        }
+    }
+
     internal void ReportChain(BackupTargetPass pass, BackupChainReport report)
     {
         lock (_sync)
@@ -112,8 +130,8 @@ internal sealed partial class RepoBackupTargets
     // The worker of the target that a pass is made for, or null if the policy has dropped the target since.
     private Worker? FindLocked(BackupTargetPass pass) => _workers.Find(w => ReferenceEquals(w.Slot.Pass, pass) && w.Target == pass.Target);
 
-    // Waits until no cancelled pass of the slots is inside the gate. A pass that was not cancelled is not waited for.
-    private async Task WaitUntilOutsideAsync(Func<Slot, bool> isWaitedFor, CancellationToken cancellationToken)
+    // Waits until no pass that was cancelled or has ended is inside the gate. One that goes on is not waited for.
+    private async Task WaitUntilOutsideAsync(Func<BackupTargetPass, bool> isWaitedFor, CancellationToken cancellationToken)
     {
         while (true)
         {
@@ -121,7 +139,7 @@ internal sealed partial class RepoBackupTargets
 
             lock (_sync)
             {
-                if (!_slots.Values.Any(s => s.Pass is { IsRevoked: true, EntriesHeld: > 0 } && isWaitedFor(s)))
+                if (!_passesInside.Any(p => p.IsRevoked && isWaitedFor(p)))
                     return;
 
                 changed = GetChangedLocked();
@@ -132,7 +150,8 @@ internal sealed partial class RepoBackupTargets
     }
 
     // The lowest cursor, or null while a target holds the gate: one without a cursor, whose base has not completed or whose files cannot be read, and one
-    // that is stopped. Two cursors at one number with different IDs cannot both be of this repository's change sets, and hold it as well.
+    // that is stopped. Two cursors at one number with different IDs cannot both be of this repository's change sets, and hold it as well, whatever that number
+    // is.
     private static ChangeSetReference? GetDestroyableThrough(List<BackupGateTarget> targets)
     {
         ChangeSetReference? lowest = null;
@@ -142,10 +161,11 @@ internal sealed partial class RepoBackupTargets
             if (target.Cursor is not { AsOf: var asOf } || target.IsStopped)
                 return null;
 
+            if (targets.Exists(t => t.Cursor is { AsOf: var other } && other.Run == asOf.Run && other.Id != asOf.Id))
+                return null;
+
             if (lowest is null || asOf.Run < lowest.Value.Run)
                 lowest = asOf;
-            else if (asOf.Run == lowest.Value.Run && asOf.Id != lowest.Value.Id)
-                return null;
         }
 
         return lowest;
@@ -157,8 +177,8 @@ internal sealed partial class RepoBackupTargets
 /// </summary>
 /// <param name="Targets">Every target of the policy, by ID.</param>
 /// <param name="DestroyableThrough">The last change set that every target has, by the cursors: what the change sets up to it list as deleted may be destroyed,
-/// once the chains are found to match the cursors. <see langword="null"/> if nothing may be: a target has no cursor or is stopped, there is no policy, or the
-/// instance has no session.</param>
+/// once the chains are found to match the cursors. <see langword="null"/> if nothing may be: a target has no cursor or is stopped, two cursors name different
+/// change sets at one number, there is no policy, or the instance has no session.</param>
 internal sealed record BackupGateReading(IReadOnlyList<BackupGateTarget> Targets, ChangeSetReference? DestroyableThrough);
 
 /// <summary>
@@ -166,5 +186,5 @@ internal sealed record BackupGateReading(IReadOnlyList<BackupGateTarget> Targets
 /// </summary>
 /// <param name="Target">The target as the policy names it.</param>
 /// <param name="Cursor">Its cursor, with which its chain is to be compared, or <see langword="null"/> if it has none that can be read.</param>
-/// <param name="IsStopped">Whether its chain has failed a check and no pass has completed since.</param>
+/// <param name="IsStopped">Whether its chain has failed a check and no pass that began after that has completed.</param>
 internal sealed record BackupGateTarget(BackupPolicyTarget Target, BackupCursorFile? Cursor, bool IsStopped);

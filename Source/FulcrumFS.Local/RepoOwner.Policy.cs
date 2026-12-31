@@ -19,6 +19,10 @@ internal sealed partial class RepoOwner
     // Written only while the policy lock is held in write mode (see SetLoadedPolicy).
     private volatile BackupPolicyFile? _backupPolicy;
 
+    // The chains that the leftovers named which an attach has removed before it failed. The files are gone, so they are kept for the next call that succeeds to
+    // name them.
+    private IReadOnlyList<BackupChainLeftOpen> _chainsOfFailedAttach = [];
+
     /// <summary>
     /// Gets a value indicating whether a backup policy is attached to the repository, as the last session start read it from disk or a call that attached one
     /// since left it. A run reads it, and so does a commit under <see cref="DeletedFileRemoval.AtCommit"/>, which removes its own deletions only while none is
@@ -68,7 +72,8 @@ internal sealed partial class RepoOwner
     /// stays goes on, and the run brings the values of the policy to its chain.</para>
     /// <para>
     /// <b>With nothing held,</b> at the end, the chains that the leftovers named are closed, for no longer than the usual access wait. One that cannot be is
-    /// left open and named in the result. If the call fails once the leftovers are gone, the next run closes them.</para>
+    /// left open and named in the result, and each later run tries again (see <see cref="RepoBackupTargets.CloseChainsAsync"/>). If the call fails once the
+    /// leftovers are gone, the next run closes them. An attach closes none and only names them; if it fails, the next call that succeeds does.</para>
     /// <para>
     /// <b>Ownership</b> is confirmed before the first of these changes and twice in each try of each of the two writes, before its temporary file is written
     /// and right before that is moved into place, never from an earlier confirmation. A write that fails is tried again until the usual access wait has passed
@@ -113,7 +118,11 @@ internal sealed partial class RepoOwner
             // SEAM (the plan's 9.1, phase 3): a detach that was interrupted is finished before anything is compared. Until the detach is built, no
             // session starts in a repository that has one under way (see RepoLayout.ReadInfoFile).
             if (policy == current?.Policy)
-                return BackupPolicyChangeResult.Unchanged;
+            {
+                // An attach can fail and be in force all the same (see GiveUpUnlessPolicyOnDiskIs), and is then equal when it is made again.
+                var named = TakeChainsOfFailedAttach();
+                return named.Count is 0 ? BackupPolicyChangeResult.Unchanged : new(changed: false, attached: false, targetsAdded: [], named);
+            }
 
             var added = GetAddedTargets(current?.Policy, policy);
 
@@ -134,14 +143,21 @@ internal sealed partial class RepoOwner
                 if (run is null || _backupPolicy != current)
                     continue;
 
+                if (current is null)
+                    chains.AddRange(TakeChainsOfFailedAttach());
+
                 try
                 {
                     await ChangePolicyAsync(run, current, file, content, chains, cancellationToken).ConfigureAwait(false);
                 }
-                catch when (current is not null)
+                catch
                 {
                     // The files that named them are gone, so nothing but this call knows of them.
-                    BackupTargets.CloseAtNextRun(chains);
+                    if (current is null)
+                        Volatile.Write(ref _chainsOfFailedAttach, chains);
+                    else
+                        BackupTargets.CloseAtNextRun(chains);
+
                     throw;
                 }
             }
@@ -153,7 +169,7 @@ internal sealed partial class RepoOwner
             // An attach closes only a chain that it is told to close (decision 182): one that a repository without a policy still has a cursor of is named and
             // left as it is.
             if (current is not null)
-                leftOpen = await BackupTargets.CloseChainsAsync(chains, _lifetime.Token).ConfigureAwait(false);
+                leftOpen = [.. TakeChainsOfFailedAttach(), .. await BackupTargets.CloseChainsAsync(chains, _lifetime.Token).ConfigureAwait(false)];
 
             return new BackupPolicyChangeResult(changed: true, attached: current is null, added, leftOpen);
         }
@@ -174,6 +190,8 @@ internal sealed partial class RepoOwner
         if (file is not null)
             AskForReferenceTime(file.Policy);
     }
+
+    private IReadOnlyList<BackupChainLeftOpen> TakeChainsOfFailedAttach() => Interlocked.Exchange(ref _chainsOfFailedAttach, []);
 
     // The IDs of the targets that the policy names and the one before it does not, in the order of the policy, which is by ID.
     private static List<string> GetAddedTargets(BackupPolicy? current, BackupPolicy policy)
@@ -259,9 +277,10 @@ internal sealed partial class RepoOwner
         }
     }
 
-    // Asks the provider for each target that is added. It is the application's code, so it is called with nothing held. A dispose of the instance cancels it.
-    // What it throws comes out as it is, but for a cancellation that neither the caller nor a dispose asked for, such as the timeout of an HTTP client: as it
-    // is, it would say that the caller's token was cancelled.
+    // Asks the provider for each target that is added. It is the application's code, so it is called with nothing held, and on a thread of its own: a dispose
+    // of the instance and the caller's token cancel the request, and the call goes on without it at once, whether or not the provider observes that. What it
+    // throws comes out as it is, but for a cancellation that neither the caller nor a dispose asked for, such as the timeout of an HTTP client: as it is, it
+    // would say that the caller's token was cancelled.
     private async ValueTask RefuseUnknownTargetsAsync(List<string> added, CancellationToken cancellationToken)
     {
         if (added.Count is 0)
@@ -271,15 +290,21 @@ internal sealed partial class RepoOwner
         var repositoryId = RepositoryId;
         var unknown = new List<string>();
 
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        using var cancellation = new HostCancellation(cancellationToken, _lifetime.Token);
 
         try
         {
             foreach (string targetId in added)
             {
-                linked.Token.ThrowIfCancellationRequested();
+                cancellation.Token.ThrowIfCancellationRequested();
 
-                if (await provider.GetTargetAsync(new BackupTargetRequest(targetId, repositoryId), linked.Token).ConfigureAwait(false) is null)
+                var request = new BackupTargetRequest(targetId, repositoryId);
+                var answer = Task.Run(() => provider.GetTargetAsync(request, cancellation.Token).AsTask(), CancellationToken.None);
+
+                // Once the call has stopped waiting, nobody is there to see what the request fails with.
+                answer.ObserveFailure();
+
+                if (await answer.WaitAsync(cancellation.Token).ConfigureAwait(false) is null)
                     unknown.Add(targetId);
             }
         }
@@ -330,7 +355,7 @@ internal sealed partial class RepoOwner
     // ACTS BY PATH: every change follows an ownership check that was made for it. A stale instance that wrote backup/policy or the info file would change the
     // repository of its owner for good, so the two writes never go by an earlier confirmation.
     //
-    // Adds the chains that the leftovers named to the list as soon as the leftovers are gone, so that the caller has them if the change fails after that.
+    // Adds the chain that a leftover named to the list as soon as the leftover is gone, so that the caller has it if the change fails after that.
     private async Task ChangePolicyAsync(
         RepoRun run, BackupPolicyFile? current, BackupPolicyFile file, byte[] content, List<BackupChainLeftOpen> chains,
         CancellationToken cancellationToken)
@@ -347,7 +372,7 @@ internal sealed partial class RepoOwner
 
             // Every leftover has to go before a target can start a chain: a cursor that stayed would let an old chain go on although change sets in between
             // are gone. So one that cannot be deleted fails the call.
-            chains.AddRange(await RemoveTargetLeftoversAsync(current?.Policy, isRequired: true, linked.Token).ConfigureAwait(false));
+            await RemoveTargetLeftoversAsync(current?.Policy, chains, isRequired: true, linked.Token).ConfigureAwait(false);
             CreateBackupDirectories();
 
             StepHook?.Invoke(RepoOwnerStep.PolicyDirectoriesReady);
@@ -547,6 +572,10 @@ internal sealed partial class RepoOwner
         // How far each target is, for its worker. No pass of the session before writes any of these files now: the take has waited for the gate.
         var targets = loaded is null ? null : RepoBackupTargets.Load(Layout.Backup, loaded.Policy);
 
+        // Before anything of it replaces what the instance knows: on a volume that has gone away in between, files that are there look missing, and a target
+        // would look as if it had no chain, which makes the workers forget that it was stopped.
+        ConfirmOwnershipForStart(hold);
+
         using (var policyHold = await PolicyLock.TryEnterWriteGuardAsync(PolicyLockWait, cancellationToken).ConfigureAwait(false))
         {
             if (!policyHold.IsEntered)
@@ -562,13 +591,28 @@ internal sealed partial class RepoOwner
         if (loaded is null)
             return;
 
-        // ACTS BY PATH, so it follows a check of its own, against the hold of this take, which is not the instance's yet.
-        if (!ConfirmOwnership(hold))
-            throw new IOException("The repository lock was lost while the session was being started.");
+        // ACTS BY PATH, so it follows a check of its own.
+        ConfirmOwnershipForStart(hold);
 
         // What cannot be deleted now is found again by the next session start, and by the call that adds a target. A session start calls no target, so the
         // chains that the leftovers name are left to step 8 of the next run. They are kept if the take fails after this, since the files are gone.
-        BackupTargets.CloseAtNextRun(await RemoveTargetLeftoversAsync(loaded.Policy, isRequired: false, cancellationToken).ConfigureAwait(false));
+        var chains = new List<BackupChainLeftOpen>();
+
+        try
+        {
+            await RemoveTargetLeftoversAsync(loaded.Policy, chains, isRequired: false, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            BackupTargets.CloseAtNextRun(chains);
+        }
+    }
+
+    // Against the hold of the take, which is not the instance's yet.
+    private void ConfirmOwnershipForStart(Hold hold)
+    {
+        if (!ConfirmOwnership(hold))
+            throw new IOException("The repository lock was lost while the session was being started.");
     }
 
     // Removes the cursors and base files of the targets that a policy does not name, or all of them if there is none, and the temporary files beside them.
@@ -578,22 +622,24 @@ internal sealed partial class RepoOwner
     // kind was changed, which removes the target and adds it again under the same ID, and that was interrupted before the files of the old one were gone.
     // One that cannot be parsed records none, so it stays for whoever works on the target to report.
     //
-    // Returns the chains that the files that were removed name, each once: they get no more backups. A file that cannot be read names none, and its chain stays
-    // open. Until a target can be removed (slice P9) there is no leftover but one that something outside the library put there.
+    // Adds the chains that the files that were removed name to the list, each once and as soon as its file is gone, so that the caller has them if the removal
+    // fails at a later file: they get no more backups. A file that cannot be read names none, and its chain stays open. One of another content kind that cannot
+    // be deleted at a session start is read again by the pass that replaces it (see RepoBackupTargets.NoteChainsOfOtherContent). Until a target can be removed
+    // (slice P9) there is no leftover but one that something outside the library put there.
     //
     // At a change of the policy, which is what requires the removal, the passes of the targets go on, and one can replace or delete a file of its target while
     // it is read here. A file that is gone by then, or whose name is not there while it is replaced, is no leftover: a pass writes only what its target has
     // now. An open that is denied is tried again for the usual access wait. At a session start there is no pass, and nothing is waited for.
-    private async ValueTask<List<BackupChainLeftOpen>> RemoveTargetLeftoversAsync(BackupPolicy? policy, bool isRequired, CancellationToken cancellationToken)
+    private async ValueTask RemoveTargetLeftoversAsync(
+        BackupPolicy? policy, List<BackupChainLeftOpen> chains, bool isRequired, CancellationToken cancellationToken)
     {
         var directory = Layout.Backup.TargetsDirectory;
-        var chains = new List<BackupChainLeftOpen>();
         var retry = RetryTimer.Start(isRequired ? PolicyLockWait : TimeSpan.Zero, PolicyWriteRetryDelay);
 
         try
         {
             if (!directory.Exists)
-                return chains;
+                return;
 
             foreach (var file in directory.GetChildFiles().ToList())
             {
@@ -636,8 +682,6 @@ internal sealed partial class RepoOwner
         catch (IOException) when (!isRequired)
         {
         }
-
-        return chains;
 
         // Null if the file cannot be parsed.
         async ValueTask<(Guid ChainId, BackupTargetContent Content)?> ReadRecordedChainAsync(IAbsoluteFilePath file, bool isBase)
