@@ -356,6 +356,7 @@ internal sealed partial class RepoHousekeeping
             if (change is JournalLostFileChange.Made)
             {
                 _lostAll[i] = renamed;
+                FollowRenameOfLostFile(name, renamed);
                 _result.LostFilesRenamedFromAhead++;
             }
         }

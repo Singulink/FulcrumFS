@@ -27,7 +27,8 @@ internal sealed partial class JournalEngine
     /// Notes the transactions that are staged now, and the time, in one hold of the journal lock, which a run under a backup policy does before its
     /// cut.
     /// </summary>
-    /// <returns>The note, or <see langword="null"/> if the journal has no session or the session has ended.</returns>
+    /// <returns>The note, or <see langword="null"/> if the journal has no session or the session has ended. A caller that runs with a policy ends its
+    /// run on <see langword="null"/> and never passes it on to the cut, which takes it for a run without a policy.</returns>
     /// <remarks>
     /// <para>
     /// A transaction is staged from the append of its <c>S</c>, so one whose staging still waits for its confirmed flush is noted as well.</para>

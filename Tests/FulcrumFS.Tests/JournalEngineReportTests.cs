@@ -144,6 +144,43 @@ public sealed class JournalEngineReportTests
     }
 
     [TestMethod]
+    public async Task Commit_ThatWaitsForTheLockDuringTheCut_IsReportedAsStaged_AndLeavesItsLineForTheNextRun()
+    {
+        var h = await JournalEngineTestHarness.StartedAsync(hasManualTimers: true);
+        var transaction = await h.Main.AttemptingAsync();
+        var note = await NotedAndWaitedAsync(h);
+        Task<JournalCommitResult>? commit = null;
+        var isStarting = new ManualResetEventSlim();
+        bool isInTheHold = false;
+
+        // As for the rollback above: the commit gets no further than the lock until the hold of the cut has ended.
+        h.Main.At(JournalStep.SegmentSwitched, () =>
+        {
+            isInTheHold = h.Engine.Lock.IsHeldByCurrentThread;
+            transaction.IsReported.ShouldBeFalse();
+
+            commit = Task.Run(async () =>
+            {
+                isStarting.Set();
+                return await h.Engine.CommitAsync(transaction);
+            });
+
+            isStarting.Wait(Timeout).ShouldBeTrue();
+        });
+
+        var (listing, unfinished) = Cut(h, note);
+        (await commit!.WaitAsync(Timeout)).Outcome.ShouldBe(JournalCommitOutcome.Committed);
+
+        // Its C is after the cut, so this run does not see it and has to report the transaction as staged. The next run finds the C and reports the
+        // adds.
+        isInTheHold.ShouldBeTrue();
+        (transaction.IsReported, unfinished.Contains(transaction.TransactionId)).ShouldBe((true, true));
+        note.Reported.ShouldBe([transaction.TransactionId]);
+        JournalReaderTestHarness.Read(listing).StateOf(transaction.TransactionId).ShouldBe(JournalReadState.Staged);
+        (h.Kinds(transaction), h.StateOf(transaction)).ShouldBe(("ASC", JournalReadState.Committed));
+    }
+
+    [TestMethod]
     public async Task Rollback_ThatHasBegunToRemoveItsGroups_IsNotMarkedByACutThatNotedItBefore()
     {
         var h = await JournalEngineTestHarness.StartedAsync(hasManualTimers: true);
@@ -412,6 +449,32 @@ public sealed class JournalEngineReportTests
     }
 
     [TestMethod]
+    public async Task Rollback_OfAMarkedTransaction_WhoseLineCannotBeAppended_RemovesNothing_AndTheTransactionIsLost()
+    {
+        var h = await JournalEngineTestHarness.StartedAsync(hasManualTimers: true);
+        var transaction = await h.Main.StagedAsync();
+        var file = h.Main.FilesOf(transaction).Single();
+
+        Cut(h, await NotedAndWaitedAsync(h));
+        transaction.IsReported.ShouldBeTrue();
+
+        // The B.
+        h.Main.FailAppendsFrom(0);
+        var result = await h.Engine.RollbackAsync(transaction);
+
+        (result.Outcome, result.Error).ShouldBe((JournalRollbackOutcome.SessionEnded, h.Main.Session!.EndError));
+        (h.Main.Session.IsEnded, h.Main.Session.EndReason).ShouldBe((true, JournalSessionEndReason.AppendFailed));
+        (h.HasGroup(file), h.Host.Removals.Count, h.Kinds(transaction)).ShouldBe((true, 0, "AS"));
+
+        await h.Main.TakeAsync();
+
+        // The journal holds it staged, so it is lost, and its files are kept. The rollback was accepted all the same: no commit is honoured after it.
+        (transaction.State, h.StateOf(transaction)).ShouldBe((JournalTransactionState.Lost, JournalReadState.Lost));
+        (await h.Engine.CommitAsync(transaction)).Outcome.ShouldBe(JournalCommitOutcome.TransactionEnded);
+        (h.HasGroup(file), h.Host.Removals.Count, h.StateOf(transaction)).ShouldBe((true, 0, JournalReadState.Lost));
+    }
+
+    [TestMethod]
     public async Task Cut_ThatIsNotMade_MarksNothing_AndOneThatIsMadeTakesTheNoteOnce()
     {
         var h = await JournalEngineTestHarness.StartedAsync(hasManualTimers: true);
@@ -488,9 +551,21 @@ public sealed class JournalEngineReportTests
         const int Cuts = 60;
 
         var h = await JournalEngineTestHarness.StartedAsync(hasManualTimers: true);
+        var staged = new ConcurrentBag<JournalTransactionId>();
         var ended = new ConcurrentBag<(JournalTransaction Transaction, JournalRollbackOutcome? Rollback)>();
         var reported = new HashSet<JournalTransactionId>();
         using var stop = new CancellationTokenSource();
+
+        // Half of the transactions stay staged until the hold of a cut has switched the segment, so that they are finished in a race with that hold.
+        // Before a wait that is not cut short they are let go as well.
+        var letGo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void LetGo() => Interlocked.Exchange(ref letGo, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).SetResult();
+
+        h.Engine.StepHook = (step, _) =>
+        {
+            if (step is JournalStep.SegmentSwitched)
+                LetGo();
+        };
 
         var workers = Enumerable.Range(0, Workers).Select(worker => Task.Run(async () =>
         {
@@ -498,8 +573,14 @@ public sealed class JournalEngineReportTests
 
             while (!stop.IsCancellationRequested)
             {
+                // Read before the staging, so that whatever is let go after a note includes every transaction in the note.
+                var isLetGo = Volatile.Read(ref letGo).Task;
                 bool isAttempting = random.Next(2) is 0;
                 var transaction = isAttempting ? await h.Main.AttemptingAsync() : await h.Main.StagedAsync();
+                staged.Add(transaction.TransactionId);
+
+                if (random.Next(2) is 0)
+                    await isLetGo.WaitAsync(stop.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
                 for (int i = random.Next(4); i > 0; i--)
                     await Task.Yield();
@@ -520,12 +601,15 @@ public sealed class JournalEngineReportTests
         {
             for (int cut = 0; cut < Cuts; cut++)
             {
+                var stagedBefore = staged.ToArray();
                 var note = h.Engine.TryNoteStaged().ShouldNotBeNull();
                 var wait = h.Engine.WaitForStagedAsync(note).AsTask();
 
                 // Every other wait is cut short by its time, so that there is something to mark.
                 if (cut % 2 is 0)
                     h.Time.Advance(JournalEngine.StagedWait);
+                else
+                    LetGo();
 
                 await wait.WaitAsync(Timeout);
                 var (listing, unfinished) = Cut(h, note);
@@ -533,6 +617,10 @@ public sealed class JournalEngineReportTests
 
                 // What the run reports as staged is staged in what it reads, and is unfinished.
                 note.Reported.ShouldAllBe(id => input.StateOf(id) == JournalReadState.Staged && unfinished.Contains(id));
+
+                // And the converse: one that was staged before the note is finished in what the run reads, or the run reports it as staged. None is
+                // missed. No carry is written here, so the input of each cut holds every transaction since the first.
+                stagedBefore.Where(id => input.StateOf(id) == JournalReadState.Staged && !note.Reported.Contains(id)).ShouldBeEmpty();
                 reported.UnionWith(note.Reported);
             }
         }
@@ -544,6 +632,7 @@ public sealed class JournalEngineReportTests
 
         var lines = h.Read().Lines.ToLookup(line => line.Transaction);
         ended.ShouldNotBeEmpty();
+        reported.ShouldNotBeEmpty();
 
         foreach (var (transaction, rollback) in ended)
         {

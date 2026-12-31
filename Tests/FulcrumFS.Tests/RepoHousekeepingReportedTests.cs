@@ -82,7 +82,14 @@ public sealed class RepoHousekeepingReportedTests
         string own = LostName(tx.Id, h.UtcNow);
 
         Report(h, own, old, before);
+        var renaming = h.RecordSteps();
         await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+        // What covers the renames is the second check of the consume step, so none comes before it.
+        renaming.Count(step => step is RepoHousekeepingStep.LostFileRenamingToReported).ShouldBe(2);
+        renaming.ShouldContain(RepoHousekeepingStep.OwnershipConfirmedAfterCarry);
+        renaming.IndexOf(RepoHousekeepingStep.LostFileRenamingToReported)
+            .ShouldBeGreaterThan(renaming.IndexOf(RepoHousekeepingStep.OwnershipConfirmedAfterCarry));
 
         h.LostFiles().ShouldBe([other, before, Reported(own), Reported(old)], ignoreOrder: true);
         h.Run.ReportedLostFiles.ShouldBeEmpty();

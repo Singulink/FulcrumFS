@@ -42,7 +42,8 @@ internal sealed class JournalStagedNote
 
     /// <summary>
     /// Gets the monotonic time of the note, read in its hold of the journal lock. Every transaction whose staging was appended before it and that
-    /// had not finished is in the note, so a database commit that this run neither reports nor finds finished began after it.
+    /// had not finished is in the note, so a transaction whose database commit may have landed, and which neither this run nor an earlier one
+    /// reports, was staged after it, and that commit came after it too.
     /// </summary>
     public long NotedTimestamp { get; }
 

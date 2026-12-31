@@ -61,7 +61,8 @@ internal sealed partial class RepoHousekeeping
     // What the session remembers of a lost file goes by its whole name, so it is moved to the new name straight after the rename, whatever stops the
     // run after that.
     //
-    // What the run listed is not changed: it is used once more after this, to tell whether a flagged lost file that is deleted was the last one of its
+    // The rename of a name that is dated ahead of the clock changes what the run listed as well (see RenameLostFilesDatedAhead). The rename to
+    // .reported does not: what the run listed is used once more after it, to tell whether a flagged lost file that is deleted was the last one of its
     // transaction (see MayHaveOtherLostFile). One that was just renamed is then taken for two, and the journal keeps the time at which this session made
     // the transaction lost until the session ends, as it does whenever the run cannot tell.
     private void FollowRenameOfLostFile(JournalLostFileName name, JournalLostFileName renamed)

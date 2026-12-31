@@ -122,6 +122,45 @@ public sealed class RepoHousekeepingResolutionTests
     }
 
     [TestMethod]
+    public async Task Resolve_LostFileThatTheResolverFailedOn_IsRememberedUnderTheNameThatAStepOfTheClockGivesIt()
+    {
+        var failure = new InvalidOperationException("No row can be read for this file.");
+        var resolver = new TestFileResolver();
+        await using var h = await CreateAsync(resolver: resolver);
+        var wait = h.Journal.LongestDatabaseCommit;
+        var bad = h.CreateFile();
+        var tx = new JournalTransactionId(1);
+
+        resolver.Answer = id => id == bad ? throw failure : Keep;
+        h.WriteLost(tx, h.UtcNow - Hour, false, JournalLine.Add(bad));
+        (await h.RunToCompletionAsync(RepoRunCutOff.None)).ResolverFailure.ShouldBeSameAs(failure);
+
+        // The clock steps back past the time in the name.
+        h.Time.UtcNow -= Day;
+        var renamedAt = h.UtcNow;
+
+        (await h.RunToCompletionAsync(RepoRunCutOff.None)).LostFilesRenamedFromAhead.ShouldBe(1);
+        h.LostFiles().ShouldBe([LostName(tx, renamedAt)]);
+
+        // Others on both sides of it, whatever order the volume lists names in. Each is asked about before the one that failed, which ends the asking.
+        var good = h.CreateFiles(6);
+
+        for (int i = 0; i < good.Length; i++)
+        {
+            ulong id = i % 2 is 0 ? (ulong)(i + 2) : ulong.MaxValue - (ulong)i;
+            h.WriteLost(new JournalTransactionId(id), renamedAt, false, JournalLine.Add(good[i]));
+        }
+
+        h.Time.Advance(wait + Second);
+        int askedBefore = resolver.Asked.Count;
+        var result = await h.RunToCompletionAsync(RepoRunCutOff.None);
+
+        (result.LostFilesResolved, result.ResolverFailure).ShouldBe((good.Length, failure));
+        resolver.Asked[askedBefore..^1].ShouldBe(good, ignoreOrder: true);
+        resolver.Asked[^1].ShouldBe(bad);
+    }
+
+    [TestMethod]
     public async Task Resolve_AfterARestart_CountsTheWaitFromTheWholeSecondOfTheName_AndNeverAsksBeforeTheWaitIsOver()
     {
         var resolver = new TestFileResolver();
