@@ -167,6 +167,7 @@ internal sealed class InfoFile
     private const string Blanks = " 	";
     private const char CommentChar = '#';
 
+    private static readonly TimeSpan MoveRetryDelay = TimeSpan.FromMilliseconds(20);
     private static readonly UTF8Encoding _utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private static readonly TryParseValue<int> _parseVersion = ParseVersion;
@@ -258,6 +259,17 @@ internal sealed class InfoFile
             throw new ArgumentException("The creation time must be in UTC.", nameof(created));
 
         return new InfoFile(CurrentVersions, repositoryId, created, false, false, false, true, []);
+    }
+
+    /// <summary>
+    /// Creates the content of the info file of a repository that was restored from a backup chain: that of a new repository, with the specified ID.
+    /// </summary>
+    /// <param name="repositoryId">The ID of the repository, which is that of the one that the chain belongs to if the restored one takes its place.</param>
+    /// <param name="created">The time of the restore, in UTC.</param>
+    /// <exception cref="ArgumentException"><paramref name="repositoryId"/> is empty, or <paramref name="created"/> is not in UTC.</exception>
+    public static InfoFile CreateNewForRestore(Guid repositoryId, DateTime created)
+    {
+        return CreateNewForBackupChain(repositoryId, created).WithBackupChain(false);
     }
 
     /// <summary>
@@ -570,16 +582,33 @@ internal sealed class InfoFile
     /// <param name="baseDirectory">The base directory of the repository.</param>
     /// <param name="movedHook">The test hook that is called after the rename, before the directory is flushed; <see langword="null"/> in all production
     /// use.</param>
+    /// <param name="accessWait">How long the rename alone is tried again, which fails on Windows while somebody has one of the two files open, such as a virus
+    /// scanner. By default it is not.</param>
     /// <exception cref="IOException">The file could not be renamed, and the info file is the old one; or the directory could not be flushed, and it is the new
     /// one. The temporary file is deleted if it can be.</exception>
-    public static void MoveIntoPlace(IAbsoluteDirectoryPath baseDirectory, Action? movedHook = null)
+    public static void MoveIntoPlace(IAbsoluteDirectoryPath baseDirectory, Action? movedHook = null, TimeSpan accessWait = default)
     {
         var file = baseDirectory.CombineFile(FileRepoPaths.InfoFileName, PathOptions.None);
         var tempFile = baseDirectory.CombineFile(TempFileName, PathOptions.None);
 
         try
         {
-            tempFile.MoveTo(file, overwrite: true);
+            var retry = RetryTimer.Start(accessWait, MoveRetryDelay);
+
+            while (true)
+            {
+                try
+                {
+                    tempFile.MoveTo(file, overwrite: true);
+                    break;
+                }
+                catch (IOException)
+                {
+                    if (!retry.TryWait(CancellationToken.None))
+                        throw;
+                }
+            }
+
             movedHook?.Invoke();
             DurableIO.FlushDirectory(baseDirectory);
         }

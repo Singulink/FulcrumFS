@@ -23,6 +23,11 @@ internal struct RestoreFileRecords
     public readonly bool HasDeletion => _deletedIn > 0;
 
     /// <summary>
+    /// Gets a value indicating whether there is a line about the file.
+    /// </summary>
+    public readonly bool HasLine => _addedIn > 0 || _deletedIn > 0 || _resolvedIn > 0;
+
+    /// <summary>
     /// Adds a line about the file.
     /// </summary>
     public void Add(in ManifestLine line, RestoreSpan span)

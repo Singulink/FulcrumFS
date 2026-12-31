@@ -75,7 +75,7 @@ internal sealed class RestoreTestHarness
         };
     }
 
-    public static byte[] Write(ManifestHeader header, IEnumerable<ManifestLine> lines, bool isPlan = false)
+    public static byte[] Write(ManifestHeader header, IEnumerable<ManifestLine> lines, bool isPlan = false, long bytes = 0)
     {
         var stream = new MemoryStream();
         using var writer = new ManifestWriter(stream, header, isPlan: isPlan);
@@ -83,7 +83,7 @@ internal sealed class RestoreTestHarness
         foreach (var line in lines.Order())
             writer.Write(line);
 
-        writer.Complete(0);
+        writer.Complete(bytes);
         return stream.ToArray();
     }
 

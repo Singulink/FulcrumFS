@@ -602,7 +602,12 @@ public sealed class RestoreModelReviewTests
         bool isPossible = outcome is not RestoreOutcome.LeftOut && !isInChain && !isMarked && hasDeletion && trimmedThrough is not null &&
             !lines.Any(l => l.Kind is not ManifestLineKind.Deleted && l.Run > trimmedThrough);
 
-        return new RestoreFileResult(file, isPossible ? RestoreOutcome.LeftOut : outcome, isInChain) { HasDeletion = hasDeletion, IsLossPossible = isPossible };
+        return new RestoreFileResult(file, isPossible ? RestoreOutcome.LeftOut : outcome, isInChain)
+        {
+            HasDeletion = hasDeletion,
+            IsLossPossible = isPossible,
+            IsMarkerOnly = isMarked && !isInChain && lines.Count is 0,
+        };
     }
 
     private static RestoreOutcome OutcomeByTable(List<ManifestLine> lines, bool isMarked, RestoreSpan span)

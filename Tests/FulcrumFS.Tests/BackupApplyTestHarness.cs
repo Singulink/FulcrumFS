@@ -33,6 +33,9 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
 
     public RepoOwner Owner => _owner.ShouldNotBeNull();
 
+    // Where the chain is, on a target in a directory.
+    public string ChainDirectory => _host!.Directory.CombineDirectory(Address.ToString(), PathFormat.Universal).PathExport;
+
     // The groups of the chain as the base has them.
     public Dictionary<Guid, BackupGroupModel> Base { get; } = [];
 

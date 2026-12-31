@@ -160,7 +160,7 @@ public sealed class RestoreEvaluatorTests
             new(files[1], RestoreOutcome.Live, true),
             new(files[2], RestoreOutcome.Indeterminate, true) { HasDeletion = true },
             new(files[3], RestoreOutcome.LeftOut, false),
-            new(files[4], RestoreOutcome.Indeterminate, false),
+            new(files[4], RestoreOutcome.Indeterminate, false) { IsMarkerOnly = true },
             new(files[5], RestoreOutcome.Indeterminate, true),
             new(files[6], RestoreOutcome.Live, false) { HasDeletion = true },
         ]);
@@ -625,7 +625,12 @@ public sealed class RestoreEvaluatorTests
         bool isPossible = outcome is not RestoreOutcome.LeftOut && !isInChain && !isMarked && trimmedThrough is not null && hasDeletion &&
             lines.All(l => l.Kind is ManifestLineKind.Deleted || l.Run <= trimmedThrough);
 
-        return new RestoreFileResult(file, isPossible ? RestoreOutcome.LeftOut : outcome, isInChain) { HasDeletion = hasDeletion, IsLossPossible = isPossible };
+        return new RestoreFileResult(file, isPossible ? RestoreOutcome.LeftOut : outcome, isInChain)
+        {
+            HasDeletion = hasDeletion,
+            IsLossPossible = isPossible,
+            IsMarkerOnly = isMarked && !isInChain && lines.Count is 0,
+        };
     }
 
     // The table of the plan as it is written, with the earliest D and the earliest A, which does not count if there is an R in an earlier run.

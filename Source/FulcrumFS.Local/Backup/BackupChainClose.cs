@@ -22,8 +22,11 @@ namespace FulcrumFS.Backup;
 /// </remarks>
 internal static class BackupChainClose
 {
-    // Added to the time that a target asks to be given, since a timer can be a little ahead of the clock that the target measures it with.
-    private static readonly TimeSpan _leaseMargin = TimeSpan.FromSeconds(1);
+    /// <summary>
+    /// What is added to the time that a target asks to be given before its lease can be had, since a timer can be a little ahead of the clock that the target
+    /// measures it with.
+    /// </summary>
+    public static readonly TimeSpan LeaseMargin = TimeSpan.FromSeconds(1);
 
     /// <summary>
     /// Closes a chain, with one attempt to take its lease.
@@ -113,7 +116,7 @@ internal static class BackupChainClose
         }
         catch (BackupTargetException ex) when (ex is { Kind: BackupTargetErrorKind.LeaseHeld, RetryAfter: not null })
         {
-            wait = ex.RetryAfter.Value + _leaseMargin;
+            wait = ex.RetryAfter.Value + LeaseMargin;
         }
 
         await Task.Delay(wait, timeProvider, cancellationToken).ConfigureAwait(false);

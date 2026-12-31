@@ -36,12 +36,19 @@ internal sealed record RestoreSpanSuggestion
 }
 
 /// <summary>
-/// Runs whose manifest is missing from a chain, which shows because the next manifest or <c>chain.info</c> names the last of them.
+/// Runs whose manifest is missing from a chain, which shows because the next manifest or <c>chain.info</c> names the last of them, or cannot be used.
 /// </summary>
-/// <param name="AfterRun">The newest run before the hole that a manifest covers or that the chain was trimmed through, or zero if there is none.</param>
-/// <param name="ThroughRun">The last run of the hole, whose manifest is certainly missing. Which of the runs between the two the chain had cannot be said, as
-/// run numbers can have gaps.</param>
-internal readonly record struct RestoreHole(long AfterRun, long ThroughRun);
+/// <param name="AfterRun">The newest run before the hole that a manifest covers or that the chain was trimmed through, or the last run of the hole before this
+/// one. Zero if there is none.</param>
+/// <param name="ThroughRun">The last run of the hole, whose manifest is certainly missing or cannot be used. Which of the runs between the two the chain
+/// had cannot be said, as run numbers can have gaps.</param>
+internal readonly record struct RestoreHole(long AfterRun, long ThroughRun)
+{
+    /// <summary>
+    /// Gets a value indicating whether the chain has a manifest or a pending plan of <see cref="ThroughRun"/> that is damaged, and not none.
+    /// </summary>
+    public bool IsDamaged { get; init; }
+}
 
 /// <summary>
 /// The runs of a manifest whose times did not count when a span was looked for.

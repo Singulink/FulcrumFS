@@ -228,6 +228,15 @@ internal sealed class RepoLayout
             InfoFile.CreateNew(utcNow).Write(BaseDirectory);
         }
 
+        CreateDirectories();
+    }
+
+    /// <summary>
+    /// MUST BE CALLED WHILE HOLDING THE REPOSITORY LOCK. Creates the directories of the layout that are missing, each flushed with the directory that holds
+    /// it. This alone does not make the base directory a repository: a restore does it first and writes the info file last (see <see cref="RestoreWriter"/>).
+    /// </summary>
+    public void CreateDirectories()
+    {
         FilesDirectory.Create();
         TempDirectory.Create();
         RetainedDirectory.Create();

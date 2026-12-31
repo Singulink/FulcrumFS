@@ -224,6 +224,7 @@ internal sealed class RestoreEvaluator : IDisposable
                     {
                         HasDeletion = records.HasDeletion,
                         IsLossPossible = isLossPossible,
+                        IsMarkerOnly = isMarked && !isInChain && !records.HasLine,
                     };
 
                     if (isInChain)

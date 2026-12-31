@@ -240,7 +240,8 @@ internal sealed class FileSystemBackupChain
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
 
         bool isKey = IsKey(key);
-        uint? checksum = isKey ? TryGetChecksum(key) : null;
+        bool isChecksumUnclear = false;
+        uint? checksum = isKey ? TryGetChecksum(key, out isChecksumUnclear) : null;
         var stream = isKey ? await TryOpenAsync(key, cancellationToken).ConfigureAwait(false) : null;
 
         if (stream is null)
@@ -255,6 +256,9 @@ internal sealed class FileSystemBackupChain
                 throw new BackupTargetException(
                     BackupTargetErrorKind.Mismatch, $"The file '{stream.Name}' has {info.Length} bytes, and is to be read from offset {offset}.");
             }
+
+            if (isChecksumUnclear)
+                info = info with { HasUnclearChecksum = true };
 
             stream.Position = offset;
             return new BackupObjectStream(info, new FileSystemBackupStream(stream, info.Length - offset));
@@ -345,9 +349,14 @@ internal sealed class FileSystemBackupChain
             : null;
     }
 
-    // Reads the checksum of a key from its marker. Null if there is none, or if it cannot be said that the marker belongs to the file.
-    private uint? TryGetChecksum(string key)
+    private uint? TryGetChecksum(string key) => TryGetChecksum(key, out _);
+
+    // Reads the checksum of a key from its marker. Null if there is none, or if it cannot be said that the marker belongs to the file, as with more than one,
+    // which is said as well.
+    private uint? TryGetChecksum(string key, out bool isUnclear)
     {
+        isUnclear = false;
+
         if (GetMarkerPrefix(key) is not { } markerPrefix)
             return null;
 
@@ -364,7 +373,10 @@ internal sealed class FileSystemBackupChain
                         continue;
 
                     if (checksum is not null)
+                    {
+                        isUnclear = true;
                         return null;
+                    }
 
                     checksum = value;
                 }

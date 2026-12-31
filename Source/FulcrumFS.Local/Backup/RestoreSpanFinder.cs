@@ -83,25 +83,11 @@ internal static class RestoreSpanFinder
 
         search.Complete();
         long firstRun = search.FirstRun ?? newestRun + 1;
-        var holes = FindHoles(chain, added);
+        var holes = RestoreHoleFinder.Find(chain, added, damagedRuns: []);
 
         return firstRun < firstRestorableRun
             ? new() { Problem = RestoreSpanProblem.BeforeFirstRestorableRun, SteppedOver = [.. search.SteppedOver], Holes = [.. holes] }
             : new() { Span = new RestoreSpan(firstRun, newestRun), SteppedOver = [.. search.SteppedOver], Holes = [.. holes] };
-    }
-
-    // The change sets that a manifest or chain.info names, that were not trimmed, and that no manifest has. Of the older runs of a merged manifest only the
-    // numbers are known.
-    private static IEnumerable<RestoreHole> FindHoles(BackupChainInfoFile chain, List<ManifestHeader> manifests)
-    {
-        long trimmedThrough = chain.TrimmedThrough?.Run ?? 0;
-        var newest = manifests.Select(m => m.Newest).ToHashSet();
-        var merged = manifests.Where(m => m.FirstRun < m.LastRun).ToList();
-
-        return manifests.Select(m => m.Previous).Append(chain.AsOf).OfType<ChangeSetReference>()
-            .Where(r => r.Run > trimmedThrough && !newest.Contains(r) && !merged.Exists(m => r.Run >= m.FirstRun && r.Run < m.LastRun))
-            .Select(r => r.Run).Distinct().Order()
-            .Select(run => new RestoreHole(manifests.Select(m => m.LastRun).Where(r => r < run).Append(trimmedThrough).Max(), run));
     }
 
     // Goes through the runs of a chain in their order.

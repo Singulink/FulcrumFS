@@ -7,8 +7,11 @@ namespace FulcrumFS.Backup;
 /// <para>
 /// <b>Whether the chain has lost a group</b> can only be asked where <see cref="IsInChain"/> is <see langword="false"/>. Then:</para>
 /// <list type="bullet">
-/// <item><b>The file is not left out, and the chain holds all files:</b> the chain has lost the group.</item>
-/// <item><b>The file is not left out, and the chain holds deleted files only:</b> the chain has lost the group if <see cref="HasDeletion"/> is
+/// <item><b><see cref="IsMarkerOnly"/> is <see langword="true"/>:</b> the file is indeterminate, and the chain need not have held the group. A base puts the
+/// markers of its indeterminate files before it copies their groups, so the marker of a file that was gone by then has none. The restore skips the file and
+/// reports no damage: if the chain has lost the group after all, only the size of the chain shows it, as with any file without a record.</item>
+/// <item><b>The file is not left out otherwise, and the chain holds all files:</b> the chain has lost the group.</item>
+/// <item><b>The file is not left out otherwise, and the chain holds deleted files only:</b> the chain has lost the group if <see cref="HasDeletion"/> is
 /// <see langword="true"/>, as it has held it from the run that deleted the file. Otherwise it never held it, and the data is in the base of the
 /// restore.</item>
 /// <item><b>The file is left out, and <see cref="IsLossPossible"/> is <see langword="true"/>:</b> nothing is proven. Either the file was deleted before the
@@ -36,6 +39,11 @@ internal readonly record struct RestoreFileResult(Guid FileGuid, RestoreOutcome 
     /// say so, since the group can also have been lost.
     /// </summary>
     public bool IsLossPossible { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether an indeterminate marker is all that the chain has of the file: neither its group nor a line of a manifest.
+    /// </summary>
+    public bool IsMarkerOnly { get; init; }
 }
 
 /// <summary>
