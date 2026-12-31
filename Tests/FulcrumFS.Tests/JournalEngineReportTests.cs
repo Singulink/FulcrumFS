@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using FulcrumFS.Journal;
 
 namespace FulcrumFS;
@@ -599,8 +600,12 @@ public sealed class JournalEngineReportTests
 
         try
         {
-            for (int cut = 0; cut < Cuts; cut++)
+            // The workers can be slow to start on a busy machine, so the cuts go on until some transaction has ended and some has been reported.
+            long started = Stopwatch.GetTimestamp();
+
+            for (int cut = 0; cut < Cuts || ended.IsEmpty || reported.Count is 0; cut++)
             {
+                Stopwatch.GetElapsedTime(started).ShouldBeLessThan(Timeout);
                 var stagedBefore = staged.ToArray();
                 var note = h.Engine.TryNoteStaged().ShouldNotBeNull();
                 var wait = h.Engine.WaitForStagedAsync(note).AsTask();

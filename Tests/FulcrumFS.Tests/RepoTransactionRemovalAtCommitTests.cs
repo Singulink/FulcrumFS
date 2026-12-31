@@ -211,7 +211,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
 
         // The next owner finds the transaction staged and holds it as lost: its deletions are for a resolution against the database.
         away!.Dispose();
-        await h.Owner.EnsureLockAsync();
+        (await h.Owner.TryEnsureLockAsync(_timeout)).Status.ShouldBe(RepoLockStatus.Held);
 
         h.StateInJournal(journal).ShouldBe(JournalReadState.Lost);
         deleted.ShouldAllBe(f => h.HasGroup(f));
