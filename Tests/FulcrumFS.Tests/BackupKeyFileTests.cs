@@ -488,8 +488,8 @@ public sealed class BackupKeyFileTests
         changed.GetContent(_writeId).ShouldBe(BackupTestSupport.WithChecksum(FullChainInfoText.Replace(
             ChainInfoTail, "retention=365.00:00:00\ntime-validation=system-clock\nallowed-clock-offset=00:01:00\n", StringComparison.Ordinal)));
 
-        // The record does not say which clock it is from, and a reference source does not take one of the system clock.
-        changed.WithPolicyValues(_policy).ShouldBe(_fullChainInfo with { SealedBefore = null });
+        // The record and the time of the close do not say which clock they are from, and a reference source does not take one of the system clock.
+        changed.WithPolicyValues(_policy).ShouldBe(_fullChainInfo with { SealedBefore = null, Closing = new BackupChainClosing(42, null) });
     }
 
     [TestMethod]

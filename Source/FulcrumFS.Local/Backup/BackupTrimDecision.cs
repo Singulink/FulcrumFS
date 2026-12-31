@@ -58,7 +58,9 @@ internal sealed class BackupTrimDecision
     /// <param name="chain">The content of the chain's <c>chain.info</c>. Its three values of the policy have to be those that are in force now, and not only
     /// those that the chain had when it was read: a run writes them there first (<see cref="BackupChainInfoFile.WithPolicyValues"/>).</param>
     /// <param name="now">The current time, in UTC. <b>It has to be read after the lease of the chain was taken.</b> A run that was applied between the two
-    /// would otherwise be recorded as sealed before a time that is earlier than its seal.</param>
+    /// would otherwise be recorded as sealed before a time that is earlier than its seal. <b>And it has to have been validated by the values of
+    /// <paramref name="chain"/>,</b> its time validation and its allowed clock offset, and not by others that the caller has. Its margin is that offset, and
+    /// nothing here can tell if it was allowed to be wrong by more.</param>
     /// <param name="validatedBy">What the current time was validated against, or <see langword="null"/> if it was not. For a chain that goes by the system
     /// clock that is <see cref="BackupTimeValidation.SystemClock"/>.</param>
     /// <param name="limits">What a service adds. A trim by a run or for a chain-level call has <see cref="BackupTrimLimits.None"/>.</param>
@@ -96,6 +98,8 @@ internal sealed class BackupTrimDecision
         var trimmedTime = chain.TrimmedThrough?.Time ?? default;
 
         // A run that was trimmed was old, so a time that is still to come is from a system clock that was wrong. It would keep every later run from counting.
+        // It is ignored only until it has come. If no trim has replaced it by then, since the retention is longer than that, it counts again: the runs that
+        // were sealed before it have no time of their own any more and go by the first one after it, which only delays them.
         if (!goesBySystemClock && trimmedTime - now > 2 * chain.AllowedClockOffset)
             trimmedTime = default;
 
@@ -125,7 +129,7 @@ internal sealed class BackupTrimDecision
     /// </summary>
     /// <param name="manifest">The header of the manifest, which is committed and undamaged.</param>
     /// <param name="lowestTime">The time that the runs of the manifest count as no older than, in UTC, or <see langword="null"/> if there is none. A service
-    /// gives the latest time at which it received one of them.</param>
+    /// gives the latest time at which it received one of them (see <see cref="BackupTrimLimits"/> for the clock that it is from).</param>
     /// <returns>The last run that has expired, if there are more than before, and otherwise <see langword="null"/>. Every manifest up to it has: those that
     /// were added earlier and had to wait for this one too. <b>The time is the one to record</b> with each of them when the chain is trimmed through it
     /// (<see cref="BackupChainInfoFile.TrimmedThrough"/>). It is one by which all of them had certainly finished reading.</returns>
@@ -213,7 +217,7 @@ internal sealed class BackupTrimDecision
             NewCloseTime = canRecord && _chain.Closing is { Time: null } ? BackupTime.RoundUp(_now) : null,
             IsChainExpired = isCloseExpired && IsOldEnough(_newestRunTime, _cutoff),
             TimeThatKeepsChain = isCloseExpired && !IsOldEnough(_newestRunTime, _cutoff) ? _newestRunTime : null,
-            IsTimeBeforeNewestRun = _now < _times.Newest,
+            IsTimeBeforeNewestRun = _now < _times.Newest || _now < _chain.TrimmedThrough?.Time,
         };
     }
 

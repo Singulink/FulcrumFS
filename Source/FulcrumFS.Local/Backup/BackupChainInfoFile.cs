@@ -309,8 +309,13 @@ internal sealed record BackupChainInfoFile
     /// Returns the content with the three values of a policy. It is equal to this one if they are the same, and then nothing has to be written.
     /// </summary>
     /// <remarks>
-    /// A change from the system clock to a reference source removes <see cref="SealedBefore"/>, which does not say which clock it is from. If the system clock
-    /// was behind, runs would expire too early by it. The next trim records a new one where one is needed.
+    /// <para>
+    /// <b>A change from the system clock to a reference source</b> removes <see cref="SealedBefore"/> and the time of <see cref="Closing"/>, which do not say
+    /// which clock they are from. If the system clock was behind, runs or the whole chain would expire too early by them. The next trim records new ones where
+    /// they are needed.</para>
+    /// <para>
+    /// <b>For whoever closes a chain:</b> the values of the policy are written before the close or with it. A chain that still said that it goes by the system
+    /// clock would otherwise be closed by that clock after the policy has moved on. They are never written to a chain that is closed already.</para>
     /// </remarks>
     public BackupChainInfoFile WithPolicyValues(BackupPolicy policy)
     {
@@ -322,6 +327,7 @@ internal sealed record BackupChainInfoFile
             TimeValidation = policy.TimeValidation,
             AllowedClockOffset = policy.AllowedClockOffset,
             SealedBefore = isNewlyValidated ? null : SealedBefore,
+            Closing = isNewlyValidated && Closing is { } closing ? new BackupChainClosing(closing.Run, null) : Closing,
         };
     }
 

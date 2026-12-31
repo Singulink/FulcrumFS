@@ -250,7 +250,8 @@ public sealed class BackupTrimReviewTests
                 var expected = BackupTrimReviewOldSpanFinder.Find(chain, manifests, point, margin);
                 var actual = RestoreSpanFinder.Find(chain, manifests, point, margin);
 
-                if (actual != expected)
+                // The old helper did not report holes, so those are left out of the comparison.
+                if (actual with { Holes = expected.Holes } != expected)
                     throw new InvalidOperationException($"seed {seed}: {expected} and now {actual}");
 
                 Interlocked.Increment(ref cases);
@@ -266,7 +267,8 @@ public sealed class BackupTrimReviewTests
         TestContext.WriteLine($"{cases} calls, {spans} with a span, {stepped} with runs that were stepped over");
     }
 
-    // A decision with limits expires nothing that the same one without them keeps.
+    // A decision with limits expires nothing that the same one without them keeps, unless the trimmed-through run is lower with them, which can change the times
+    // that count (see Fact_LimitsCanMakeARunExpireSooner). A closed chain never expires sooner.
     [TestMethod]
     public void Limits_OnlyDelay()
     {
@@ -299,7 +301,7 @@ public sealed class BackupTrimReviewTests
             Interlocked.Increment(ref cases);
             long plainRun = GetLast(plain.Bounds, chain), limitedRun = limited.Bounds.Count is 0 ? 0 : limited.Bounds[^1].Run;
 
-            if (limitedRun > plainRun || (limited.End.IsChainExpired && !plain.End.IsChainExpired))
+            if ((limitedRun > plainRun && limited.Decision.TrimmedThroughRun == plain.Decision.TrimmedThroughRun) || (limited.End.IsChainExpired && !plain.End.IsChainExpired))
                 failures[seed] = $"seed {seed}: without limits {plainRun}, {plain.End}; with {limits} {limitedRun}, {limited.End}; now {now:u} {chain} " +
                     string.Join(" | ", manifests.Select(m => $"{m.FirstRun}-{m.LastRun} {m.Times.ReadTo:u} {m.Times.SealedAt:u} {m.Times.ValidatedBy}"));
 

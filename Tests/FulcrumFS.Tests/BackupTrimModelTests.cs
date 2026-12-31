@@ -443,7 +443,7 @@ public sealed class BackupTrimModelTests
             }
         }
 
-        // What a service adds can only take runs away from those that expire.
+        // What a service adds can only take runs away from those that expire, but for a lower trimmed-through run, which can change the times that count.
         private void CheckLimits(DateTime clock, BackupTimeValidation? validatedBy, long expiredRun)
         {
             if (Random is null)
@@ -470,7 +470,9 @@ public sealed class BackupTrimModelTests
             var end = with.Complete();
             run = end.Expired?.Run ?? run;
 
-            run.ShouldBeLessThanOrEqualTo(Math.Max(expiredRun, Chain.TrimmedThrough?.Run ?? 0), Name);
+            if (with.TrimmedThroughRun == without.TrimmedThroughRun)
+                run.ShouldBeLessThanOrEqualTo(Math.Max(expiredRun, with.TrimmedThroughRun), Name);
+
             (end.IsChainExpired && !without.Complete().IsChainExpired).ShouldBeFalse(Name);
         }
 

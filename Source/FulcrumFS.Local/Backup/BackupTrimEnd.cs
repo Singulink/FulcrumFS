@@ -31,13 +31,19 @@ internal sealed record BackupTrimEnd
     /// <summary>
     /// Gets the time of a run that keeps a closed chain which would have expired by the time of its close, or <see langword="null"/> if there is none. The
     /// close came after every run, so one of the two times is wrong, or the service received the run later. The chain is kept until this time has the age of
-    /// the retention as well. If the clock was far ahead at that run, that can be decades, and is to be reported.
+    /// the retention as well. If the clock was far ahead at that run, that can be decades.
     /// </summary>
+    /// <remarks>
+    /// Only a time well after that of the close is to be reported. Both can be wrong by the largest offset that a policy can have
+    /// (<see cref="BackupPolicy.MaxAllowedClockOffset"/>, an hour), in opposite directions, so up to two hours between them are ordinary and keep the chain for
+    /// no longer than that.
+    /// </remarks>
     public DateTime? TimeThatKeepsChain { get; init; }
 
     /// <summary>
-    /// Gets a value indicating whether the current time is before one that counts, of a run or of <c>chain.info</c>. One of the clocks is or was wrong. It is a
-    /// warning: a time that is too early only makes backups expire later.
+    /// Gets a value indicating whether the current time is before one that counts, of a run or of <c>chain.info</c>, or before that of the run that the chain
+    /// is trimmed through, also where that is ignored. One of the clocks is or was wrong. It is a warning: a time that is too early only makes backups expire
+    /// later.
     /// </summary>
     public bool IsTimeBeforeNewestRun { get; init; }
 }
