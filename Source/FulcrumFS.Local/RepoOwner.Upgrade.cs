@@ -72,12 +72,13 @@ internal sealed partial class RepoOwner
         }
     }
 
-    // MUST BE CALLED BY A TAKE, BEFORE IT OPENS THE LOCK FILE, which creates it: an instance that is not allowed to upgrade refuses a repository of
-    // format version 1 or 2 with nothing changed in it, not even a lock file left behind. The info file is read without the lock, which is safe
-    // because it is only ever replaced as a whole, and the check is made again under the lock.
-    private void RefuseUpgradeBeforeTheLock()
+    // MUST BE CALLED BY A TAKE, BEFORE IT OPENS THE LOCK FILE, which creates it: refuses a backup chain, and refuses a repository of format version 1
+    // or 2 if the instance is not allowed to upgrade it, with nothing changed in the directory, not even a lock file left behind. The reading of the
+    // info file is what refuses the chain. It is made without the lock, which is safe because the file is only ever replaced as a whole, and both
+    // checks are made again under the lock.
+    private void RefuseBeforeTheLock()
     {
-        if (!_options.AllowUpgrade && Layout.IsRepository)
+        if (Layout.IsRepository)
             ThrowIfUpgradeRefused(Layout.ReadAnyInfoFile());
     }
 

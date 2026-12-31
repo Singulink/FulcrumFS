@@ -185,7 +185,7 @@ internal sealed partial class RepoHousekeeping
             while (reader.TryRead(out var line))
             {
                 // Without a policy an add and a kept file mean nothing to a run.
-                if (line.Kind is not (JournalLineKind.Delete or JournalLineKind.Stuck))
+                if (line.Kind is not JournalLineKind.Delete)
                     continue;
 
                 result.DeletionLines++;
@@ -226,7 +226,7 @@ internal sealed partial class RepoHousekeeping
         var lost = new LostFile(AddFile(), new JournalLostFileName(JournalTransactionId.Create(), _utcNow));
 
         while (reader.TryRead(out var line))
-            AddLine(lost.FileIndex, line.Kind is JournalLineKind.Stuck ? JournalLine.Delete(line.FileGuid) : line);
+            AddLine(lost.FileIndex, line);
 
         _lostFiles.Add(lost);
     }

@@ -12,10 +12,11 @@ namespace FulcrumFS;
 /// <b>The open</b> (<see cref="EnsureOpen"/>) reads the info file and looks for the files directory. It accepts format version 3, under the
 /// <c>upgrading</c> flag as well, and format version 2, whose groups format version 3 reads as they stand (the plan's section 12). It refuses format
 /// version 1 with a message that says to upgrade it, and a newer format version unless its <c>read-compat-version</c> says that this library reads its
-/// files. What an open found is kept, and a failure is not: the next operation opens again, so a repository that its owner upgrades from format version
-/// 1 meanwhile is opened then. What is kept is replaced when the application asks for the open itself (<see cref="Reopen"/>), and dropped when a
-/// fetch finds the files directory gone (<see cref="ThrowIfGone"/>): nothing else tells a read-only instance, which makes no health checks, that
-/// its repository was upgraded, moved or deleted, or that its volume is away.</para>
+/// files. It refuses a backup chain, which has the layout of a repository and holds files that the repository has deleted, unless the instance
+/// was made to read one. What an open found is kept, and a failure is not: the next operation opens again, so a repository that its owner upgrades
+/// from format version 1 meanwhile is opened then. What is kept is replaced when the application asks for the open itself (<see cref="Reopen"/>),
+/// and dropped when a fetch finds the files directory gone (<see cref="ThrowIfGone"/>): nothing else tells a read-only instance, which makes no
+/// health checks, that its repository was upgraded, moved or deleted, or that its volume is away.</para>
 /// <para>
 /// <b>The flags</b> (<see cref="ReadFileFlagsAsync"/>) are read as well as they can be without the lock (decision 132). The info file is read again
 /// first, and a repository of format version 2, one under the <c>upgrading</c> flag and one of a newer format version are refused, since their journal
@@ -40,15 +41,21 @@ internal sealed class RepoReadOnlyAccess
     // The pause before each further reading: a run that resolves lost files or removes waiting files changes the listing once for each.
     private static readonly TimeSpan FlagsReadingPause = TimeSpan.FromMilliseconds(250);
 
+    private readonly bool _allowBackupChain;
+
     private volatile OpenedRepository? _opened;
     private volatile bool _isDisposed;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="RepoReadOnlyAccess"/> class for the repository with the specified base directory. Nothing is read.
     /// </summary>
-    public RepoReadOnlyAccess(IAbsoluteDirectoryPath baseDirectory)
+    /// <param name="baseDirectory">The base directory of the repository.</param>
+    /// <param name="allowBackupChain"><see langword="true"/> to open a backup chain too, which only the entry point for chains does (the plan's 10.7).
+    /// </param>
+    public RepoReadOnlyAccess(IAbsoluteDirectoryPath baseDirectory, bool allowBackupChain = false)
     {
         Layout = new RepoLayout(baseDirectory);
+        _allowBackupChain = allowBackupChain;
     }
 
     /// <summary>
@@ -94,8 +101,8 @@ internal sealed class RepoReadOnlyAccess
     /// </summary>
     /// <exception cref="DirectoryNotFoundException">The base directory does not exist, is not a repository, or has no files directory.</exception>
     /// <exception cref="InvalidDataException">The info file is malformed.</exception>
-    /// <exception cref="NotSupportedException">The repository has format version 1, or a newer format version whose files this library does not
-    /// read.</exception>
+    /// <exception cref="NotSupportedException">The directory is a backup chain, or the repository has format version 1, or a newer format version
+    /// whose files this library does not read.</exception>
     /// <exception cref="IOException">The info file could not be read.</exception>
     /// <exception cref="UnauthorizedAccessException">The info file could not be read for want of access.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
@@ -116,8 +123,8 @@ internal sealed class RepoReadOnlyAccess
     /// </summary>
     /// <exception cref="DirectoryNotFoundException">The base directory does not exist, is not a repository, or has no files directory.</exception>
     /// <exception cref="InvalidDataException">The info file is malformed.</exception>
-    /// <exception cref="NotSupportedException">The repository has format version 1, or a newer format version whose files this library does not
-    /// read.</exception>
+    /// <exception cref="NotSupportedException">The directory is a backup chain, or the repository has format version 1, or a newer format version
+    /// whose files this library does not read.</exception>
     /// <exception cref="IOException">The info file could not be read.</exception>
     /// <exception cref="UnauthorizedAccessException">The info file could not be read for want of access.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
@@ -150,7 +157,8 @@ internal sealed class RepoReadOnlyAccess
     /// <summary>
     /// Reads the flags of an enumeration without the lock (see the remarks of the type), on a thread of the thread pool.
     /// </summary>
-    /// <exception cref="NotSupportedException">The repository has format version 2, is being upgraded, or has a newer format version.</exception>
+    /// <exception cref="NotSupportedException">The repository has format version 2, is being upgraded, or has a newer format version, or the directory
+    /// is a backup chain.</exception>
     /// <exception cref="DirectoryNotFoundException">The base directory or a directory of the journal is missing.</exception>
     /// <exception cref="InvalidDataException">The info file is malformed.</exception>
     /// <exception cref="IOException">A file or a directory of the journal could not be read, or the journal changed during each reading.</exception>
@@ -162,7 +170,7 @@ internal sealed class RepoReadOnlyAccess
         // caller's synchronization context.
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
 
-        ThrowIfNotEnumerable(Layout.ReadInfoFileOfAnyVersion());
+        ThrowIfNotEnumerable(ReadInfoFile());
 
         var journal = Layout.Journal;
         var listing = new JournalFilesListing();
@@ -217,9 +225,21 @@ internal sealed class RepoReadOnlyAccess
         }
     }
 
-    private OpenedRepository Open()
+    // Reads the info file, and refuses a backup chain unless this instance is for one. Nothing can be said of a directory of a newer format version,
+    // whose info file is not read beyond its versions.
+    private InfoFileReadResult ReadInfoFile()
     {
         var result = Layout.ReadInfoFileOfAnyVersion();
+
+        if (!_allowBackupChain && result.File is { } info)
+            Layout.ThrowIfBackupChain(info);
+
+        return result;
+    }
+
+    private OpenedRepository Open()
+    {
+        var result = ReadInfoFile();
         var versions = result.Versions;
         OpenedRepository opened;
 
@@ -248,8 +268,6 @@ internal sealed class RepoReadOnlyAccess
         else
         {
             // SEAM (the plan's phase 3): the detaching flag is not looked at. A read-only instance reads the groups, which a detach does not change.
-            // SEAM (the plan's phase 4, 10.7): a directory whose info file marks a backup chain is refused here, since a chain is opened through
-            // its own entry point.
             opened = new OpenedRepository(versions.Format, result.File!.RepositoryId);
         }
 

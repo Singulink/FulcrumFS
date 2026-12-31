@@ -28,7 +28,8 @@ public sealed partial class FileRepo
     /// <see cref="RepoUpgradeResult.IsCarriedOn"/>). It has format version 3 already, and FulcrumFS 2.x no longer opens it.</item>
     /// <item>A repository of format version 3 that needs no upgrade is reported so (see <see cref="RepoUpgradeResult.IsNeeded"/>), with nothing else.
     /// </item>
-    /// <item>A directory that holds no repository throws a <see cref="DirectoryNotFoundException"/>.</item>
+    /// <item>A directory that holds no repository throws a <see cref="DirectoryNotFoundException"/>, and one that is a backup chain of a repository a
+    /// <see cref="NotSupportedException"/>.</item>
     /// </list>
     /// <para>
     /// The upgrade itself is made by the first open of the repository by an instance whose <see cref="FileRepoOptions.MinimumFormatVersion"/> allows it,
@@ -37,7 +38,8 @@ public sealed partial class FileRepo
     /// <exception cref="ArgumentNullException"><paramref name="baseDirectory"/> is <see langword="null"/>.</exception>
     /// <exception cref="DirectoryNotFoundException">The base directory does not exist or does not hold a repository.</exception>
     /// <exception cref="InvalidDataException">The repository's info file is malformed.</exception>
-    /// <exception cref="NotSupportedException">The repository has a format version newer than this library supports.</exception>
+    /// <exception cref="NotSupportedException">The repository has a format version newer than this library supports, or the directory is a backup chain
+    /// of a repository.</exception>
     /// <exception cref="IOException">The repository's info file or its cleanup directory could not be read.</exception>
     /// <exception cref="UnauthorizedAccessException">The process may not read the repository's info file or list its cleanup directory.</exception>
     public static RepoUpgradeResult DryRunUpgrade(IAbsoluteDirectoryPath baseDirectory)

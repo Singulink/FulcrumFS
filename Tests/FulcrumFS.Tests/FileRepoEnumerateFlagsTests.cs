@@ -120,17 +120,17 @@ public sealed class FileRepoEnumerateFlagsTests
     }
 
     [TestMethod]
-    public async Task WaitingFile_StuckLine_IsPendingDeletion_AndKeepLine_GivesNothing()
+    public async Task WaitingFile_DeleteLine_IsPendingDeletion_AndKeepLine_GivesNothing()
     {
         await using var t = await FileRepoEnumerateTestHarness.CreateAsync();
         var h = t.Journal;
-        var (stuck, kept) = (h.CreateFile(), h.CreateFile());
+        var (deleted, kept) = (h.CreateFile(), h.CreateFile());
 
         h.WriteWaiting(
             JournalWaitingFileName.ForRun(h.UtcNow, 9),
-            RepoHousekeepingTestHarness.RecordContent(JournalLine.Stuck(stuck, 3), JournalLine.Keep(kept)));
+            RepoHousekeepingTestHarness.RecordContent(JournalLine.Delete(deleted), JournalLine.Keep(kept)));
 
-        (await t.FlagsOfAsync(TestContext.CancellationToken, stuck, kept)).ShouldBe([Pending, None]);
+        (await t.FlagsOfAsync(TestContext.CancellationToken, deleted, kept)).ShouldBe([Pending, None]);
     }
 
     [TestMethod]

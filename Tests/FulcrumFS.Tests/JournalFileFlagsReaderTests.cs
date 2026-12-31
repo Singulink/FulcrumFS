@@ -207,17 +207,17 @@ public sealed class JournalFileFlagsReaderTests
     // Waiting files
 
     [TestMethod]
-    public void WaitingFile_DeleteAndStuckLines_ArePendingDeletion_AndAKeepLineGivesNothing()
+    public void WaitingFile_DeleteLines_ArePendingDeletion_AndAKeepLineGivesNothing()
     {
         var j = new Journal();
-        var (deleted, stuck, kept, later) = (NewFile(), NewFile(), NewFile(), NewFile());
+        var (deleted, kept, later) = (NewFile(), NewFile(), NewFile());
 
-        j.WriteWaiting(JournalWaitingFileName.ForRun(T, 4), JournalLine.Delete(deleted), JournalLine.Stuck(stuck, 3), JournalLine.Keep(kept));
+        j.WriteWaiting(JournalWaitingFileName.ForRun(T, 4), JournalLine.Delete(deleted), JournalLine.Keep(kept));
         j.WriteWaiting(JournalWaitingFileName.ForRun(T.AddDays(3), 9), JournalLine.Delete(later));
 
         var flags = j.Read(TestContext.CancellationToken);
 
-        Get(flags, deleted, stuck, kept, later).ShouldBe([Pending, Pending, None, Pending]);
+        Get(flags, deleted, kept, later).ShouldBe([Pending, None, Pending]);
     }
 
     [TestMethod]

@@ -38,16 +38,16 @@ internal sealed class JournalRecordLineReader : IDisposable
     public const int DefaultBufferSize = 64 * 1024;
 
     /// <summary>
-    /// The smallest buffer the reader works with: enough for the header or the longest line together with what is looked at to tell a torn tail.
+    /// The smallest buffer the reader works with: enough for the header or a line together with what is looked at to tell a torn tail.
     /// </summary>
     public const int MinBufferSize = TailHeadLength;
 
     // How many bytes of what follows the last complete line decide, with "the rest is zero bytes", whether it is a torn tail. A torn tail is the start
     // of a header or of a line, which is shorter than either, followed by nothing but zero bytes. So if no zero byte is among this many bytes, which is
-    // more than the longest line and the header have, the tail is not a torn one, whatever follows.
+    // more than a line and the header have, the tail is not a torn one, whatever follows.
     private const int TailHeadLength = 64;
 
-    private const int MaxLineLength = JournalRecordFormat.StuckLineLength;
+    private const int LineLength = JournalRecordFormat.LineLength;
 
     private readonly int _bufferSize;
     private byte[]? _buffer;
@@ -152,14 +152,13 @@ internal sealed class JournalRecordLineReader : IDisposable
         if (_position >= CompleteLength)
             return false;
 
-        var remaining = Peek(_position, MaxLineLength);
-        int lineLength = remaining.IsEmpty ? MaxLineLength : GetLineLength(remaining[0]);
+        var remaining = Peek(_position, LineLength);
 
         // The inspection found every line up to the complete length well formed, so anything else was written since.
-        if (remaining.Length < lineLength || !JournalRecordFormat.TryParseLine(remaining[..lineLength], out line))
+        if (remaining.Length < LineLength || !JournalRecordFormat.TryParseLine(remaining[..LineLength], out line))
             throw new IOException("The journal record changed while it was being read.");
 
-        _position += lineLength;
+        _position += LineLength;
         return true;
     }
 
@@ -184,11 +183,6 @@ internal sealed class JournalRecordLineReader : IDisposable
             _buffer = null;
             ArrayPool<byte>.Shared.Return(buffer);
         }
-    }
-
-    private static int GetLineLength(byte kind)
-    {
-        return JournalRecordFormat.IsKind(kind) ? JournalRecordFormat.GetLineLength((JournalLineKind)kind) : JournalRecordFormat.ShortLineLength;
     }
 
     // Goes through the whole record once and says what JournalRecordReader says of the same content when it is created.
@@ -216,13 +210,12 @@ internal sealed class JournalRecordLineReader : IDisposable
 
             while (offset < _length)
             {
-                var remaining = Peek(offset, MaxLineLength);
-                int lineLength = remaining.IsEmpty ? MaxLineLength : GetLineLength(remaining[0]);
+                var remaining = Peek(offset, LineLength);
 
-                if (remaining.Length >= lineLength && JournalRecordFormat.TryParseLine(remaining[..lineLength], out _))
+                if (remaining.Length >= LineLength && JournalRecordFormat.TryParseLine(remaining[..LineLength], out _))
                 {
                     LineCount++;
-                    offset += lineLength;
+                    offset += LineLength;
                     continue;
                 }
 
@@ -289,7 +282,7 @@ internal sealed class JournalRecordLineReader : IDisposable
 
         while (_position < _length)
         {
-            var remaining = Peek(_position, _skipping ? 1 : MaxLineLength);
+            var remaining = Peek(_position, _skipping ? 1 : LineLength);
 
             if (remaining.IsEmpty)
                 break;

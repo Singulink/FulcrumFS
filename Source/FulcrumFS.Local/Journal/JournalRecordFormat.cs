@@ -1,4 +1,3 @@
-using System.Buffers.Text;
 using System.Text;
 
 namespace FulcrumFS.Journal;
@@ -17,35 +16,23 @@ namespace FulcrumFS.Journal;
 /// A {file ID, 36 characters, lowercase D format}
 /// D {file ID}
 /// K {file ID}
-/// S {file ID} {run number, 10 decimal digits}
 /// </code>
 /// <para>
-/// Lines carry no checksum. Every kind of line has a fixed length, so a line is complete when it has its full length and its line feed, and nothing else is
-/// needed to tell a line that was written from one that a crash cut short.</para>
+/// Lines carry no checksum. Every line has the same length, so a line is complete when it has its full length and its line feed, and nothing else is needed to
+/// tell a line that was written from one that a crash cut short.</para>
 /// <para>
 /// Nothing here allocates: lines are written into a buffer of the caller's and parsed from a span.</para>
 /// </remarks>
 internal static class JournalRecordFormat
 {
     /// <summary>
-    /// The largest run number a <see cref="JournalLineKind.Stuck"/> line can hold.
+    /// The number of bytes of a line of any kind: the kind, a space, the ID and the line feed.
     /// </summary>
-    public const long MaxRun = 9_999_999_999;
-
-    /// <summary>
-    /// The number of bytes of a line of any kind but <see cref="JournalLineKind.Stuck"/>: the kind, a space, the ID and the line feed.
-    /// </summary>
-    public const int ShortLineLength = 2 + FileIdLength + 1;
-
-    /// <summary>
-    /// The number of bytes of a <see cref="JournalLineKind.Stuck"/> line: the kind, a space, the ID, a space, the run number and the line feed.
-    /// </summary>
-    public const int StuckLineLength = 2 + FileIdLength + 1 + RunLength + 1;
+    public const int LineLength = 2 + FileIdLength + 1;
 
     internal const byte LineFeed = (byte)'\n';
 
     private const int FileIdLength = 36;
-    private const int RunLength = 10;
 
     /// <summary>
     /// Gets the first line of every record, with its line feed.
@@ -57,25 +44,15 @@ internal static class JournalRecordFormat
     /// </summary>
     public static bool IsKind(byte value)
     {
-        return value is (byte)JournalLineKind.Add or (byte)JournalLineKind.Delete or (byte)JournalLineKind.Keep or (byte)JournalLineKind.Stuck;
+        return value is (byte)JournalLineKind.Add or (byte)JournalLineKind.Delete or (byte)JournalLineKind.Keep;
     }
-
-    /// <summary>
-    /// Gets the number of bytes a line of the specified kind takes, with its line feed.
-    /// </summary>
-    public static int GetLineLength(JournalLineKind kind) => kind is JournalLineKind.Stuck ? StuckLineLength : ShortLineLength;
 
     /// <summary>
     /// Gets the number of bytes the lines take, with the header if the record is being created.
     /// </summary>
     public static int GetLength(ReadOnlySpan<JournalLine> lines, bool includeHeader)
     {
-        int length = includeHeader ? Header.Length : 0;
-
-        foreach (var line in lines)
-            length += GetLineLength(line.Kind);
-
-        return length;
+        return (includeHeader ? Header.Length : 0) + (lines.Length * LineLength);
     }
 
     /// <summary>
@@ -96,24 +73,22 @@ internal static class JournalRecordFormat
         }
 
         foreach (var line in lines)
-            position += WriteLine(destination[position..], line);
+        {
+            WriteLine(destination.Slice(position, LineLength), line);
+            position += LineLength;
+        }
 
         return position;
     }
 
     /// <summary>
-    /// Parses a line of exactly the length of its kind, with its line feed.
+    /// Parses a line, with its line feed. Bytes of any other length than <see cref="LineLength"/> are not one.
     /// </summary>
     public static bool TryParseLine(ReadOnlySpan<byte> line, out JournalLine result)
     {
         result = default;
 
-        if (line.Length < ShortLineLength || !IsKind(line[0]) || line[1] is not (byte)' ' || line[^1] is not LineFeed)
-            return false;
-
-        var kind = (JournalLineKind)line[0];
-
-        if (line.Length != GetLineLength(kind))
+        if (line.Length is not LineLength || !IsKind(line[0]) || line[1] is not (byte)' ' || line[^1] is not LineFeed)
             return false;
 
         var idBytes = line.Slice(2, FileIdLength);
@@ -128,27 +103,13 @@ internal static class JournalRecordFormat
         if (!Guid.TryParseExact(idChars, "D", out var fileGuid) || !FileId.IsValidGuid(fileGuid))
             return false;
 
-        if (kind is not JournalLineKind.Stuck)
+        result = (JournalLineKind)line[0] switch
         {
-            result = kind switch
-            {
-                JournalLineKind.Add => JournalLine.Add(fileGuid),
-                JournalLineKind.Delete => JournalLine.Delete(fileGuid),
-                _ => JournalLine.Keep(fileGuid),
-            };
+            JournalLineKind.Add => JournalLine.Add(fileGuid),
+            JournalLineKind.Delete => JournalLine.Delete(fileGuid),
+            _ => JournalLine.Keep(fileGuid),
+        };
 
-            return true;
-        }
-
-        var runBytes = line.Slice(2 + FileIdLength + 1, RunLength);
-
-        if (line[2 + FileIdLength] is not (byte)' ' || runBytes.ContainsAnyExceptInRange((byte)'0', (byte)'9') ||
-            !Utf8Parser.TryParse(runBytes, out long run, out int consumed) || consumed is not RunLength)
-        {
-            return false;
-        }
-
-        result = JournalLine.Stuck(fileGuid, run);
         return true;
     }
 
@@ -170,18 +131,18 @@ internal static class JournalRecordFormat
         if (!expected.IsEmpty)
             return expected.StartsWith(written);
 
-        // The start of a line: a kind, then nothing that a line cannot hold. A line that is as long as its kind allows, or longer, without a line feed is
-        // not the start of one.
+        // The start of a line: a kind, then nothing that a line cannot hold. Something as long as a line, or longer, without a line feed is not the
+        // start of one.
         if (written.IsEmpty)
             return true;
 
-        if (!IsKind(written[0]) || written.Length >= GetLineLength((JournalLineKind)written[0]))
+        if (!IsKind(written[0]) || written.Length >= LineLength)
             return false;
 
         return !written[1..].ContainsAnyExcept("0123456789abcdef- "u8);
     }
 
-    private static int WriteLine(Span<byte> destination, JournalLine line)
+    private static void WriteLine(Span<byte> destination, JournalLine line)
     {
         if (!IsKind((byte)line.Kind))
             throw new ArgumentException("The journal line has no valid kind.", nameof(line));
@@ -192,19 +153,6 @@ internal static class JournalRecordFormat
         if (!line.FileGuid.TryFormat(destination.Slice(2, FileIdLength), out int written, "D") || written is not FileIdLength)
             throw new ArgumentException("The file ID of the journal line could not be written.", nameof(line));
 
-        int position = 2 + FileIdLength;
-
-        if (line.Kind is JournalLineKind.Stuck)
-        {
-            destination[position++] = (byte)' ';
-
-            if (!Utf8Formatter.TryFormat(line.Run, destination.Slice(position, RunLength), out int runWritten, new('D', RunLength)) || runWritten is not RunLength)
-                throw new ArgumentException("The run number of the journal line is out of range.", nameof(line));
-
-            position += RunLength;
-        }
-
-        destination[position++] = LineFeed;
-        return position;
+        destination[LineLength - 1] = LineFeed;
     }
 }

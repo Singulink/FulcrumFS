@@ -210,8 +210,8 @@ internal sealed class RepoLayout
     /// </summary>
     /// <exception cref="DirectoryNotFoundException">The base directory does not exist or is not a repository.</exception>
     /// <exception cref="InvalidDataException">The info file is malformed.</exception>
-    /// <exception cref="NotSupportedException">The repository has another format version, or a detach of it is under way, which is not built yet (see
-    /// the remarks).</exception>
+    /// <exception cref="NotSupportedException">The directory is a backup chain, or the repository has another format version, or a detach of it is under
+    /// way, which is not built yet (see the remarks).</exception>
     /// <remarks>
     /// <para>
     /// <b>Open (to settle with the owner of the project).</b> Three refusals here stand in for work of later slices or are the smallest thing that is
@@ -247,11 +247,13 @@ internal sealed class RepoLayout
     }
 
     /// <summary>
-    /// Reads the info file of a repository of any format version that this library reads, 1 to 3, with no look at its flags: what an upgrade reads.
+    /// Reads the info file of a repository of any format version that this library reads, 1 to 3, and refuses a backup chain, with no look at the other
+    /// flags: what an upgrade reads.
     /// </summary>
     /// <exception cref="DirectoryNotFoundException">The base directory does not exist or is not a repository.</exception>
     /// <exception cref="InvalidDataException">The info file is malformed.</exception>
-    /// <exception cref="NotSupportedException">The repository has a format version newer than this library supports.</exception>
+    /// <exception cref="NotSupportedException">The directory is a backup chain, or the repository has a format version newer than this library supports.
+    /// </exception>
     public InfoFile ReadAnyInfoFile()
     {
         var result = ReadInfoFileOfAnyVersion();
@@ -263,7 +265,26 @@ internal sealed class RepoLayout
                 $"version of FulcrumFS supports ({InfoFile.SupportedVersion}).");
         }
 
-        return result.File!;
+        var info = result.File!;
+        ThrowIfBackupChain(info);
+
+        return info;
+    }
+
+    /// <summary>
+    /// Throws if the info file marks the directory as a backup chain. A chain has the layout of a repository, so nothing else keeps it from being opened
+    /// as one: read-only it would serve files that the repository has deleted, and with full access it would be taken over.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The directory is a backup chain.</exception>
+    public void ThrowIfBackupChain(InfoFile info)
+    {
+        if (!info.IsBackupChain)
+            return;
+
+        // The entry point is named as text: it comes with the slice of the plan that reads chains (T5).
+        throw new NotSupportedException(
+            $"The directory '{BaseDirectory.PathDisplay}' is a backup chain of a FulcrumFS repository and cannot be opened as a repository: it still " +
+            "holds files that the repository has deleted. To read it, open it with FileRepoBackup.OpenChainReadOnly.");
     }
 
     /// <summary>

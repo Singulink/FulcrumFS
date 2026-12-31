@@ -46,7 +46,7 @@ public sealed class InfoFileTests
     public void WriteThenRead_RoundTripsEveryValue()
     {
         var baseDir = CreateBaseDirectory();
-        var written = InfoFile.CreateNew(_created).WithBackupPolicyAttached(true).WithDetaching(true);
+        var written = InfoFile.CreateNew(_created).WithBackupPolicyAttached(true).WithDetaching(true).WithBackupChain(true);
 
         Write(written, baseDir);
         var result = InfoFile.Read(baseDir);
@@ -63,22 +63,26 @@ public sealed class InfoFileTests
         read.IsBackupPolicyAttached.ShouldBeTrue();
         read.IsUpgrading.ShouldBeFalse();
         read.IsDetaching.ShouldBeTrue();
+        read.IsBackupChain.ShouldBeTrue();
         read.UnknownLines.ShouldBeEmpty();
         read.GetText().ShouldBe(written.GetText());
     }
 
     [TestMethod]
-    [DataRow(false, false, false, "")]
-    [DataRow(true, false, false, "backup-policy=true\n")]
-    [DataRow(false, true, false, "upgrading=true\n")]
-    [DataRow(false, false, true, "detaching=true\n")]
-    [DataRow(true, true, true, "backup-policy=true\nupgrading=true\ndetaching=true\n")]
-    public void Flags_AreWrittenOnlyWhileSet(bool policy, bool upgrading, bool detaching, string flagLines)
+    [DataRow(false, false, false, false, "")]
+    [DataRow(true, false, false, false, "backup-policy=true\n")]
+    [DataRow(false, true, false, false, "upgrading=true\n")]
+    [DataRow(false, false, true, false, "detaching=true\n")]
+    [DataRow(false, false, false, true, "backup-chain=true\n")]
+    [DataRow(true, true, true, true, "backup-policy=true\nupgrading=true\ndetaching=true\nbackup-chain=true\n")]
+    public void Flags_AreWrittenOnlyWhileSet(bool policy, bool upgrading, bool detaching, bool chain, string flagLines)
     {
         var baseDir = CreateBaseDirectory();
-        WriteText(baseDir, Header + "backup-policy=true\nupgrading=true\ndetaching=true\n");
+        WriteText(baseDir, Header + "backup-policy=true\nupgrading=true\ndetaching=true\nbackup-chain=true\n");
 
-        var info = InfoFile.Read(baseDir).File!.WithBackupPolicyAttached(policy).WithUpgrading(upgrading).WithDetaching(detaching);
+        var info = InfoFile.Read(baseDir).File!
+            .WithBackupPolicyAttached(policy).WithUpgrading(upgrading).WithDetaching(detaching).WithBackupChain(chain);
+
         Write(info, baseDir);
 
         ReadText(baseDir).ShouldBe(Header + flagLines);
@@ -87,6 +91,7 @@ public sealed class InfoFileTests
         read.IsBackupPolicyAttached.ShouldBe(policy);
         read.IsUpgrading.ShouldBe(upgrading);
         read.IsDetaching.ShouldBe(detaching);
+        read.IsBackupChain.ShouldBe(chain);
     }
 
     [TestMethod]
@@ -149,6 +154,7 @@ public sealed class InfoFileTests
         info.IsBackupPolicyAttached.ShouldBeFalse();
         info.IsUpgrading.ShouldBeFalse();
         info.IsDetaching.ShouldBeFalse();
+        info.IsBackupChain.ShouldBeFalse();
         info.UnknownLines.ShouldBeEmpty();
     }
 
@@ -218,6 +224,7 @@ public sealed class InfoFileTests
         Should.Throw<InvalidOperationException>(() => info.WithUpgrading(true));
         Should.Throw<InvalidOperationException>(() => info.WithDetaching(true));
         Should.Throw<InvalidOperationException>(() => info.WithBackupPolicyAttached(true));
+        Should.Throw<InvalidOperationException>(() => info.WithBackupChain(true));
         Should.Throw<InvalidOperationException>(() => info.GetText());
         Should.Throw<InvalidOperationException>(() => info.Write(baseDir));
 
@@ -281,7 +288,7 @@ public sealed class InfoFileTests
     [DataRow(Header + "created=2025-03-04T05:06:07Z\n", Header + "created=2025-03-04T05:06:07.0000000Z\n", DisplayName = "Created to the second")]
     [DataRow(Header + "created=2025-03-04T07:06:07.5+02:00\n", Header + "created=2025-03-04T05:06:07.5000000Z\n", DisplayName = "Created with an offset")]
     [DataRow(Header + "created=2025-03-04 05:06:07Z\n", Header + "created=2025-03-04T05:06:07.0000000Z\n", DisplayName = "Created with a space")]
-    [DataRow(Header + "backup-policy=TRUE\nupgrading=True\ndetaching= true \n", Header + "backup-policy=true\nupgrading=true\ndetaching=true\n", DisplayName = "Flags in any case")]
+    [DataRow(Header + "backup-policy=TRUE\nupgrading=True\ndetaching= true \nBackup-Chain=tRUE\n", Header + "backup-policy=true\nupgrading=true\ndetaching=true\nbackup-chain=true\n", DisplayName = "Flags in any case")]
     public void Read_AcceptedForm_IsReadAsTheCanonicalFile(string content, string canonical)
     {
         var result = Parse(content);
@@ -374,6 +381,7 @@ public sealed class InfoFileTests
     [DataRow(Header + "backup-policy=\n", "Line 5 ('backup-policy=')")]
     [DataRow(Header + "upgrading=1\n", "Line 5 ('upgrading=1')")]
     [DataRow(Header + "detaching=yes\n", "Line 5 ('detaching=yes')")]
+    [DataRow(Header + "backup-chain=false\n", "Line 5 ('backup-chain=false'): the value of 'backup-chain' is not 'true'")]
 
     // A known key twice with different meanings.
     [DataRow("version=3\nversion=4\nid=" + Id + "\n", "Line 2 ('version=4'): the key 'version' appears again with a different value")]
@@ -385,6 +393,7 @@ public sealed class InfoFileTests
     [DataRow(VersionOne + "upgrading=true\n", "Line 3 ('upgrading=true'): the key 'upgrading' is not part of format version 1")]
     [DataRow(VersionTwo + "Detaching = true\n", "Line 5 ('Detaching = true')")]
     [DataRow(VersionTwo + "backup-policy=true\n", "'backup-policy' is not part of format version 2")]
+    [DataRow(VersionTwo + "backup-chain=true\n", "'backup-chain' is not part of format version 2")]
     public void Read_Refused_IsMalformedAndNamesTheLine(string content, string problem)
     {
         var result = Parse(content);

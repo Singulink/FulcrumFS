@@ -8,8 +8,7 @@ namespace FulcrumFS;
 public sealed class JournalRecordTests
 {
     private const string Header = "FULCRUMFS RECORD 1\n";
-    private const int ShortLineLength = 39;
-    private const int StuckLineLength = 50;
+    private const int LineLength = 39;
 
     private static readonly IAbsoluteDirectoryPath _appDir = DirectoryPath.GetAppBase();
     private static readonly DateTimeOffset _time = new(2026, 11, 11, 2, 0, 0, 123, TimeSpan.Zero);
@@ -24,22 +23,20 @@ public sealed class JournalRecordTests
         var added = FileId.CreateSequential();
         var deleted = FileId.CreateSecure();
         var kept = FileId.CreateSecure();
-        var stuck = FileId.CreateSecure();
 
-        byte[] content = Format(
-            [JournalLine.Add(added), JournalLine.Delete(deleted), JournalLine.Keep(kept), JournalLine.Stuck(stuck, 42)], includeHeader: true);
+        byte[] content = Format([JournalLine.Add(added), JournalLine.Delete(deleted), JournalLine.Keep(kept)], includeHeader: true);
 
-        Encoding.ASCII.GetString(content).ShouldBe($"{Header}A {added}\nD {deleted}\nK {kept}\nS {stuck} 0000000042\n");
-        content.Length.ShouldBe(Header.Length + (3 * ShortLineLength) + StuckLineLength);
+        Encoding.ASCII.GetString(content).ShouldBe($"{Header}A {added}\nD {deleted}\nK {kept}\n");
+        content.Length.ShouldBe(Header.Length + (3 * LineLength));
 
-        Format([JournalLine.Add(added)], includeHeader: false).Length.ShouldBe(ShortLineLength);
+        Format([JournalLine.Add(added)], includeHeader: false).Length.ShouldBe(LineLength);
         Format([], includeHeader: true).ShouldBe(Encoding.ASCII.GetBytes(Header));
     }
 
     [TestMethod]
     public void Parse_WellFormed_ReturnsLinesInOrder()
     {
-        JournalLine[] lines = [.. CreateLines(6), JournalLine.Stuck(FileId.CreateSecure(), JournalRecordFormat.MaxRun)];
+        var lines = CreateLines(7);
         byte[] content = Format(lines, includeHeader: true);
 
         var record = Parse(content);
@@ -64,14 +61,14 @@ public sealed class JournalRecordTests
     [TestMethod]
     public void Parse_CutShortAtAnyByte_KeepsTheCompleteLinesAndIgnoresTheRest()
     {
-        JournalLine[] lines = [.. CreateLines(3), JournalLine.Stuck(FileId.CreateSecure(), 7), .. CreateLines(1)];
+        var lines = CreateLines(5);
         byte[] content = Format(lines, includeHeader: true);
 
         // The offsets at which the content is complete: after the header and after each line.
         var boundaries = new List<int> { Header.Length };
 
-        foreach (var line in lines)
-            boundaries.Add(boundaries[^1] + JournalRecordFormat.GetLineLength(line.Kind));
+        foreach (var _ in lines)
+            boundaries.Add(boundaries[^1] + LineLength);
 
         for (int length = 0; length <= content.Length; length++)
         {
@@ -166,9 +163,8 @@ public sealed class JournalRecordTests
     [DataRow("zeroed block")]
     [DataRow("zero bytes then a line")]
     [DataRow("line with no line feed then a line")]
-    [DataRow("stuck line with a short run number")]
-    [DataRow("stuck line with a signed run number")]
-    [DataRow("short line with a run number")]
+    [DataRow("reported deletion of an earlier revision of the format")]
+    [DataRow("line with a run number")]
     [DataRow("garbage after the last line")]
     public void Parse_Damaged_SalvagesTheWellFormedLines(string damage)
     {
@@ -191,12 +187,11 @@ public sealed class JournalRecordTests
             "version 1 ID" => (Header + Lines(text[0], "A a1b2c3d4-e5f6-1789-8abc-def012345678", text[2], text[3]), 3),
             "CRLF line endings" => (valid.Replace("\n", "\r\n", StringComparison.Ordinal), 0),
             "blank line" => (Header + Lines(text[0], string.Empty, text[1], text[2], text[3]), 4),
-            "zeroed block" => (Header + Lines(text[0]) + new string('\0', ShortLineLength) + Lines(text[2], text[3]), 2),
+            "zeroed block" => (Header + Lines(text[0]) + new string('\0', LineLength) + Lines(text[2], text[3]), 2),
             "zero bytes then a line" => (valid + "\0\0\0" + Lines("A " + extraId), 4),
             "line with no line feed then a line" => (Header + Lines(text[0]) + text[1] + Lines(text[2], text[3]), 2),
-            "stuck line with a short run number" => (Header + Lines(text[0], $"S {extraId} 42", text[2], text[3]), 3),
-            "stuck line with a signed run number" => (Header + Lines(text[0], $"S {extraId} -000000042", text[2], text[3]), 3),
-            "short line with a run number" => (Header + Lines(text[0], $"A {extraId} 0000000042", text[2], text[3]), 3),
+            "reported deletion of an earlier revision of the format" => (Header + Lines(text[0], $"S {extraId} 0000000042", text[2], text[3]), 3),
+            "line with a run number" => (Header + Lines(text[0], $"A {extraId} 0000000042", text[2], text[3]), 3),
             "garbage after the last line" => (valid + "not a line at all, and longer than one could ever be\n", 4),
             _ => throw new ArgumentOutOfRangeException(nameof(damage)),
         };
@@ -245,7 +240,7 @@ public sealed class JournalRecordTests
         writer.Flush();
 
         writer.LineCount.ShouldBe(5);
-        Read(writer.TemporaryFile).ShouldBe(new ParsedRecord(lines, false, false, Header.Length + (5 * ShortLineLength)), ParsedRecordComparer.Instance);
+        Read(writer.TemporaryFile).ShouldBe(new ParsedRecord(lines, false, false, Header.Length + (5 * LineLength)), ParsedRecordComparer.Instance);
     }
 
     [TestMethod]

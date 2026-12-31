@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using FulcrumFS.Journal;
 
 namespace FulcrumFS;
@@ -114,6 +115,24 @@ internal sealed class RepoOwnerTestHarness
         var owner = NewOwner();
         await owner.OpenAsync(create);
         return owner;
+    }
+
+    // Every file and directory under a directory: its path, and for a file its length, its last write time and a hash of its content.
+    public static string TreeSnapshot(IAbsoluteDirectoryPath directory)
+    {
+        var lines = Directory.EnumerateFileSystemEntries(directory.PathExport, "*", SearchOption.AllDirectories)
+            .Select(p => Path.GetRelativePath(directory.PathExport, p) + (File.Exists(p) ? ":" + Describe(p) : "/"))
+            .Order(StringComparer.Ordinal);
+
+        return string.Join("\n", lines);
+
+        static string Describe(string file)
+        {
+            var info = new FileInfo(file);
+            byte[] content = File.ReadAllBytes(file);
+
+            return $"{info.Length}:{info.LastWriteTimeUtc.Ticks}:{Convert.ToHexString(SHA256.HashData(content))}";
+        }
     }
 
     // A group with a main file in it.

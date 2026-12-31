@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using static FulcrumFS.FileRepoFetchTestHarness;
 
 namespace FulcrumFS;
@@ -365,7 +364,7 @@ public sealed class FileRepoReadOnlyTests
             await owner.AddVariantAsync(fileId, "thumb", VariantPipelines.RealData(), TestContext.CancellationToken);
         }
 
-        string before = TreeSnapshot(owners.BaseDirectory);
+        string before = RepoOwnerTestHarness.TreeSnapshot(owners.BaseDirectory);
         var reader = FileRepo.OpenReadOnly(owners.BaseDirectory);
         await reader.EnsureInitializedAsync(TestContext.CancellationToken);
 
@@ -392,7 +391,7 @@ public sealed class FileRepoReadOnlyTests
         }
 
         reader.LastRun.ShouldBeNull();
-        TreeSnapshot(owners.BaseDirectory).ShouldBe(before);
+        RepoOwnerTestHarness.TreeSnapshot(owners.BaseDirectory).ShouldBe(before);
     }
 
     [TestMethod]
@@ -441,7 +440,7 @@ public sealed class FileRepoReadOnlyTests
         owners.Layout.TempDirectory.Create();
         File.WriteAllText(owners.Layout.TempDirectory.CombineFile("work.tmp", PathOptions.None).PathExport, "work");
 
-        string before = TreeSnapshot(owners.BaseDirectory);
+        string before = RepoOwnerTestHarness.TreeSnapshot(owners.BaseDirectory);
         await using var reader = FileRepo.OpenReadOnly(owners.BaseDirectory);
 
         // Every read, an open stream that is kept, the enumeration and the refusals.
@@ -456,7 +455,7 @@ public sealed class FileRepoReadOnlyTests
         await Should.ThrowAsync<InvalidOperationException>(() => reader.EnsureCreatedAsync(TestContext.CancellationToken));
         await Should.ThrowAsync<InvalidOperationException>(async () => await reader.BeginTransactionAsync());
 
-        TreeSnapshot(owners.BaseDirectory).ShouldBe(before);
+        RepoOwnerTestHarness.TreeSnapshot(owners.BaseDirectory).ShouldBe(before);
 
         // No lock is held: an owner takes the lock, adds, and runs housekeeping beside the reader.
         await using var other = await FileRepoTestHarness.CreateAsync(owners);
@@ -564,22 +563,4 @@ public sealed class FileRepoReadOnlyTests
 
     // Awaits a task that the caller has made already, so that the member that made it ran outside this asynchronous method.
     private static async Task Await<T>(TaskWithProgress<T> task) => await task;
-
-    // Every file and directory under a directory: its path, and for a file its length, its last write time and a hash of its content.
-    private static string TreeSnapshot(IAbsoluteDirectoryPath directory)
-    {
-        var lines = Directory.EnumerateFileSystemEntries(directory.PathExport, "*", SearchOption.AllDirectories)
-            .Select(p => Path.GetRelativePath(directory.PathExport, p) + (File.Exists(p) ? ":" + Describe(p) : "/"))
-            .Order(StringComparer.Ordinal);
-
-        return string.Join("\n", lines);
-
-        static string Describe(string file)
-        {
-            var info = new FileInfo(file);
-            byte[] content = File.ReadAllBytes(file);
-
-            return $"{info.Length}:{info.LastWriteTimeUtc.Ticks}:{Convert.ToHexString(SHA256.HashData(content))}";
-        }
-    }
 }

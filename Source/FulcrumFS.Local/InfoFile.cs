@@ -7,13 +7,13 @@ namespace FulcrumFS;
 
 /// <summary>
 /// The info file of a format version 3 repository, <c>fulcrumfs.info</c>: the format version and the versions needed to read and to clean the repository,
-/// a random repository ID, the time the repository was created, whether a backup policy is attached, and the keys that say an upgrade or a detach is under
-/// way.
+/// a random repository ID, the time the repository was created, whether a backup policy is attached, the keys that say an upgrade or a detach is under way,
+/// and the key that marks the directory as a backup chain and not a repository.
 /// </summary>
 /// <remarks>
 /// <para>
 /// This type writes the file as UTF-8 text without a byte order mark, one <c>key=value</c> line per key, each ended by a line feed, as follows, with the
-/// three flags present only while they are set and the lines it does not know carried over after them, in the order they were read:</para>
+/// four flags present only while they are set and the lines it does not know carried over after them, in the order they were read:</para>
 /// <code>
 /// version=3
 /// read-compat-version=3
@@ -23,6 +23,7 @@ namespace FulcrumFS;
 /// backup-policy=true
 /// upgrading=true
 /// detaching=true
+/// backup-chain=true
 /// </code>
 /// <para>
 /// Reading is tolerant in form and strict in meaning, with the same rules for every format version. Tolerant, so that libraries of different versions keep
@@ -57,6 +58,10 @@ namespace FulcrumFS;
 /// The file is also read when it is of format version 1 or 2, so that the repository can be upgraded (<see cref="StartUpgrade"/>). Version 1 has
 /// <c>version=1</c> and <c>created</c>, and version 2 adds <c>read-compat-version=1</c> and <c>clean-compat-version=2</c>. The keys that version 3 adds
 /// are not allowed in a file of an earlier version, which no library writes.</para>
+/// <para>
+/// A backup chain has the layout of a repository, its info file included, with files in it that the repository has deleted. The flag
+/// <c>backup-chain</c> is what tells the two apart, and a directory that has it is refused wherever a repository is opened (see
+/// <see cref="RepoLayout.ThrowIfBackupChain"/>).</para>
 /// <para>
 /// A file of a newer format version is not interpreted beyond its versions: a newer library may have changed what any other key means.</para>
 /// <para>
@@ -139,6 +144,11 @@ internal sealed class InfoFile
     public const string DetachingKey = "detaching";
 
     /// <summary>
+    /// The flag that marks the directory as a backup chain, which is not opened as a repository. New in format version 3.
+    /// </summary>
+    public const string BackupChainKey = "backup-chain";
+
+    /// <summary>
     /// The value of a flag that is set. A flag that is not set is not written.
     /// </summary>
     public const string FlagValue = "true";
@@ -161,7 +171,7 @@ internal sealed class InfoFile
     private static readonly TryParseValue<bool> _parseFlag = ParseFlag;
 
     private InfoFile(InfoFileVersions versions, Guid? repositoryId, DateTime? created, bool isBackupPolicyAttached, bool isUpgrading, bool isDetaching,
-        ImmutableArray<string> unknownLines)
+        bool isBackupChain, ImmutableArray<string> unknownLines)
     {
         Versions = versions;
         RepositoryId = repositoryId;
@@ -169,6 +179,7 @@ internal sealed class InfoFile
         IsBackupPolicyAttached = isBackupPolicyAttached;
         IsUpgrading = isUpgrading;
         IsDetaching = isDetaching;
+        IsBackupChain = isBackupChain;
         UnknownLines = unknownLines;
     }
 
@@ -204,6 +215,11 @@ internal sealed class InfoFile
     public bool IsDetaching { get; }
 
     /// <summary>
+    /// Gets a value indicating whether the directory is a backup chain and not a repository.
+    /// </summary>
+    public bool IsBackupChain { get; }
+
+    /// <summary>
     /// Gets the lines that this library does not know, in the order they were read, as a rewrite writes them: each key that is not known as
     /// <c>key=value</c> with its key and value trimmed, and each comment trimmed. Blank lines are not kept.
     /// </summary>
@@ -219,7 +235,7 @@ internal sealed class InfoFile
         if (created.Kind is not DateTimeKind.Utc)
             throw new ArgumentException("The creation time must be in UTC.", nameof(created));
 
-        return new InfoFile(CurrentVersions, Guid.NewGuid(), created, false, false, false, []);
+        return new InfoFile(CurrentVersions, Guid.NewGuid(), created, false, false, false, false, []);
     }
 
     /// <summary>
@@ -344,11 +360,11 @@ internal sealed class InfoFile
             return InfoFileReadResult.Malformed(problem);
 
         Guid? repositoryId = null;
-        bool isBackupPolicyAttached = false, isUpgrading = false, isDetaching = false;
+        bool isBackupPolicyAttached = false, isUpgrading = false, isDetaching = false, isBackupChain = false;
 
         if (format < SupportedVersion)
         {
-            foreach (string key in (ReadOnlySpan<string>)[RepositoryIdKey, BackupPolicyKey, UpgradingKey, DetachingKey])
+            foreach (string key in (ReadOnlySpan<string>)[RepositoryIdKey, BackupPolicyKey, UpgradingKey, DetachingKey, BackupChainKey])
             {
                 if (known.TryGetValue(key, out var entries))
                 {
@@ -362,7 +378,8 @@ internal sealed class InfoFile
             if (!TryGetValue(known, RepositoryIdKey, _parseRepositoryId, "a GUID", out var id, out bool hasId, out problem) ||
                 !TryGetValue(known, BackupPolicyKey, _parseFlag, $"'{FlagValue}'", out isBackupPolicyAttached, out _, out problem) ||
                 !TryGetValue(known, UpgradingKey, _parseFlag, $"'{FlagValue}'", out isUpgrading, out _, out problem) ||
-                !TryGetValue(known, DetachingKey, _parseFlag, $"'{FlagValue}'", out isDetaching, out _, out problem))
+                !TryGetValue(known, DetachingKey, _parseFlag, $"'{FlagValue}'", out isDetaching, out _, out problem) ||
+                !TryGetValue(known, BackupChainKey, _parseFlag, $"'{FlagValue}'", out isBackupChain, out _, out problem))
             {
                 return InfoFileReadResult.Malformed(problem);
             }
@@ -374,7 +391,7 @@ internal sealed class InfoFile
         }
 
         return InfoFileReadResult.Valid(new InfoFile(versions, repositoryId, hasCreated ? created : null, isBackupPolicyAttached, isUpgrading, isDetaching,
-            unknownLines.DrainToImmutable()));
+            isBackupChain, unknownLines.DrainToImmutable()));
     }
 
     /// <summary>
@@ -391,7 +408,7 @@ internal sealed class InfoFile
         if (Versions.Format >= SupportedVersion)
             throw new InvalidOperationException($"The info file is already of format version {Versions.Format}.");
 
-        return new InfoFile(CurrentVersions, Guid.NewGuid(), Created, false, true, false, UnknownLines);
+        return new InfoFile(CurrentVersions, Guid.NewGuid(), Created, false, true, false, false, UnknownLines);
     }
 
     /// <summary>
@@ -401,7 +418,7 @@ internal sealed class InfoFile
     public InfoFile WithUpgrading(bool value)
     {
         ThrowIfNotCurrent();
-        return new InfoFile(Versions, RepositoryId, Created, IsBackupPolicyAttached, value, IsDetaching, UnknownLines);
+        return new InfoFile(Versions, RepositoryId, Created, IsBackupPolicyAttached, value, IsDetaching, IsBackupChain, UnknownLines);
     }
 
     /// <summary>
@@ -411,7 +428,7 @@ internal sealed class InfoFile
     public InfoFile WithDetaching(bool value)
     {
         ThrowIfNotCurrent();
-        return new InfoFile(Versions, RepositoryId, Created, IsBackupPolicyAttached, IsUpgrading, value, UnknownLines);
+        return new InfoFile(Versions, RepositoryId, Created, IsBackupPolicyAttached, IsUpgrading, value, IsBackupChain, UnknownLines);
     }
 
     /// <summary>
@@ -421,7 +438,17 @@ internal sealed class InfoFile
     public InfoFile WithBackupPolicyAttached(bool value)
     {
         ThrowIfNotCurrent();
-        return new InfoFile(Versions, RepositoryId, Created, value, IsUpgrading, IsDetaching, UnknownLines);
+        return new InfoFile(Versions, RepositoryId, Created, value, IsUpgrading, IsDetaching, IsBackupChain, UnknownLines);
+    }
+
+    /// <summary>
+    /// Returns the content with the flag that marks the directory as a backup chain set or cleared.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The file is not of format version 3.</exception>
+    public InfoFile WithBackupChain(bool value)
+    {
+        ThrowIfNotCurrent();
+        return new InfoFile(Versions, RepositoryId, Created, IsBackupPolicyAttached, IsUpgrading, IsDetaching, value, UnknownLines);
     }
 
     /// <summary>
@@ -451,6 +478,9 @@ internal sealed class InfoFile
 
         if (IsDetaching)
             AppendLine(text, DetachingKey, FlagValue);
+
+        if (IsBackupChain)
+            AppendLine(text, BackupChainKey, FlagValue);
 
         foreach (string line in UnknownLines)
             text.Append(line).Append('\n');
@@ -511,7 +541,7 @@ internal sealed class InfoFile
     private static void AppendLine(StringBuilder text, string key, string value) => text.Append(key).Append('=').Append(value).Append('\n');
 
     private static bool IsKnownKey(string key) => key is VersionKey or ReadCompatVersionKey or CleanCompatVersionKey or CreatedKey or RepositoryIdKey
-        or BackupPolicyKey or UpgradingKey or DetachingKey;
+        or BackupPolicyKey or UpgradingKey or DetachingKey or BackupChainKey;
 
     // "Line 4 ('id=xyz')", with a long line cut short, for the problems that a line causes.
     private static string DescribeLine(int lineNumber, ReadOnlySpan<char> text)

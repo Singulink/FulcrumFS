@@ -246,7 +246,7 @@ public sealed class JournalRecordLineReaderTests
         reader.LineCount.ShouldBe(400);
 
         using (var stream = new FileStream(file.PathExport, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
-            stream.SetLength(JournalRecordFormat.Header.Length + (10 * JournalRecordFormat.ShortLineLength) + 5);
+            stream.SetLength(JournalRecordFormat.Header.Length + (10 * JournalRecordFormat.LineLength) + 5);
 
         int read = 0;
 
@@ -336,11 +336,10 @@ public sealed class JournalRecordLineReaderTests
         {
             var file = FileId.CreateSequential().Guid;
 
-            lines[i] = (i % 4) switch
+            lines[i] = (i % 3) switch
             {
                 0 => JournalLine.Delete(file),
                 1 => JournalLine.Add(file),
-                2 => JournalLine.Stuck(file, 1_000_000_000L + i),
                 _ => JournalLine.Keep(file),
             };
         }
@@ -387,7 +386,7 @@ public sealed class JournalRecordLineReaderTests
             }
 
             // A line that a crash cut short, of each kind, at each length, alone and followed by zero bytes.
-            foreach (var tornLine in (JournalLine[])[JournalLine.Delete(NewFile()), JournalLine.Stuck(NewFile(), 42)])
+            foreach (var tornLine in (JournalLine[])[JournalLine.Delete(NewFile()), JournalLine.Keep(NewFile())])
             {
                 byte[] bytes = JournalTestSupport.GetContent(tornLine)[header.Length..];
 
@@ -415,7 +414,7 @@ public sealed class JournalRecordLineReaderTests
             // A line that is well formed but for its file ID.
             yield return [.. complete, .. Encoding.ASCII.GetBytes($"D {Guid.NewGuid().ToString("D").ToUpperInvariant()}\n"), .. withoutHeader];
             yield return [.. complete, .. Encoding.ASCII.GetBytes($"D {Guid.Empty:D}\n"), .. withoutHeader];
-            yield return [.. complete, .. Encoding.ASCII.GetBytes($"S {NewFile():D} 12345\n"), .. withoutHeader];
+            yield return [.. complete, .. Encoding.ASCII.GetBytes($"S {NewFile():D} 0000012345\n"), .. withoutHeader];
             yield return [.. complete, .. Encoding.ASCII.GetBytes($"Z {NewFile():D}\n"), .. withoutHeader];
         }
 

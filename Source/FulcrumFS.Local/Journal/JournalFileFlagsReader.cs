@@ -285,7 +285,7 @@ internal sealed class JournalFileFlagsReader : IDisposable
             {
                 if (isDamaged)
                     flags.Add(line.FileGuid, JournalFileFlags.Indeterminate);
-                else if (line.Kind is JournalLineKind.Delete or JournalLineKind.Stuck)
+                else if (line.Kind is JournalLineKind.Delete)
                     flags.Add(line.FileGuid, JournalFileFlags.PendingDeletion);
             }
         }

@@ -15,6 +15,8 @@ namespace FulcrumFS.Journal;
 /// </remarks>
 internal ref struct JournalRecordReader
 {
+    private const int LineLength = JournalRecordFormat.LineLength;
+
     private readonly ReadOnlySpan<byte> _content;
     private int _position;
     private JournalLine _current;
@@ -43,12 +45,11 @@ internal ref struct JournalRecordReader
             while (offset < content.Length)
             {
                 var remaining = content[offset..];
-                int lineLength = GetLineLength(remaining[0]);
 
-                if (remaining.Length >= lineLength && JournalRecordFormat.TryParseLine(remaining[..lineLength], out _))
+                if (remaining.Length >= LineLength && JournalRecordFormat.TryParseLine(remaining[..LineLength], out _))
                 {
                     LineCount++;
-                    offset += lineLength;
+                    offset += LineLength;
                     continue;
                 }
 
@@ -119,17 +120,10 @@ internal ref struct JournalRecordReader
         if (_position >= CompleteLength)
             return false;
 
-        int lineLength = GetLineLength(_content[_position]);
-
         // The inspection found every line up to the complete length well formed.
-        JournalRecordFormat.TryParseLine(_content.Slice(_position, lineLength), out _current);
-        _position += lineLength;
+        JournalRecordFormat.TryParseLine(_content.Slice(_position, LineLength), out _current);
+        _position += LineLength;
         return true;
-    }
-
-    private static int GetLineLength(byte kind)
-    {
-        return JournalRecordFormat.IsKind(kind) ? JournalRecordFormat.GetLineLength((JournalLineKind)kind) : JournalRecordFormat.ShortLineLength;
     }
 
     private bool MoveNextSalvaged()

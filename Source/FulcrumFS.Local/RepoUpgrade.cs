@@ -290,7 +290,8 @@ internal sealed class RepoUpgrade
     /// </remarks>
     /// <exception cref="DirectoryNotFoundException">The base directory does not exist or is not a repository.</exception>
     /// <exception cref="InvalidDataException">The info file is malformed.</exception>
-    /// <exception cref="NotSupportedException">The repository has a format version newer than this library supports.</exception>
+    /// <exception cref="NotSupportedException">The directory is a backup chain, or the repository has a format version newer than this library supports.
+    /// </exception>
     /// <exception cref="IOException">The info file or the cleanup directory could not be read.</exception>
     /// <exception cref="UnauthorizedAccessException">The process may not read the info file or list the cleanup directory.</exception>
     public static RepoUpgradeResult DryRun(IAbsoluteDirectoryPath baseDirectory)

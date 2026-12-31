@@ -431,13 +431,13 @@ internal sealed partial class RepoOwner
             StepHook?.Invoke(RepoOwnerStep.TakeStarted);
             cancellationToken.ThrowIfCancellationRequested();
 
-            // Both before the lock file is opened, which creates it: no lock file is left in a directory that is not a repository.
+            // All before the lock file is opened, which creates it: no lock file is left in a directory that is not a repository, or that is refused.
             if (create)
                 Layout.PrepareForCreate();
             else if (!Layout.IsRepository)
                 Layout.ReadInfoFile();
 
-            RefuseUpgradeBeforeTheLock();
+            RefuseBeforeTheLock();
 
             cancellationToken.ThrowIfCancellationRequested();
             lockFile = RepoLockFile.Open(Layout.LockFilePath);
