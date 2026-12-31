@@ -106,6 +106,10 @@ public sealed class N1SecondVerificationTests
 
         try
         {
+            // A process that has the backup privilege reads a directory all the same, and then there is nothing to say.
+            if (CanList(parent))
+                throw new AssertInconclusiveException("This process can still read a directory after the access to it is denied.");
+
             var logs = new CapturedLogs();
             var options = new RemoteServerOptions { Backups = new() };
             options.Backups.Areas["a"] = new() { Directory = area };
@@ -126,6 +130,19 @@ public sealed class N1SecondVerificationTests
         {
             Run($"\"{outer}\" /remove:d \"{user}\"");
             Run($"\"{parent}\" /remove:d \"{user}\"");
+        }
+
+        static bool CanList(string directory)
+        {
+            try
+            {
+                _ = Directory.EnumerateFileSystemEntries(directory).Any();
+                return true;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return false;
+            }
         }
 
         static void Run(string arguments)
