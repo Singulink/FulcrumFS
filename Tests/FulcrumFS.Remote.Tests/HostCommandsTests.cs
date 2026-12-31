@@ -33,7 +33,7 @@ public sealed class HostCommandsTests
     [DataRow(new[] { "new-key", "a.b", "backup-read" }, "The ID of the key can contain only")]
     [DataRow(new[] { "new-key", "a" }, "The rights of the key are not valid: there are none.")]
     [DataRow(new[] { "new-key", "a", "backup-reed" }, "The rights of the key are not valid: number 1 is not one of 'backup-read' and 'backup-write'.")]
-    [DataRow(new[] { "newkey", "a", "backup-read" }, "There is no command 'newkey'.")]
+    [DataRow(new[] { "newkey", "a", "backup-read" }, "There is no command with the name that was given.")]
     public void WrongCommands_FailAndSayWhy(string[] args, string expected)
     {
         var (exitCode, output, error) = Run(args);

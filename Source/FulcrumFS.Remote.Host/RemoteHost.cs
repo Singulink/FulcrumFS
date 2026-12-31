@@ -22,11 +22,13 @@ internal static class RemoteHost
     /// </para>
     /// <para>
     /// <b>The server</b> is configured in the section <c>Kestrel</c>: the addresses in <c>Endpoints</c>, the certificates in <c>Certificates</c>, and the limits
-    /// in <c>Limits</c>, such as <c>MaxConcurrentConnections</c>, <c>MaxRequestBodySize</c> and <c>MaxRequestHeadersTotalSize</c>. Without addresses it listens
-    /// on <c>http://localhost:5000</c>.</para>
+    /// in <c>Limits</c>, such as <c>MaxConcurrentConnections</c>, <c>MaxRequestBodySize</c> and <c>MaxRequestHeadersTotalSize</c>. A setting that is not known
+    /// directly in the section or in <c>Limits</c> is an error, and so is a limit whose value is empty. Without addresses it listens on
+    /// <c>http://localhost:5000</c>.</para>
     /// <para>
     /// <b>TLS:</b> the service does not start if other machines can reach one of its addresses without TLS, unless the setting <c>AllowWithoutTls</c> is
-    /// <c>true</c>. That is for a proxy on another machine that ends TLS, over a network that nobody else can read. It is off by default.</para>
+    /// <c>true</c>. The addresses are checked before it listens, and again when it does. The setting is for a proxy on another machine that ends TLS,
+    /// over a network that nobody else can read. It is off by default.</para>
     /// <para>
     /// <b>The log:</b> the service writes no key to it at any level. Kestrel would, at the level <c>Debug</c>: it logs a malformed header line as a whole, which
     /// can be the one with the key. So the category <c>Microsoft.AspNetCore.Server.Kestrel.BadRequests</c> stays at <c>Information</c>, whatever
@@ -41,8 +43,8 @@ internal static class RemoteHost
         // First, since an argument without a value takes the next one for it.
         var builder = WebApplication.CreateBuilder(["--hostBuilder:reloadConfigOnChange=false", .. args]);
 
-        // The limits. Kestrel itself reads only the addresses and the certificates from the section.
-        builder.Services.Configure<KestrelServerOptions>(options => UseKestrelSection(() => builder.Configuration.GetSection("Kestrel").Bind(options)));
+        // The limits and the switches. Kestrel itself reads only the addresses and the certificates from the section.
+        builder.Services.Configure<KestrelServerOptions>(options => UseKestrelSection(() => BindServer(builder.Configuration.GetSection("Kestrel"), options)));
 
         // Takes the place of the default, which reads the addresses again when the configuration changes.
         builder.WebHost.ConfigureKestrel((context, options) => options.Configure(context.Configuration.GetSection("Kestrel"), reloadOnChange: false));
@@ -88,6 +90,51 @@ internal static class RemoteHost
 
         var options = app.Services.GetRequiredService<IOptions<KestrelServerOptions>>().Value;
         UseKestrelSection(() => options.ConfigurationLoader?.Load());
+
+        RemoteHostTlsCheck.Check(RemoteHostTlsCheck.GetConfiguredAddresses(app.Configuration), app.Configuration);
+    }
+
+    // Binds what is in the section for the options, and refuses what neither they nor Kestrel read, so that a misspelled limit is not left out without notice.
+    private static void BindServer(IConfigurationSection section, KestrelServerOptions options)
+    {
+        // Kestrel reads the first three itself. The switches are the options that are true or false, such as AddServerHeader.
+        string[] names =
+        [
+            "Endpoints", "EndpointDefaults", "Certificates", nameof(options.Limits),
+            .. typeof(KestrelServerOptions).GetProperties().Where(p => p.CanWrite && p.PropertyType == typeof(bool)).Select(p => p.Name),
+        ];
+
+        if (section.GetChildren().FirstOrDefault(s => !names.Contains(s.Key, StringComparer.OrdinalIgnoreCase)) is { } unknown)
+            throw new InvalidOperationException($"There is no setting '{unknown.Path}'. The section can have {string.Join(", ", names)}.");
+
+        var limitsSection = section.GetSection(nameof(options.Limits));
+
+        // An empty value would be read as none, which is no limit.
+        if (limitsSection.AsEnumerable().FirstOrDefault(s => s.Value is "") is { Key: { } emptyKey })
+            throw new InvalidOperationException($"The value of '{emptyKey}' is empty.");
+
+        section.Bind(options);
+        limitsSection.Bind(options.Limits, o => o.ErrorOnUnknownConfiguration = true);
+
+        // The binder does not set these two, since the properties of a rate cannot be written.
+        options.Limits.MinRequestBodyDataRate = GetRate(nameof(options.Limits.MinRequestBodyDataRate), options.Limits.MinRequestBodyDataRate!);
+        options.Limits.MinResponseDataRate = GetRate(nameof(options.Limits.MinResponseDataRate), options.Limits.MinResponseDataRate!);
+
+        MinDataRate GetRate(string name, MinDataRate defaultRate)
+        {
+            if (!limitsSection.GetChildren().Any(s => s.Key.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                return defaultRate;
+
+            var rate = limitsSection.GetSection(name);
+
+            // Also null, which cannot be told from an empty object.
+            if (!rate.GetChildren().Any())
+                throw new InvalidOperationException($"'{rate.Path}' has neither {nameof(defaultRate.BytesPerSecond)} nor {nameof(defaultRate.GracePeriod)}.");
+
+            return new MinDataRate(
+                rate.GetValue(nameof(defaultRate.BytesPerSecond), defaultRate.BytesPerSecond),
+                rate.GetValue(nameof(defaultRate.GracePeriod), defaultRate.GracePeriod));
+        }
     }
 
     private static void UseKestrelSection(Action action)

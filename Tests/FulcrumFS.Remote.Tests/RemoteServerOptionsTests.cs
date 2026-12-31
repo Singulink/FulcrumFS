@@ -113,7 +113,8 @@ public sealed class RemoteServerOptionsTests
     [DataRow("a23456789b123456789c123456789d123456789e123456789f123456789g12345", "can have at most 64 characters, and this one has 65")]
     public void Names_ThatAreNotValid_AreRefused(string name, string problem)
     {
-        GetProblems(Areas($$""" "{{name}}": { "Directory": {{Dir("a")}} } """)).ShouldBe([$"Backups:Areas:{name}: The name of an area {problem}."]);
+        GetProblems(Areas($$""" "{{name}}": { "Directory": {{Dir("a")}} } """))
+            .ShouldBe([$"Backups:Areas:(not shown): The name of an area {problem}."]);
         GetProblems(Key(name, Hash, "\"backup-read\"")).ShouldBe([$"Backups:Areas:a:Keys:0:Id: The ID of a key {problem}."]);
     }
 
@@ -172,6 +173,18 @@ public sealed class RemoteServerOptionsTests
         // The value of any setting can be a key that was put in the wrong place.
         problem.ShouldNotContain("a month");
         problem.ShouldNotContain("4 TB");
+    }
+
+    [TestMethod]
+    [DataRow("\"QuotaBytes\": \"4 TB\"", ":QuotaBytes'")]
+    [DataRow("\"QuotaBytes\": \"\"", ":QuotaBytes: The value is empty")]
+    [DataRow("\"QuotaBytes\": 0", ":QuotaBytes: The number must be positive")]
+    public void NamesOfAreas_ThatAreNotValid_AreNotInAnyMessage(string setting, string expected)
+    {
+        string problems = string.Join('\n', GetProblems(Areas($$""" "a.secret": { "Directory": {{Dir("a")}}, {{setting}} } """)));
+
+        problems.ShouldContain($"Backups:Areas:(not shown){expected}");
+        problems.ShouldNotContain("a.secret");
     }
 
     // --- Directories ---

@@ -56,7 +56,8 @@ internal static class HostCommands
                 break;
 
             default:
-                error.WriteLine($"There is no command '{args[0]}'.");
+                // It is not repeated, since it can be a key that was put in the wrong place.
+                error.WriteLine("There is no command with the name that was given.");
                 break;
         }
 

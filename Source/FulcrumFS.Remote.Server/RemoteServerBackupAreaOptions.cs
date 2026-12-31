@@ -17,8 +17,11 @@ public sealed class RemoteServerBackupAreaOptions
     /// refused. A network file system that is mounted on Linux or macOS is not supported either, and is not detected.</para>
     /// <para>
     /// The directories of two areas cannot be the same, and none can be inside another, whether by their paths or by a symbolic link or a junction anywhere in
-    /// them. The links are followed when the application starts. A directory that is reached in two ways without a link, such as a volume that is mounted
-    /// twice, is not detected.</para>
+    /// them. The links are followed when the application starts, and the short names of Windows, such as <c>PROGRA~1</c>, count as the long ones. A directory
+    /// that is reached in two ways without either, such as a volume that is mounted twice or a drive of <c>subst</c>, is not detected.</para>
+    /// <para>
+    /// The service needs access to this directory and not to its parents. If it cannot read one of those, it does not follow a link there, and logs a warning
+    /// that says so.</para>
     /// <para>
     /// It cannot be the directory of a repository or of a backup chain, or be inside one.</para>
     /// </remarks>

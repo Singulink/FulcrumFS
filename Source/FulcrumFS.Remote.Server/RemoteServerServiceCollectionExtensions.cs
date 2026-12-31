@@ -59,6 +59,7 @@ public static class RemoteServerServiceCollectionExtensions
         services.TryAddSingleton<RemoteRefusalCounts>();
         services.TryAddSingleton<RemoteServerGate>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, BackupAreaService>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, RemoteRefusalCounts>(p => p.GetRequiredService<RemoteRefusalCounts>()));
 
         return services;
     }

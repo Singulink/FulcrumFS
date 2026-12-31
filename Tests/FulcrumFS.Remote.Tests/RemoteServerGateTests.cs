@@ -45,18 +45,27 @@ public sealed class RemoteServerGateTests
     [TestMethod]
     public async Task AnEndpointOfARole_ThatIsNotBehindTheGate_StopsEveryRequest()
     {
-        // As MapFulcrumFSRemoteServer does it for the endpoints of the roles.
-        await using var host = await RemoteTestHost.StartAsync(app => {
-            var roles = app.MapGroup(string.Empty);
-            ((IEndpointConventionBuilder)roles).Finally(RemoteServerRightMetadata.Require);
+        // The mapping of the service itself, once more below another path, with a role that maps one endpoint on what it gets and not on a group with the gate.
+        await using var host = await RemoteTestHost.StartAsync(app => RemoteServerEndpointRouteBuilderExtensions.Map(app.MapGroup("/again"), roles => {
+            BackupEndpoints.MapGroup(roles, RemoteServerRights.BackupRead).MapGet("/guarded", () => "in");
             roles.MapGet("/backups/{area}/forgotten", () => "in");
-        });
+        }));
 
-        foreach (string path in (string[])["/backups/group-a/forgotten", RemoteTestHost.ReadPath, "/health"])
+        foreach (string path in (string[])["/again/backups/group-a/forgotten", RemoteTestHost.ReadPath, "/health"])
         {
             var exception = await Should.ThrowAsync<InvalidOperationException>(async () => await host.GetAsync(path, $"Bearer {host.Writer.Key}"));
             exception.Message.ShouldContain("/backups/{area}/forgotten' needs no access key.");
         }
+    }
+
+    [TestMethod]
+    public async Task EndpointsOfARole_ThatAreBehindTheGate_AreMapped()
+    {
+        await using var host = await RemoteTestHost.StartAsync(app => RemoteServerEndpointRouteBuilderExtensions.Map(
+            app.MapGroup("/again"), roles => BackupEndpoints.MapGroup(roles, RemoteServerRights.BackupRead).MapGet("/guarded", () => "in")));
+
+        (await host.GetAsync("/again/backups/group-a/guarded")).Status.ShouldBe(401);
+        (await host.GetAsync("/again/backups/group-a/guarded", $"Bearer {host.Reader.Key}")).Body.ShouldBe("in");
     }
 
     [TestMethod]
@@ -200,30 +209,71 @@ public sealed class RemoteServerGateTests
         counts.Add(a, RemoteKeyRefusal.WrongSecret, "node2").ShouldBeTrue();
         logs.Entries.ShouldBeEmpty();
 
-        time.Now += TimeSpan.FromSeconds(59);
+        time.Advance(TimeSpan.FromSeconds(59));
         counts.Add(a, RemoteKeyRefusal.Missing, null).ShouldBeFalse();
         logs.Entries.ShouldBeEmpty();
 
-        // The first after the minute, whoever makes it.
-        time.Now += TimeSpan.FromSeconds(1);
-        counts.Add(b, RemoteKeyRefusal.Missing, null).ShouldBeTrue();
+        // When the minute is over, and not with the next refusal.
+        time.Advance(TimeSpan.FromSeconds(1));
         logs.Entries.ShouldHaveSingleItem().Text.ShouldStartWith(
             "Refused 1001 more requests from 10.0.0.1 within a minute of the one that was logged (Missing, key ID: not known).");
 
+        // The next minute begins with the next refusal, and one without more of them has nothing to say.
+        time.Advance(TimeSpan.FromHours(1));
         counts.Add(a, RemoteKeyRefusal.Missing, null).ShouldBeTrue();
+        time.Advance(TimeSpan.FromMinutes(1));
         logs.Entries.Count.ShouldBe(1);
+
+        counts.Add(a, RemoteKeyRefusal.Missing, null).ShouldBeTrue();
+        counts.Add(a, RemoteKeyRefusal.Missing, null).ShouldBeFalse();
+        time.Advance(TimeSpan.FromMinutes(1));
+        logs.Entries.Count.ShouldBe(2);
     }
 
     [TestMethod]
     public void Refusals_OfManyAddresses_HaveOneNumber()
     {
         var (counts, logs, time) = CreateCounts();
-        int logged = Enumerable.Range(0, 5000).Count(i => counts.Add(new IPAddress(i), RemoteKeyRefusal.Missing, null));
-        logged.ShouldBe(RemoteRefusalCounts.MaxKinds);
 
-        time.Now += TimeSpan.FromMinutes(1);
-        counts.Add(IPAddress.Loopback, RemoteKeyRefusal.Missing, null).ShouldBeTrue();
-        logs.Entries.ShouldHaveSingleItem().Text.ShouldStartWith("Refused 4900 more requests within a minute, from more addresses than are logged one by one.");
+        // Each has an allowance of its own: whoever knows no key, whoever knows the ID of one, which is no secret, and whoever has a valid key.
+        AddMany(RemoteKeyRefusal.Missing, null).ShouldBe(RemoteRefusalCounts.MaxKinds);
+        AddMany(RemoteKeyRefusal.UnknownId, null).ShouldBe(0);
+        AddMany(RemoteKeyRefusal.WrongSecret, "node1").ShouldBe(RemoteRefusalCounts.MaxKindsWithKey);
+        AddMany(RemoteKeyRefusal.WrongArea, "node1").ShouldBe(RemoteRefusalCounts.MaxKindsWithKey);
+        AddMany(RemoteKeyRefusal.RightMissing, "node1").ShouldBe(0);
+
+        time.Advance(TimeSpan.FromMinutes(1));
+
+        logs.Entries.Select(e => e.Text.Split(',')[0]).ShouldBe(
+        [
+            "Refused 1975 more requests with a valid key within a minute", "Refused 975 more requests with the ID of a key and another secret within a minute",
+            "Refused 1950 more requests without a key of the service within a minute",
+        ]);
+
+        int AddMany(RemoteKeyRefusal reason, string? keyId) => Enumerable.Range(0, 1000).Count(i => counts.Add(new IPAddress(i), reason, keyId));
+    }
+
+    [TestMethod]
+    public async Task Refusals_OfEveryKind_AreLoggedOnce_AndCounted()
+    {
+        await using var host = await RemoteTestHost.StartAsync();
+
+        for (int i = 0; i < 5; i++)
+        {
+            (await host.GetAsync(RemoteTestHost.ReadPath)).Status.ShouldBe(401);
+            (await host.GetAsync(RemoteTestHost.ReadPath, $"Bearer {host.WriterOfB.Key}")).Status.ShouldBe(403);
+            (await host.GetAsync(RemoteTestHost.WritePath, $"Bearer {host.Reader.Key}")).Status.ShouldBe(403);
+        }
+
+        host.Logs.Entries.Count(e => e.Category == typeof(RemoteServerGate).FullName).ShouldBe(3);
+
+        // The service writes the counts when it stops.
+        await host.App.StopAsync();
+        var counts = host.Logs.Entries.Where(e => e.Category == typeof(RemoteServerGate).FullName).Skip(3).Select(e => e.Text).ToList();
+        counts.Count.ShouldBe(3);
+        counts.ShouldAllBe(t => t.StartsWith("Refused 4 more requests from "));
+        counts.ShouldContain(t => t.Contains("(WrongArea, key ID: writer-b)"));
+        counts.ShouldContain(t => t.Contains("(RightMissing, key ID: reader-a)"));
     }
 
     private static (RemoteRefusalCounts Counts, CapturedLogs Logs, ManualTimeProvider Time) CreateCounts()
@@ -233,12 +283,42 @@ public sealed class RemoteServerGateTests
         return (new RemoteRefusalCounts(time, new LoggerFactory([logs]).CreateLogger<RemoteServerGate>()), logs, time);
     }
 
-    private sealed class ManualTimeProvider : TimeProvider
+    // With one timer, which runs once each time it is set.
+    private sealed class ManualTimeProvider : TimeProvider, ITimer
     {
-        public TimeSpan Now { get; set; }
+        private Action _callback = null!;
+        private TimeSpan _now;
+        private TimeSpan? _dueTime;
 
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public void Advance(TimeSpan time)
+        {
+            _now += time;
 
-        public override long GetTimestamp() => Now.Ticks;
+            if (_dueTime <= _now)
+            {
+                _dueTime = null;
+                _callback();
+            }
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            _callback = () => callback(state);
+            Change(dueTime, period);
+
+            return this;
+        }
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            _dueTime = dueTime == Timeout.InfiniteTimeSpan ? null : _now + dueTime;
+            return true;
+        }
+
+        public void Dispose()
+        {
+        }
+
+        public ValueTask DisposeAsync() => default;
     }
 }

@@ -34,7 +34,12 @@ public static class RemoteServerEndpointRouteBuilderExtensions
     /// <exception cref="InvalidOperationException">The services were not registered with
     /// <see cref="RemoteServerServiceCollectionExtensions.AddFulcrumFSRemoteServer(IServiceCollection, Action{RemoteServerOptions})"/>.</exception>
     /// <exception cref="OptionsValidationException">The <see cref="RemoteServerOptions"/> are not valid.</exception>
-    public static IEndpointConventionBuilder MapFulcrumFSRemoteServer(this IEndpointRouteBuilder endpoints)
+    public static IEndpointConventionBuilder MapFulcrumFSRemoteServer(this IEndpointRouteBuilder endpoints) => Map(endpoints, BackupEndpoints.Map);
+
+    /// <summary>
+    /// Maps the endpoints, with those of the role that accepts backups by a function, which tests replace.
+    /// </summary>
+    internal static IEndpointConventionBuilder Map(IEndpointRouteBuilder endpoints, Action<IEndpointRouteBuilder> mapBackups)
     {
         if (endpoints.ServiceProvider.GetService<RemoteServerGate>() is null)
         {
@@ -53,7 +58,7 @@ public static class RemoteServerEndpointRouteBuilderExtensions
         ((IEndpointConventionBuilder)roles).Finally(RemoteServerRightMetadata.Require);
 
         if (options.Backups is not null)
-            BackupEndpoints.Map(roles);
+            mapBackups(roles);
 
         return group;
     }

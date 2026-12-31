@@ -15,7 +15,7 @@ internal static class Program
 
         try
         {
-            var app = RemoteHost.Create(args);
+            var app = Create(args);
 
             await using (app.ConfigureAwait(false))
             {
@@ -38,6 +38,19 @@ internal static class Program
                 .ConfigureAwait(false);
 
             return HostCommands.ErrorExitCode;
+        }
+    }
+
+    private static WebApplication Create(string[] args)
+    {
+        try
+        {
+            return RemoteHost.Create(args);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Such as a directory of the configuration that does not exist, or a file of it that the account has no right to read.
+            throw new RemoteHostException($"A file or directory that the service needs for its start cannot be used: {ex.Message}");
         }
     }
 

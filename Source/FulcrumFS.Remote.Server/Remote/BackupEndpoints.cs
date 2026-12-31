@@ -35,6 +35,9 @@ internal static class BackupEndpoints
     /// Maps a group for the endpoints that need a right, with the gate before each of them. There is no way to map an endpoint here that needs none.
     /// Only an endpoint behind the gate can take a <see cref="BackupArea"/> or a <see cref="RemoteServerAccess"/> as a parameter.
     /// </summary>
+    /// <remarks>
+    /// The gate comes before everything that is added to the group too, such as middleware by a convention.
+    /// </remarks>
     public static RouteGroupBuilder MapGroup(IEndpointRouteBuilder endpoints, RemoteServerRights right)
     {
         var group = endpoints.MapGroup($"/backups/{{{AreaParameterName}}}");
@@ -46,6 +49,7 @@ internal static class BackupEndpoints
             return RemoteName.GetProblem(name) is null ? BackupArea.GetScope(name) : null;
         });
 
-        return group;
+        // The conventions of the inner group are applied first, so the gate is put around what they do.
+        return group.MapGroup(string.Empty);
     }
 }

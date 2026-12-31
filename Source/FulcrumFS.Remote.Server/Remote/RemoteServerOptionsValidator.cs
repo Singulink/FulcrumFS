@@ -1,3 +1,6 @@
+using System.Runtime.InteropServices;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace FulcrumFS.Remote;
@@ -5,10 +8,15 @@ namespace FulcrumFS.Remote;
 /// <summary>
 /// Checks the <see cref="RemoteServerOptions"/> and lists every problem, each with its place in the configuration.
 /// </summary>
-internal sealed class RemoteServerOptionsValidator : IValidateOptions<RemoteServerOptions>
+internal sealed partial class RemoteServerOptionsValidator(ILogger<RemoteServerOptionsValidator>? logger = null) : IValidateOptions<RemoteServerOptions>
 {
     // The file that marks a chain, as the layout of a chain has it. On a file-system target a chain has the info file of a repository too.
     private const string ChainInfoFileName = "chain.info";
+
+    private readonly ILogger _logger = logger ?? (ILogger)NullLogger.Instance;
+
+    // The options are checked twice when the application starts, and what is logged of them is to be there once.
+    private readonly HashSet<(string Path, string Parent)> _notResolved = [];
 
     /// <summary>
     /// Gets the function that returns the type of the drive of a directory, which tests replace.
@@ -51,7 +59,7 @@ internal sealed class RemoteServerOptionsValidator : IValidateOptions<RemoteServ
 
         foreach (var (areaName, area) in backups.Areas)
         {
-            string path = $"{AreasPath}:{areaName}";
+            string path = RemoteServerConfiguration.GetAreaPath(areaName);
 
             if (RemoteName.GetProblem(areaName) is { } nameProblem)
                 problems.Add($"{path}: The name of an area {nameProblem}.");
@@ -129,11 +137,11 @@ internal sealed class RemoteServerOptionsValidator : IValidateOptions<RemoteServ
 
         try
         {
-            resolvedDirectory = DirectoryPath.ParseAbsolute(ResolveLinks(directory.PathExport), PathOptions.None);
+            resolvedDirectory = DirectoryPath.ParseAbsolute(ResolveLinks(directory.PathExport, OnNotResolved), PathOptions.None);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (ArgumentException ex)
         {
-            problems.Add($"{path}: The links in the path '{text}' cannot be read: {ex.Message}");
+            problems.Add($"{path}: The links in the path '{text}' lead to a path that is not valid: {ex.Message}");
             return;
         }
 
@@ -156,6 +164,12 @@ internal sealed class RemoteServerOptionsValidator : IValidateOptions<RemoteServ
             }
         }
 
+        void OnNotResolved(string parent)
+        {
+            if (_notResolved.Add((path, parent)))
+                LogNotResolved(path, text, DirectoryPath.ParseAbsolute(parent, PathOptions.None).PathDisplay);
+        }
+
         bool AddNetworkProblem(IAbsoluteDirectoryPath checkedDirectory)
         {
             if (checkedDirectory.IsUnc)
@@ -169,17 +183,44 @@ internal sealed class RemoteServerOptionsValidator : IValidateOptions<RemoteServ
         }
     }
 
-    // Returns the path of a directory that exists, with every link in it replaced by what it leads to, those of the parent directories too.
-    private static string ResolveLinks(string path)
+    // Returns the path of a directory that exists, with every link in it replaced by what it leads to and every short name by the long one, those of the
+    // parent directories too. An account can have access to a directory and none to its parents, whose names then stay as they are.
+    private static string ResolveLinks(string path, Action<string> onNotResolved)
     {
         if (Path.GetDirectoryName(path) is not { } parentPath)
             return path;
 
-        path = Path.Join(ResolveLinks(parentPath), Path.GetFileName(path));
+        path = Path.Join(ResolveLinks(parentPath, onNotResolved), Path.GetFileName(path));
 
-        // Windows also mounts a volume in a directory with a link, whose target is not a path: the directory is then what there is.
-        return Directory.ResolveLinkTarget(path, returnFinalTarget: false) is { Exists: true } target ? ResolveLinks(target.FullName) : path;
+        try
+        {
+            // Windows also mounts a volume in a directory with a link, whose target is not a path: the directory is then what there is.
+            if (Directory.ResolveLinkTarget(path, returnFinalTarget: false) is { Exists: true } target)
+                return ResolveLinks(target.FullName, onNotResolved);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            onNotResolved(path);
+            return path;
+        }
+
+        // Every short name that Windows makes has the character.
+        if (OperatingSystem.IsWindows() && Path.GetFileName(path).Contains('~'))
+        {
+            char[] longPath = new char[short.MaxValue];
+            int length = GetLongPathName(path, longPath, longPath.Length);
+
+            if (length is 0)
+                onNotResolved(path);
+            else
+                return new string(longPath, 0, length);
+        }
+
+        return path;
     }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetLongPathNameW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetLongPathName(string path, [Out] char[] longPath, int longPathLength);
 
     private static void CheckOverlaps(List<ConfiguredDirectory> directories, List<string> problems)
     {
@@ -216,6 +257,12 @@ internal sealed class RemoteServerOptionsValidator : IValidateOptions<RemoteServ
 
         return false;
     }
+
+    [LoggerMessage(
+        LogLevel.Warning,
+        "{Path}: The service cannot read the directory '{Parent}' in the path '{Directory}', so it does not know if that is a link or a short name. If it is " +
+        "one, the service does not see that the directory is also that of another area, is in a repository or a backup chain, or is on another machine.")]
+    private partial void LogNotResolved(string path, string directory, string parent);
 
     // A directory with its place in the configuration, as it is written there and with its links resolved.
     private readonly record struct ConfiguredDirectory(string Path, IAbsoluteDirectoryPath Directory, IAbsoluteDirectoryPath ResolvedDirectory);

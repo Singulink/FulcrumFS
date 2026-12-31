@@ -521,7 +521,7 @@ public sealed class N1ReviewTests
 
     private static List<string> GetProblems(params string[] files) => [.. Should.Throw<OptionsValidationException>(() => Read(files)).Failures];
 
-    private static void CreateLink(string link, string target)
+    internal static void CreateLink(string link, string target)
     {
         if (!OperatingSystem.IsWindows())
         {
