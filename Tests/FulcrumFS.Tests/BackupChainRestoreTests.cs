@@ -165,7 +165,8 @@ public sealed class BackupChainRestoreTests
         directory.Create();
 
         using var evaluator = new RestoreEvaluator(
-            h.Address.ChainId, span, MarkersOf(chain), directory, new RestoreEvaluatorOptions { MaxOpenManifests = 3 }, CancellationToken.None);
+            h.Address.ChainId, span, (await h.ReadInfoAsync()).TrimmedThrough?.Run, MarkersOf(chain), directory,
+            new RestoreEvaluatorOptions { MaxOpenManifests = 3 }, CancellationToken.None);
 
         foreach (var (key, text) in chain.Where(o => o.Key.EndsWith(".manifest", StringComparison.Ordinal)))
             evaluator.AddManifest(key, new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text)));

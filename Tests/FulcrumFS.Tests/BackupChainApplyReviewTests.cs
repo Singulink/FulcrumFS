@@ -364,7 +364,7 @@ public sealed class BackupChainApplyReviewTests
         var directory = h.Repo.Root.CombineDirectory("restore", PathOptions.None);
         directory.Create();
         using var evaluator = new RestoreEvaluator(
-            h.Address.ChainId, span, MarkersOf(chain), directory, new RestoreEvaluatorOptions(), CancellationToken.None);
+            h.Address.ChainId, span, trimmedThrough: null, MarkersOf(chain), directory, new RestoreEvaluatorOptions(), CancellationToken.None);
 
         foreach (var (key, text) in chain.Where(o => o.Key.EndsWith(".manifest", StringComparison.Ordinal)))
             evaluator.AddManifest(key, new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text)));

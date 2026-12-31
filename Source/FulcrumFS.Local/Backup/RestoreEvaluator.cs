@@ -16,12 +16,12 @@ namespace FulcrumFS.Backup;
 /// <para>
 /// <b>A deletion that was reported twice.</b> The run after one that was interrupted reports its deletions again. Once the chain is trimmed through the first
 /// report, the group is gone and only the second is left, which can lie in the span. So a file without a group whose deletion can be such a repeat is left out
-/// (see <see cref="RestoreFileResult.IsLossPossible"/>). That records are gone shows in the headers: a manifest names the run before it, and none that was
-/// added covers that run.</para>
+/// (see <see cref="RestoreFileResult.IsLossPossible"/>). The run that the chain is trimmed through decides that, which the caller gives: a manifest that is
+/// missing for another reason can hide the trim in the headers, and no group was removed for it.</para>
 /// <para>
 /// <b>Rounds.</b> No more than a fixed number of manifests is open at once. When another is added, those that are open are merged into a temporary file, which
 /// is itself a manifest, and the temporary files are merged in the same way until those that are left can be read at once. A chain with few manifests
-/// needs no file. Apart from a buffer for each open manifest, only the markers are held in memory, at 16 bytes each, and three numbers for each manifest.</para>
+/// needs no file. Apart from a buffer for each open manifest, only the markers are held in memory, at 16 bytes each.</para>
 /// <para>
 /// <b>Damage can show only at the end</b> (see <see cref="ManifestMerge"/>). The results stand once the last has been read. A restore that fails before that
 /// must not be completed.</para>
@@ -34,6 +34,7 @@ internal sealed class RestoreEvaluator : IDisposable
 {
     private readonly Guid _chainId;
     private readonly RestoreSpan _span;
+    private readonly long? _trimmedThrough;
     private readonly Guid[] _markers;
     private readonly IAbsoluteDirectoryPath _tempDirectory;
     private readonly RestoreEvaluatorOptions _options;
@@ -45,9 +46,6 @@ internal sealed class RestoreEvaluator : IDisposable
     // The temporary files that no merge has opened yet, the one that is being written included.
     private readonly Queue<IAbsoluteFilePath> _pieces = [];
 
-    // The runs that each added manifest covers, and the one that it names before them, or zero.
-    private readonly List<(long FirstRun, long LastRun, long PreviousRun)> _manifestRuns = [];
-
     private bool _isCompleted;
     private bool _isDisposed;
 
@@ -56,22 +54,29 @@ internal sealed class RestoreEvaluator : IDisposable
     /// </summary>
     /// <param name="chainId">The ID of the chain, which each of its manifests must name.</param>
     /// <param name="span">The runs of the restore.</param>
+    /// <param name="trimmedThrough">The run that the chain has been trimmed through, which is that of <see cref="BackupChainInfoFile.TrimmedThrough"/>, or
+    /// <see langword="null"/> if nothing was trimmed yet. The span begins after it.</param>
     /// <param name="markers">The <see cref="FileId.Guid"/> of each file that the chain holds an indeterminate marker for, in any order. They are listed by
     /// file ID and not in the order of the groups (see <see cref="BackupFileOrder"/>), so they are held and sorted.</param>
     /// <param name="tempDirectory">An existing directory for the temporary files, which belongs to the restore.</param>
     /// <param name="options">The bounds on what is open and held in memory at once.</param>
     /// <param name="cancellationToken">The token that every call on the evaluator observes.</param>
+    /// <exception cref="ArgumentException">The span is the default value or does not begin after <paramref name="trimmedThrough"/>.</exception>
     public RestoreEvaluator(
-        Guid chainId, RestoreSpan span, IEnumerable<Guid> markers, IAbsoluteDirectoryPath tempDirectory, RestoreEvaluatorOptions options,
-        CancellationToken cancellationToken)
+        Guid chainId, RestoreSpan span, long? trimmedThrough, IEnumerable<Guid> markers, IAbsoluteDirectoryPath tempDirectory,
+        RestoreEvaluatorOptions options, CancellationToken cancellationToken)
     {
         if (span == default)
             throw new ArgumentException("The default value is not a span.", nameof(span));
+
+        if (span.FirstRun <= trimmedThrough)
+            throw new ArgumentException($"The span begins at run {span.FirstRun}, and the chain has been trimmed through run {trimmedThrough}.", nameof(span));
 
         options.Validate();
 
         _chainId = chainId;
         _span = span;
+        _trimmedThrough = trimmedThrough;
         _markers = [.. markers];
         _markers.AsSpan().Sort(BackupFileOrder.Compare);
         _tempDirectory = tempDirectory;
@@ -115,8 +120,7 @@ internal sealed class RestoreEvaluator : IDisposable
             if (_merge.Count == _options.MaxOpenManifests)
                 WriteOpenManifests();
 
-            var header = _merge.Add(name, stream);
-            _manifestRuns.Add((header.FirstRun, header.LastRun, header.Previous?.Run ?? 0));
+            _merge.Add(name, stream);
         }
         catch
         {
@@ -180,7 +184,6 @@ internal sealed class RestoreEvaluator : IDisposable
         try
         {
             MergePieces();
-            long lastMissingRun = GetLastMissingRunBeforeSpan();
 
             var walk = groups.GetAsyncEnumerator(_cancellationToken);
 
@@ -215,7 +218,7 @@ internal sealed class RestoreEvaluator : IDisposable
                         markerIndex++;
 
                     var outcome = records.GetOutcome(_span, isMarked);
-                    bool isLossPossible = outcome is not RestoreOutcome.LeftOut && !isInChain && !isMarked && records.CanRepeatDeletionOf(lastMissingRun);
+                    bool isLossPossible = outcome is not RestoreOutcome.LeftOut && !isInChain && !isMarked && records.CanRepeatTrimmedDeletion(_trimmedThrough);
 
                     yield return new RestoreFileResult(fileGuid, isLossPossible ? RestoreOutcome.LeftOut : outcome, isInChain)
                     {
@@ -238,24 +241,6 @@ internal sealed class RestoreEvaluator : IDisposable
         {
             Dispose();
         }
-    }
-
-    // The last run before the span that a manifest names as the one before it and that none covers, or zero. It was trimmed, or its manifest is lost. One in the
-    // span cannot have been trimmed.
-    private long GetLastMissingRunBeforeSpan()
-    {
-        long lastMissingRun = 0;
-        long coveredThrough = 0;
-
-        foreach (var (_, lastRun, previousRun) in _manifestRuns.Order())
-        {
-            if (previousRun > coveredThrough && previousRun < _span.FirstRun)
-                lastMissingRun = previousRun;
-
-            coveredThrough = Math.Max(coveredThrough, lastRun);
-        }
-
-        return lastMissingRun;
     }
 
     // Merges temporary files, if there are any, until those that are left can be read at once, and opens these.

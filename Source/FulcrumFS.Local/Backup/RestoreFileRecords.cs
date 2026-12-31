@@ -74,11 +74,11 @@ internal struct RestoreFileRecords
     }
 
     /// <summary>
-    /// Returns <see langword="true"/> if the file can have been deleted by the run or an earlier one whose record is gone, so that each deletion there is a line
-    /// of is that one reported again, as a run does after one that was interrupted.
+    /// Returns <see langword="true"/> if each deletion that there is a line of can be the repeat of one whose record and group were trimmed, as a run reports it
+    /// after one that was interrupted: nothing says that the file was still there after the last run that was trimmed.
     /// </summary>
-    /// <param name="lastMissingRun">The last run before the span whose record the chain does not have, or zero if it has all of them.</param>
-    public readonly bool CanRepeatDeletionOf(long lastMissingRun) => HasDeletion && lastMissingRun > 0 && _lastPresentIn <= lastMissingRun;
+    /// <param name="trimmedThrough">The run that the chain has been trimmed through, or <see langword="null"/> if nothing was trimmed yet.</param>
+    public readonly bool CanRepeatTrimmedDeletion(long? trimmedThrough) => HasDeletion && _lastPresentIn <= trimmedThrough;
 
     private static long GetEarlier(long earliest, long run) => earliest is 0 ? run : Math.Min(earliest, run);
 }

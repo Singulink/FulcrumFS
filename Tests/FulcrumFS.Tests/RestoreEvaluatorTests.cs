@@ -110,10 +110,10 @@ public sealed class RestoreEvaluatorTests
 
             // Nothing names the one that is left.
             if (own.Count > 0 || isMarked || isInChain)
-                expected.Add(GetResult(file, own, isMarked, isInChain, lastMissingRun: 4, _span));
+                expected.Add(GetResult(file, own, isMarked, isInChain, trimmedThrough: 4, _span));
         }
 
-        // The first of them, of run 5, names run 4 before it, which is not there.
+        h.TrimmedThrough = 4;
         h.AddManifests(lines);
 
         expected.Count(r => r.IsLossPossible).ShouldBe(3);
@@ -150,7 +150,6 @@ public sealed class RestoreEvaluatorTests
         Guid[] files = [.. Enumerable.Range(0, 7).Select(i => BackupTestSupport.MakeFile((ushort)i))];
 
         // The first and the last of the walk are not in the chain, which has not been trimmed.
-        h.AddManifest(1, 14, []);
         h.AddManifests([Line("A15", files[0]), Line("D15", files[2]), Line("A25", files[3]), Line("D25", files[6])]);
         h.Groups.AddRange([files[1], files[2], files[5]]);
         h.Markers.AddRange([files[5], files[4]]);
@@ -600,6 +599,8 @@ public sealed class RestoreEvaluatorTests
         var h = new RestoreTestHarness();
 
         Should.Throw<ArgumentException>(() => h.NewEvaluator(default));
+        Should.Throw<ArgumentException>(() => new RestoreTestHarness { TrimmedThrough = 10 }.NewEvaluator(_span)).Message.ShouldContain("trimmed through run 10");
+        new RestoreTestHarness { TrimmedThrough = 9 }.NewEvaluator(_span).Dispose();
         Should.Throw<ArgumentOutOfRangeException>(() => h.NewEvaluator(_span, new() { MaxOpenManifests = 1 }));
         Should.Throw<ArgumentOutOfRangeException>(() => h.NewEvaluator(_span, new() { BufferSize = BackupLineFormat.MinBufferSize - 1 }));
 
@@ -615,14 +616,14 @@ public sealed class RestoreEvaluatorTests
         await Should.ThrowAsync<ObjectDisposedException>(async () => await results.ToListAsync(TestContext.CancellationToken));
     }
 
-    // The outcome by the table, unless the group is not there and its deletion can be one that was reported before the last run whose record is missing.
+    // The outcome by the table, unless the group is not there and its deletion can be the repeat of one that was trimmed.
     private static RestoreFileResult GetResult(
-        Guid file, IReadOnlyCollection<ManifestLine> lines, bool isMarked, bool isInChain, long lastMissingRun, RestoreSpan span)
+        Guid file, IReadOnlyCollection<ManifestLine> lines, bool isMarked, bool isInChain, long? trimmedThrough, RestoreSpan span)
     {
         var outcome = OutcomeByTable(lines, isMarked, span);
         bool hasDeletion = lines.Any(l => l.Kind is ManifestLineKind.Deleted);
-        bool isPossible = outcome is not RestoreOutcome.LeftOut && !isInChain && !isMarked && lastMissingRun > 0 && hasDeletion &&
-            lines.All(l => l.Kind is ManifestLineKind.Deleted || l.Run <= lastMissingRun);
+        bool isPossible = outcome is not RestoreOutcome.LeftOut && !isInChain && !isMarked && trimmedThrough is not null && hasDeletion &&
+            lines.All(l => l.Kind is ManifestLineKind.Deleted || l.Run <= trimmedThrough);
 
         return new RestoreFileResult(file, isPossible ? RestoreOutcome.LeftOut : outcome, isInChain) { HasDeletion = hasDeletion, IsLossPossible = isPossible };
     }
@@ -655,7 +656,7 @@ public sealed class RestoreEvaluatorTests
         [
             .. byFile.Select(f => f.Key).Union(groups).Union(markers)
                 .OrderBy(PathOf, StringComparer.Ordinal)
-                .Select(f => GetResult(f, [.. byFile[f]], markers.Contains(f), groups.Contains(f), lastMissingRun: 0, span)),
+                .Select(f => GetResult(f, [.. byFile[f]], markers.Contains(f), groups.Contains(f), trimmedThrough: null, span)),
         ];
     }
 

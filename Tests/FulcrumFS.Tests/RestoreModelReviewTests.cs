@@ -72,7 +72,6 @@ public sealed class RestoreModelReviewTests
 
                 var h = MakeChain(files, baseRun, runs, trimmed, isInterrupted);
                 var groups = h.Groups.ToHashSet();
-                long lastMissingRun = GetLastMissingRun(baseRun, trimmed, isInterrupted);
 
                 foreach (var span in GetSpans(baseRun, runs, trimmed))
                 {
@@ -92,7 +91,7 @@ public sealed class RestoreModelReviewTests
                         if (!isGiven)
                             continue;
 
-                        if (result != ResultByTable(file.File, lines, file.IsMarked, isInChain, lastMissingRun, span))
+                        if (result != ResultByTable(file.File, lines, file.IsMarked, isInChain, h.TrimmedThrough, span))
                             false.ShouldBeTrue($"{file}, span {span.FirstRun}-{span.LastRun}, trimmed {trimmed}: {result}");
 
                         if (IsAddedAfter(lines, span, countsResolved: true) != IsAddedAfter(lines, span, countsResolved: false))
@@ -229,6 +228,7 @@ public sealed class RestoreModelReviewTests
         // The trim deletes the groups of the D records of run 9, and its manifest.
         h.Groups.Clear();
         h.Manifests.RemoveAt(0);
+        h.TrimmedThrough = 9;
         var result = (await h.EvaluateAsync(new RestoreSpan(10, 12))).Single();
 
         result.Outcome.ShouldBe(RestoreOutcome.LeftOut, "The file was deleted in run 9, before the span, and nothing of the chain was lost.");
@@ -236,7 +236,7 @@ public sealed class RestoreModelReviewTests
     }
 
     // What shows that the group was not trimmed, so that a file whose group is gone is not left out. The chain has the runs 8 to 12 and was trimmed through 7,
-    // or has all of its runs, or lacks one in the span.
+    // or has all of its runs.
     [TestMethod]
     [DataRow("D10", 8, 8, true)]
     [DataRow("D9 D10", 8, 8, true)]
@@ -255,7 +255,7 @@ public sealed class RestoreModelReviewTests
     [DataRow("D10", 1, 10, false)]
     public async Task GroupThatIsNotThere_IsALoss_UnlessItsDeletionCanBeARepeat(string records, int firstManifest, long firstRun, bool isPossible)
     {
-        var h = new RestoreTestHarness();
+        var h = new RestoreTestHarness { TrimmedThrough = firstManifest is 1 ? null : firstManifest - 1 };
         var file = BackupTestSupport.MakeFile(1, 1);
         List<ManifestLine> lines = [.. records.Split(' ').Select(r => Line(r, file))];
 
@@ -275,10 +275,11 @@ public sealed class RestoreModelReviewTests
         (await h.EvaluateAsync(new RestoreSpan(firstRun, 12), Smallest)).ShouldBe([result]);
     }
 
-    // The run before is missing, and what follows from it.
+    // Runs that are missing. Only a trim removes groups, whatever else is missing beside it.
     [TestMethod]
     [DataRow("a hole in the span", false)]
-    [DataRow("a hole before the span", true)]
+    [DataRow("a hole before the span", false)]
+    [DataRow("a trim, and a hole after it", true)]
     [DataRow("a manifest that a trim left, and the next ones gone", true)]
     [DataRow("a merge that was interrupted", false)]
     public async Task GroupThatIsNotThere_AndRunsThatAreMissing(string missing, bool isPossible)
@@ -291,6 +292,7 @@ public sealed class RestoreModelReviewTests
         {
             "a hole in the span" => [(1, 7), (8, 8), (10, 10), (11, 11)],
             "a hole before the span" => [(1, 5), (7, 7), (8, 8), (9, 9), (10, 10), (11, 11)],
+            "a trim, and a hole after it" => [(5, 5), (7, 7), (9, 9), (10, 10), (11, 11)],
             "a manifest that a trim left, and the next ones gone" => [(4, 4), (7, 7), (8, 8), (9, 9), (10, 10), (11, 11)],
 
             // The members 5 and 6 are deleted already, and 7 names 6.
@@ -299,6 +301,13 @@ public sealed class RestoreModelReviewTests
 
         foreach (var (first, last) in ranges)
             h.AddManifest(first, last, lines);
+
+        h.TrimmedThrough = missing switch
+        {
+            "a trim, and a hole after it" => 4,
+            "a manifest that a trim left, and the next ones gone" => 6,
+            _ => null,
+        };
 
         var result = (await h.EvaluateAsync(new RestoreSpan(8, 11))).Single();
         result.IsLossPossible.ShouldBe(isPossible);
@@ -582,22 +591,15 @@ public sealed class RestoreModelReviewTests
         }
     }
 
-    // The newest run that was trimmed, manifest and all, where a run above it is left that names it. The base names none before it.
-    private static long GetLastMissingRun(int baseRun, int trimmed, bool isInterrupted)
-    {
-        long run = isInterrupted ? trimmed - 1 : trimmed;
-        return run >= baseRun ? run : 0;
-    }
-
     private static RestoreFileResult ResultByTable(
-        Guid file, List<ManifestLine> lines, bool isMarked, bool isInChain, long lastMissingRun, RestoreSpan span)
+        Guid file, List<ManifestLine> lines, bool isMarked, bool isInChain, long? trimmedThrough, RestoreSpan span)
     {
         var outcome = OutcomeByTable(lines, isMarked, span);
         bool hasDeletion = lines.Any(l => l.Kind is ManifestLineKind.Deleted);
 
-        // Only deletions, or records of a time before one that can be gone.
-        bool isPossible = outcome is not RestoreOutcome.LeftOut && !isInChain && !isMarked && hasDeletion && lastMissingRun > 0 &&
-            !lines.Any(l => l.Kind is not ManifestLineKind.Deleted && l.Run > lastMissingRun);
+        // Nothing says that the file was there after the last run that was trimmed.
+        bool isPossible = outcome is not RestoreOutcome.LeftOut && !isInChain && !isMarked && hasDeletion && trimmedThrough is not null &&
+            !lines.Any(l => l.Kind is not ManifestLineKind.Deleted && l.Run > trimmedThrough);
 
         return new RestoreFileResult(file, isPossible ? RestoreOutcome.LeftOut : outcome, isInChain) { HasDeletion = hasDeletion, IsLossPossible = isPossible };
     }
@@ -625,7 +627,7 @@ public sealed class RestoreModelReviewTests
 
     private static RestoreTestHarness MakeChain(List<FileHistory> files, int baseRun, int runs, int trimmed, bool isInterrupted)
     {
-        var h = new RestoreTestHarness();
+        var h = new RestoreTestHarness { TrimmedThrough = trimmed is 0 ? null : trimmed };
 
         foreach (var file in files)
         {

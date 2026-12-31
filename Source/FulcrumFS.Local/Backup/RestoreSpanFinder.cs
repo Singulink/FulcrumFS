@@ -157,9 +157,6 @@ internal static class RestoreSpanFinder
 
         private void UseTime(long run, DateTime readTo)
         {
-            if (_isDecided)
-                return;
-
             if (readTo > limit)
             {
                 _isDecided = true;

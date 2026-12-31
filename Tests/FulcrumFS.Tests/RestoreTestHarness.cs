@@ -28,6 +28,9 @@ internal sealed class RestoreTestHarness
 
     public List<Guid> Markers { get; } = [];
 
+    // The run that the chain is trimmed through, whose manifest and those before it the test leaves out.
+    public long? TrimmedThrough { get; set; }
+
     public static DateTime Hour(double hours) => _start.AddHours(hours);
 
     // The times of a run that finished reading at an hour and sealed a minute later.
@@ -99,7 +102,7 @@ internal sealed class RestoreTestHarness
 
     public RestoreEvaluator NewEvaluator(RestoreSpan span, RestoreEvaluatorOptions? options = null, CancellationToken cancellationToken = default)
     {
-        return new RestoreEvaluator(ChainId, span, Markers, Directory, options ?? new RestoreEvaluatorOptions(), cancellationToken);
+        return new RestoreEvaluator(ChainId, span, TrimmedThrough, Markers, Directory, options ?? new RestoreEvaluatorOptions(), cancellationToken);
     }
 
     // The results for the chain. Nothing is left in the directory afterwards.

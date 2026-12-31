@@ -47,14 +47,14 @@ internal sealed class ManifestMerge(Guid chainId, int bufferSize) : IDisposable
     }
 
     /// <summary>
-    /// Adds a manifest, reads its header and its first line, and returns the header. Called before the first line of the merge is read.
+    /// Adds a manifest and reads its header and its first line. Called before the first line of the merge is read.
     /// </summary>
     /// <param name="name">What the manifest is called in the message of an exception that says it is damaged.</param>
     /// <param name="stream">The manifest, which the merge disposes, also if this method throws.</param>
     /// <exception cref="InvalidDataException">The file is not a manifest, is damaged, or is the manifest of another chain.</exception>
     /// <exception cref="NotSupportedException">The manifest is of a newer version of the format.</exception>
     /// <exception cref="IOException">The stream could not be read.</exception>
-    public ManifestHeader Add(string name, Stream stream)
+    public void Add(string name, Stream stream)
     {
         var source = new Source(name, stream);
         _sources.Add(source);
@@ -72,8 +72,6 @@ internal sealed class ManifestMerge(Guid chainId, int bufferSize) : IDisposable
 
         if (source.TryRead(out var line))
             _next.Enqueue(source, line);
-
-        return header;
     }
 
     /// <summary>
