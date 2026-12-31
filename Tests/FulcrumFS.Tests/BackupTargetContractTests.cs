@@ -5,11 +5,9 @@ using static FulcrumFS.FileSystemBackupTestChain;
 namespace FulcrumFS;
 
 // Points of the contract of a backup target (the plan's 10.1) for which one kind of target needs a way of its own to bring them about. The review of slice T1a
-// found three that are not kept, whose tests are ignored until they are mended (take the attribute away with the fix):
-//
-// - FileSystemLease_ThatIsLost_StopsReadingsToo and FileSystemCommit_ThatFailsAfterItsRename_SaysThatItsOutcomeIsNotKnown: the fix round of the file-system
-//   target (FulcrumFS.Local/Backup/FileSystemBackup*.cs).
-// - S3Bucket_ThatIsMissing_IsNoMissingChain: the fix round of the S3-style target (FulcrumFS.S3).
+// found two that are not kept yet, whose tests are ignored until they are mended (take the attribute away with the fix):
+// FileSystemLease_ThatIsLost_StopsReadingsToo and FileSystemCommit_ThatFailsAfterItsRename_SaysThatItsOutcomeIsNotKnown wait for the fix round of the
+// file-system target (FulcrumFS.Local/Backup/FileSystemBackup*.cs).
 [PrefixTestClass]
 [DoNotParallelize] // DurableIO.Observer is process-wide.
 public sealed class BackupTargetContractTests
@@ -67,31 +65,6 @@ public sealed class BackupTargetContractTests
         exception.Kind.ShouldBe(BackupTargetErrorKind.Unreachable);
     }
 
-    // To be mended with the S3-style target. A place that is not there is no chain that is not there: a target directory that is missing is Unreachable.
-    [TestMethod]
-    [Ignore("Waits for the fix round of the S3-style backup target.")]
-    public async Task S3Bucket_ThatIsMissing_IsNoMissingChain()
-    {
-        var service = new FakeS3Service();
-        await using var host = new S3BackupTargetTestHost(service);
-        var chain = new BackupChainAddress(Guid.NewGuid(), Guid.NewGuid());
-        service.Fault = _ => FakeS3Fault.Answer(404, "NoSuchBucket");
-
-        var exception = await Should.ThrowAsync<BackupTargetException>(
-            async () => await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token));
-        bool? isThere = null;
-
-        try
-        {
-            isThere = await BackupChainClose.CloseAsync(host.GetTarget(), chain, TimeProvider.System, Token);
-        }
-        catch (BackupTargetException)
-        {
-        }
-
-        (exception.Kind, isThere).ShouldBe((BackupTargetErrorKind.Unreachable, (bool?)null));
-    }
-
     // A target that makes a request again by itself answers for all of them: what the last one is refused for says nothing of the first one, which was carried
     // out.
     [TestMethod]
@@ -122,11 +95,7 @@ public sealed class BackupTargetContractTests
         requests.ShouldBe(2);
         (await writer.TryGetInfoAsync(key, Token)).ShouldNotBeNull();
 
-        await BackupTargetTestGap.RunAsync(BackupTargetTestGap.S3DeniedAfterLostAnswer, () =>
-        {
-            exception.Kind.ShouldBe(BackupTargetErrorKind.Unreachable);
-            return Task.CompletedTask;
-        });
+        exception.Kind.ShouldBe(BackupTargetErrorKind.Unreachable);
     }
 
     // What the conformance tests cannot bring about for a file system, where nobody else writes to the files of a chain.

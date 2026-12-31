@@ -10,18 +10,17 @@ namespace FulcrumFS.Backup;
 /// <b>A put is durable and visible when it returns,</b> and so is a deletion, so a flush has nothing to write. What it has to see to is the order: a request
 /// that got no answer may still be carried out, after a later one for the same key.</para>
 /// <para>
-/// <b>Nothing says when such a request is over.</b> The writer has given it up and closed its connection by then, and no service says for how long it still
-/// works on a request whose connection is gone. So it counts as in flight for <see cref="SettlingTime"/>, and whatever has to come after it waits for that: a
-/// flush, a commit, a deletion, and the next writer, to whom the lease is not given up before (see <see cref="S3Lease.GiveUpAsync"/>). Where every request was
-/// answered nothing waits.</para>
+/// <b>Nothing says when such a request is over.</b> The writer has given it up and closed its connection by then, so that nothing more of it arrives, but no
+/// service says for how long it still works on a request that had arrived. So it counts as in flight for <see cref="S3Lease.SettlingTime"/>, and whatever has to
+/// come after it waits for that: a flush, a commit, a deletion, and the next writer, in this process and in any other, to whom the lease is not given up (see
+/// <see cref="S3Lease"/>). Where every request was answered nothing waits.</para>
+/// <para>
+/// <b>A deletion has no condition,</b> and one that is sent by a writer that has lost its lease without knowing it could remove what the next one has put. So the
+/// lease is confirmed right before each request that deletes something, which costs a write of the lease unless the last one is less than two seconds old.</para>
 /// </remarks>
 internal sealed class S3BackupChainWriter : BackupChainWriter
 {
-    /// <summary>
-    /// How long a request that was not answered counts as in flight after it was given up. It is the lease period, for which everybody else waits as well when
-    /// a writer has ended in the middle of its requests.
-    /// </summary>
-    public static readonly TimeSpan SettlingTime = S3Lease.Period;
+    private const string OnlyLeaseIsLeft = "The chain itself had been deleted before, and only the object of its lease is left.";
 
     private readonly S3BackupStore _store;
     private readonly S3ChainObjects _objects;
@@ -39,7 +38,11 @@ internal sealed class S3BackupChainWriter : BackupChainWriter
     private long _flushedPutCount;
     private long? _lastUnansweredAt;
 
+    // The next writer ends it (see S3Lease), if it finds that this one has not given the lease up.
+    private bool _hasOpenUpload;
+
     private volatile bool _isClosed;
+    private volatile bool _isContentRemoved;
     private volatile bool _isChainRemoved;
 
     /// <summary>
@@ -172,42 +175,62 @@ internal sealed class S3BackupChainWriter : BackupChainWriter
             await WaitUntilSettledAsync(ct).ConfigureAwait(false);
 
             int prefixLength = _objects.GetObjectKey(string.Empty).Length;
-            var failures = new List<BackupDeleteFailure>();
+            var failures = await _store.DeleteAsync(_user, [.. keys.Select(_objects.GetObjectKey)], ct).ConfigureAwait(false);
 
-            foreach (string[] batch in keys.Select(_objects.GetObjectKey).Chunk(S3BackupStore.MaxKeysPerDeletion))
-            {
-                foreach (var failure in await _store.DeleteAsync(_user, batch, ct).ConfigureAwait(false))
-                    failures.Add(failure with { Key = failure.Key[prefixLength..] });
-            }
-
-            return failures;
+            return (IReadOnlyList<BackupDeleteFailure>)[.. failures.Select(f => f with { Key = f.Key[prefixLength..] })];
         }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// If it fails, the kind is that of the request that failed, and the message says what of the chain is gone by then.
+    /// </remarks>
     public override async ValueTask DeleteChainAsync(CancellationToken cancellationToken)
     {
-        await RunWriteAsync(async ct =>
+        string? progress = _isContentRemoved ? OnlyLeaseIsLeft : null;
+
+        try
         {
-            ThrowIfPutIsNotFlushed();
+            await RunWriteAsync(async ct =>
+            {
+                ThrowIfPutIsNotFlushed();
 
-            // Made again after its answer was lost. The chain may be another writer's by now.
-            if (_isChainRemoved)
+                // Made again after its answer was lost. The chain may be another writer's by now.
+                if (_isChainRemoved)
+                    return true;
+
+                // The same goes for what comes before the last step, once that was reached.
+                if (!_isContentRemoved)
+                {
+                    await WaitUntilSettledAsync(ct).ConfigureAwait(false);
+                    await _objects.DeleteContentAsync(count => progress = $"{count} object(s) of the chain had been deleted before.", ct).ConfigureAwait(false);
+                    await WaitUntilSettledAsync(ct).ConfigureAwait(false);
+
+                    string infoObjectKey = _objects.GetObjectKey(BackupChainLayout.ChainInfoFileKey);
+
+                    foreach (var failure in await _store.DeleteAsync(_user, [infoObjectKey], ct).ConfigureAwait(false))
+                        throw failure.Exception;
+
+                    _isContentRemoved = true;
+                    progress = OnlyLeaseIsLeft;
+                }
+
+                await WaitUntilSettledAsync(ct).ConfigureAwait(false);
+                await _lease.RemoveAsync(_user, ct).ConfigureAwait(false);
+                _isChainRemoved = true;
+
                 return true;
-
-            await WaitUntilSettledAsync(ct).ConfigureAwait(false);
-            await _objects.DeleteContentAsync(ct).ConfigureAwait(false);
-            await WaitUntilSettledAsync(ct).ConfigureAwait(false);
-
-            foreach (var failure in await _store.DeleteAsync(_user, [_objects.GetObjectKey(BackupChainLayout.ChainInfoFileKey)], ct).ConfigureAwait(false))
-                throw failure.Exception;
-
-            await WaitUntilSettledAsync(ct).ConfigureAwait(false);
-            await _lease.RemoveAsync(_user, ct).ConfigureAwait(false);
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (BackupTargetException ex) when (_isContentRemoved && ex.Kind is BackupTargetErrorKind.LeaseLost)
+        {
+            // Nothing of the chain is left, and whatever is there of a lease is another writer's or runs out.
             _isChainRemoved = true;
-
-            return true;
-        }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (BackupTargetException ex) when (progress is not null)
+        {
+            throw new BackupTargetException(ex.Kind, $"{ex.Message} {progress}", ex) { RetryAfter = ex.RetryAfter };
+        }
     }
 
     /// <inheritdoc/>
@@ -221,7 +244,7 @@ internal sealed class S3BackupChainWriter : BackupChainWriter
                 return;
 
             _isClosed = true;
-            canRequestsBeInFlight = _runningWrites > 0 || GetTimeUntilSettled() > TimeSpan.Zero;
+            canRequestsBeInFlight = _runningWrites > 0 || _hasOpenUpload || GetTimeUntilSettled() > TimeSpan.Zero;
         }
 
         await _closed.CancelAsync().ConfigureAwait(false);
@@ -311,7 +334,7 @@ internal sealed class S3BackupChainWriter : BackupChainWriter
     // Under the lock.
     private TimeSpan GetTimeUntilSettled()
     {
-        return _lastUnansweredAt is { } lastUnansweredAt ? SettlingTime - _timeProvider.GetElapsedTime(lastUnansweredAt) : TimeSpan.Zero;
+        return _lastUnansweredAt is { } lastUnansweredAt ? S3Lease.SettlingTime - _timeProvider.GetElapsedTime(lastUnansweredAt) : TimeSpan.Zero;
     }
 
     private void ThrowIfPutIsNotFlushed()
@@ -325,7 +348,7 @@ internal sealed class S3BackupChainWriter : BackupChainWriter
 
     private void ThrowIfChainRemoved()
     {
-        if (_isChainRemoved)
+        if (_isChainRemoved || _lease.IsRemoved)
             throw new InvalidOperationException("The chain was removed through this writer, which can only be disposed.");
     }
 
@@ -340,10 +363,18 @@ internal sealed class S3BackupChainWriter : BackupChainWriter
                 writer._lease.ThrowIfLost();
         }
 
+        public override Task ConfirmAsync(CancellationToken cancellationToken) => writer._lease.ConfirmAsync(cancellationToken);
+
         public override void NoteUnansweredWrite()
         {
             lock (writer._sync)
                 writer._lastUnansweredAt = writer._timeProvider.GetTimestamp();
+        }
+
+        public override void NoteOpenUpload()
+        {
+            lock (writer._sync)
+                writer._hasOpenUpload = true;
         }
     }
 }

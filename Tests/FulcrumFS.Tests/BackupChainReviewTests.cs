@@ -514,7 +514,6 @@ public sealed class BackupChainReviewTests
 
     // The same on an S3-style target, whose listing asks for each chain.info: a key that has no right to one chain.
     [TestMethod]
-    [Ignore("Waits for the fix round of the S3-style backup target.")]
     public async Task Finding_List_ChainThatAServiceDeniesTheLookAt_IsGivenWithTheFailure_AndTheOthersAreRead()
     {
         var service = new FakeS3Service();
@@ -530,9 +529,8 @@ public sealed class BackupChainReviewTests
     }
 
     // The worker of a repository's target takes "no such chain" for closed, and the chain is not reported as left open. A bucket that is not there, as after a
-    // mistake in the configuration, says the same.
+    // mistake in the configuration, must not say the same.
     [TestMethod]
-    [Ignore("Waits for the fix round of the S3-style backup target.")]
     public async Task Finding_WorkerClose_OnABucketThatIsNotThere_IsNotDone()
     {
         await using var h = await CreateAsync();
@@ -613,7 +611,7 @@ public sealed class BackupChainReviewTests
         (await ListOneAsync(target)).ClosedAt.ShouldBe(new DateTimeOffset(_now.AddHours(1)));
     }
 
-    // A bucket that is gone says NotFound, as a manifest that is gone does, and the close goes on without a time. That does no harm: its commit needs the bucket too.
+    // A bucket that is gone is not taken for a manifest that is gone, with which the close would go on without a time.
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
@@ -641,7 +639,7 @@ public sealed class BackupChainReviewTests
 
         var clock = new ManualTimeProvider(_now.AddHours(1));
         var chain = new BackupChainAddress(info.RepositoryId, info.ChainId);
-        await FileSystemBackupTestChain.ShouldFailAsync(BackupTargetErrorKind.NotFound, () => BackupChainClose.CloseAsync(target, chain, clock, Token));
+        await FileSystemBackupTestChain.ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => BackupChainClose.CloseAsync(target, chain, clock, Token));
 
         isGone.ShouldBeTrue();
         service.Fault = null;

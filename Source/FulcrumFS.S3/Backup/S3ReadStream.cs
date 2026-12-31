@@ -104,7 +104,7 @@ internal sealed class S3ReadStream(string key, GetObjectResponse response, long 
 
         // The client compares the checksum of a whole object at its end, and throws an exception of its own if it is not the one that the service gave.
         if (exception is AmazonClientException)
-            failure = failure with { Kind = BackupTargetErrorKind.Mismatch };
+            failure = failure with { Kind = BackupTargetErrorKind.Mismatch, Reason = null };
 
         mapped = failure.CreateException($"The reading of '{key}'", exception);
         return true;

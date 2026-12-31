@@ -1935,7 +1935,7 @@ public abstract class BackupTargetConformanceTests
                 }
             }
 
-            await host.WaitAsync(writer.FlushAsync(Token).AsTask());
+            await host.WaitAsync(writer, writer.FlushAsync(Token).AsTask());
 
             // Whatever became of it is so for good.
             byte[]? before = await TryReadAsync(writer, key);
@@ -2538,7 +2538,7 @@ public abstract class BackupTargetConformanceTests
 
         try
         {
-            await host.WaitAsync(MakeAsync(writer, call, key, Token));
+            await host.WaitAsync(writer, MakeAsync(writer, call, key, Token));
         }
         catch (BackupTargetException ex) when (call is BackupTargetTestCall.Commit && ex.Kind is BackupTargetErrorKind.Conflict)
         {
@@ -2546,7 +2546,7 @@ public abstract class BackupTargetConformanceTests
             (await ReadAsync(writer, key)).ShouldBe([2, 2]);
         }
 
-        await host.WaitAsync(writer.FlushAsync(Token).AsTask());
+        await host.WaitAsync(writer, writer.FlushAsync(Token).AsTask());
         await ShouldBeMadeAsync();
 
         // And nothing comes after that.
@@ -2574,7 +2574,7 @@ public abstract class BackupTargetConformanceTests
     {
         try
         {
-            await host.WaitAsync(writer.FlushAsync(Token).AsTask());
+            await host.WaitAsync(writer, writer.FlushAsync(Token).AsTask());
             return true;
         }
         catch (BackupTargetException)

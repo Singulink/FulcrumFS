@@ -82,9 +82,9 @@ internal abstract class BackupTargetTestHost : IAsyncDisposable
     // Has what is still on its way of calls whose answer was lost arrive now, whether or not the target has given it up.
     public virtual void DeliverLateRequests() => throw new NotSupportedException();
 
-    // Waits for the end of a call. A target can have it wait until nothing is on its way any more, for which the host has the time go by and, on the way, what is
-    // late arrive.
-    public virtual Task WaitAsync(Task call) => call;
+    // Waits for the end of a call of a writer. A target can have it wait until nothing is on its way any more, for which the host has the time go by and, on the
+    // way, what is late arrive.
+    public virtual Task WaitAsync(BackupChainWriter writer, Task call) => call;
 
     // Has the next such call for a key not come to its end once it was carried out, until it is cancelled. The result completes when it was carried out.
     public virtual Task HoldAnswer(BackupChainAddress chain, BackupTargetTestCall call, string key) => throw new NotSupportedException();

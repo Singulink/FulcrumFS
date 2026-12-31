@@ -14,6 +14,10 @@ public sealed class S3BackupTargetTests : S3BackupTargetTestHarness
 
     // --- Construction ---
 
+    // AWS documents that the completion of an upload can take several minutes. The tests set times of their own.
+    [TestMethod]
+    public void ACompletion_HasTenMinutes() => S3BackupSettings.Default.CompletionTimeout.ShouldBe(TimeSpan.FromMinutes(10));
+
     [TestMethod]
     [DataRow(null, "")]
     [DataRow("", "")]
@@ -70,21 +74,31 @@ public sealed class S3BackupTargetTests : S3BackupTargetTestHarness
     [DataRow(412, "", BackupTargetErrorKind.Conflict, 1)]
     [DataRow(409, "ConditionalRequestConflict", BackupTargetErrorKind.Unreachable, MaxAttempts)]
     [DataRow(409, "OperationAborted", BackupTargetErrorKind.Unreachable, MaxAttempts)]
+    [DataRow(409, "", BackupTargetErrorKind.Unreachable, MaxAttempts)]
+    [DataRow(409, "ObjectLockedByBucketPolicy", BackupTargetErrorKind.Refused, 1)]
+    [DataRow(409, "InvalidBucketState", BackupTargetErrorKind.Refused, 1)]
+    [DataRow(409, "SomethingElse", BackupTargetErrorKind.Refused, 1)]
     [DataRow(429, "TooManyRequests", BackupTargetErrorKind.Unreachable, MaxAttempts)]
     [DataRow(429, "", BackupTargetErrorKind.Unreachable, MaxAttempts)]
     [DataRow(503, "SlowDown", BackupTargetErrorKind.Unreachable, MaxAttempts)]
     [DataRow(503, "ServiceUnavailable", BackupTargetErrorKind.Unreachable, MaxAttempts)]
+    [DataRow(503, "", BackupTargetErrorKind.Unreachable, MaxAttempts)]
     [DataRow(500, "InternalError", BackupTargetErrorKind.Unreachable, MaxAttempts)]
     [DataRow(502, "", BackupTargetErrorKind.Unreachable, MaxAttempts)]
     [DataRow(504, "", BackupTargetErrorKind.Unreachable, MaxAttempts)]
     [DataRow(408, "", BackupTargetErrorKind.Unreachable, MaxAttempts)]
     [DataRow(400, "RequestTimeout", BackupTargetErrorKind.Unreachable, MaxAttempts)]
     [DataRow(400, "IncompleteBody", BackupTargetErrorKind.Unreachable, MaxAttempts)]
+    [DataRow(400, "ClientDisconnect", BackupTargetErrorKind.Unreachable, MaxAttempts)]
+    [DataRow(301, "PermanentRedirect", BackupTargetErrorKind.Refused, 1)]
+    [DataRow(400, "AuthorizationHeaderMalformed", BackupTargetErrorKind.Refused, 1)]
+    [DataRow(400, "TokenRefreshRequired", BackupTargetErrorKind.AccessDenied, 1)]
+    [DataRow(403, "RequestTimeTooSkewed", BackupTargetErrorKind.AccessDenied, MaxAttempts)]
     [DataRow(403, "AccessDenied", BackupTargetErrorKind.AccessDenied, 1)]
     [DataRow(403, "SignatureDoesNotMatch", BackupTargetErrorKind.AccessDenied, 1)]
     [DataRow(400, "ExpiredToken", BackupTargetErrorKind.AccessDenied, 1)]
     [DataRow(401, "", BackupTargetErrorKind.AccessDenied, 1)]
-    [DataRow(404, "NoSuchBucket", BackupTargetErrorKind.NotFound, 1)]
+    [DataRow(404, "NoSuchBucket", BackupTargetErrorKind.Unreachable, 1)]
     [DataRow(507, "", BackupTargetErrorKind.OutOfSpace, 1)]
     [DataRow(403, "QuotaExceeded", BackupTargetErrorKind.OutOfSpace, 1)]
     [DataRow(403, "ObjectLockedByBucketPolicy", BackupTargetErrorKind.Refused, 1)]
@@ -92,6 +106,9 @@ public sealed class S3BackupTargetTests : S3BackupTargetTestHarness
     [DataRow(405, "MethodNotAllowed", BackupTargetErrorKind.Refused, 1)]
     [DataRow(400, "BadDigest", BackupTargetErrorKind.Mismatch, 1)]
     [DataRow(501, "NotImplemented", BackupTargetErrorKind.Unsupported, 1)]
+    [DataRow(400, "KeyTooLongError", BackupTargetErrorKind.Unsupported, 1)]
+    [DataRow(400, "InvalidObjectName", BackupTargetErrorKind.Unsupported, 1)]
+    [DataRow(404, "", BackupTargetErrorKind.Unreachable, MaxAttempts)]
     public async Task AnAnswerWithAnError_HasItsKind_AndIsAskedForAgainOnlyIfThatCanHelp(int status, string code, BackupTargetErrorKind kind, int attempts)
     {
         var fault = FakeS3Fault.Answer(status, code);
@@ -114,6 +131,7 @@ public sealed class S3BackupTargetTests : S3BackupTargetTestHarness
     }
 
     [TestMethod]
+    [DataRow(301, BackupTargetErrorKind.Refused)]
     [DataRow(403, BackupTargetErrorKind.AccessDenied)]
     [DataRow(503, BackupTargetErrorKind.Unreachable)]
     public async Task ALookUp_HasNoCodeInItsAnswer_AndGoesByTheStatus(int status, BackupTargetErrorKind kind)
@@ -123,6 +141,41 @@ public sealed class S3BackupTargetTests : S3BackupTargetTestHarness
 
         Service.Fault = _ => FakeS3Fault.Answer(status, string.Empty);
         await ShouldFailAsync(kind, async () => await reader.TryGetInfoAsync(NewKey(), Token));
+    }
+
+    [TestMethod]
+    [DataRow(301, "PermanentRedirect", "in another region")]
+    [DataRow(403, "RequestTimeTooSkewed", "the clock of this machine")]
+    [DataRow(404, "NoSuchBucket", "the bucket is not there")]
+    public async Task AFailureOfTheSetup_IsSaidInWords(int status, string code, string reason)
+    {
+        await using var reader = await Host.GetTarget().OpenReaderAsync(Chain, Token);
+        Service.Fault = _ => FakeS3Fault.Answer(status, code);
+        (await Should.ThrowAsync<BackupTargetException>(async () => await ListAsync(reader, string.Empty))).Message.ShouldContain(reason);
+    }
+
+    // The client of the SDK takes the time from the answer, and signs what it sends next with it.
+    [TestMethod]
+    public async Task ARequestThatIsRefusedBecauseTheClockIsWrong_IsMadeAgainWithTheTimeOfTheService()
+    {
+        // The client remembers the difference for the name of the service.
+        var target = new S3BackupTarget(FakeS3Service.BucketName, "x", new BasicAWSCredentials("key", "secret"), config =>
+        {
+            Service.Configure(config);
+            config.ServiceURL = "http://s3-with-another-time.test";
+        }, Host.Settings);
+
+        var serviceTime = DateTimeOffset.UtcNow.AddHours(2);
+        FailFirst(FakeS3Operation.List, FakeS3Fault.Answer(403, "RequestTimeTooSkewed") with { Date = serviceTime });
+        await using var reader = await target.OpenReaderAsync(Chain, Token);
+        (await ListAsync(reader, string.Empty)).ShouldBeEmpty();
+
+        var times = Service.Requests.Select(r => DateTimeOffset.ParseExact(
+            r.Headers["x-amz-date"], "yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal)).ToArray();
+
+        times.Length.ShouldBe(2);
+        times[0].ShouldBeLessThan(serviceTime.AddHours(-1));
+        times[1].ShouldBeGreaterThan(serviceTime.AddHours(-1));
     }
 
     [TestMethod]
@@ -255,7 +308,9 @@ public sealed class S3BackupTargetTests : S3BackupTargetTestHarness
     [TestMethod]
     public async Task Put_OfMoreThanTenThousandParts_HasLongerOnes()
     {
+        // With parts as long as a real service wants them this would take 50 GiB.
         Host.Settings = Host.Settings with { PartLength = 100 };
+        Service.MinPartLength = 0;
         string key = NewKey();
         byte[] content = RandomContent(1_500_000);
 
@@ -449,7 +504,10 @@ public sealed class S3BackupTargetTests : S3BackupTargetTestHarness
 
         // The chain is not removed while something of it cannot be.
         await writer.FlushAsync(Token);
-        await ShouldFailAsync(BackupTargetErrorKind.AccessDenied, async () => await writer.DeleteChainAsync(Token));
+
+        // Nothing of it was deleted, and nothing is said to have been.
+        (await ShouldFailAsync(BackupTargetErrorKind.AccessDenied, async () => await writer.DeleteChainAsync(Token)))
+            .Message.ShouldNotContain("had been deleted before");
         GetContent(BackupChainLayout.ChainInfoFileKey).ShouldNotBeNull();
 
         Service.DeleteError = null;
@@ -472,8 +530,43 @@ public sealed class S3BackupTargetTests : S3BackupTargetTestHarness
 
         Service.Keys.ShouldBeEmpty();
         string[][] batches = [.. Service.Requests.Where(r => r.Operation is FakeS3Operation.Delete).Select(r => r.KeysToDelete)];
-        batches[^2].ShouldBe([Host.GetObjectKey(Chain, BackupChainLayout.ChainInfoFileKey)]);
+        batches[^4].ShouldBe([Host.GetObjectKey(Chain, BackupChainLayout.ChainInfoFileKey)]);
+
+        // One that must fail and one that must not show whether the service goes by the condition of the last one.
+        batches[^3].ShouldHaveSingleItem().ShouldNotBe(LeaseObjectKey);
+        batches[^2].ShouldBe(batches[^3]);
         batches[^1].ShouldBe([LeaseObjectKey]);
+    }
+
+    // What the service says of one key holds for that key, unless the service may have deleted it before.
+    [TestMethod]
+    public async Task Delete_OfAKeyWhoseOutcomeWasOpen_LeavesItOpen_AndNotThatOfTheOthers()
+    {
+        await using var writer = await CreateChainAsync();
+        string[] keys = [NewKey(), NewKey()];
+        var asked = new HashSet<string>();
+        Service.DeleteError = key => key == Host.GetObjectKey(Chain, keys[0]) && asked.Add(key) ? "InternalError" : "AccessDenied";
+
+        (await writer.DeleteAsync(keys, Token)).ToDictionary(f => f.Key, f => f.Exception.Kind).ShouldBe(
+            new Dictionary<string, BackupTargetErrorKind> { [keys[0]] = BackupTargetErrorKind.Unreachable, [keys[1]] = BackupTargetErrorKind.AccessDenied },
+            ignoreOrder: true);
+    }
+
+    // A service can refuse a request with this header before the content is sent, and the client sees the answer (see S3BackupTargetReview3Tests). The runtime
+    // would send one for an empty object again by itself (see S3BackupTargetReview2Tests).
+    [TestMethod]
+    public async Task Writes_WaitToBeAskedForTheirContent_UnlessItIsEmpty()
+    {
+        string emptyKey = NewKey();
+        await using var writer = await CreateChainAsync();
+        await writer.PutAsync(emptyKey, Content(), Token);
+        await writer.PutAsync(NewKey(), Content(RandomContent(Host.PartLength + 1)), Token);
+
+        GetRequests(FakeS3Operation.Put, emptyKey).ShouldHaveSingleItem().Headers.ShouldNotContainKey("Expect");
+        FakeS3Request[] others = [.. Service.Requests.Where(r => r.Body.Length > 0 && r.Operation is FakeS3Operation.Put or FakeS3Operation.UploadPart)];
+        others.ShouldContain(r => r.Operation == FakeS3Operation.Put);
+        others.Count(r => r.Operation == FakeS3Operation.UploadPart).ShouldBeGreaterThan(2);
+        others.ShouldAllBe(r => r.Headers["Expect"] == "100-continue");
     }
 
     // --- Pacing ---

@@ -13,27 +13,28 @@ public sealed class S3BackupTargetLeaseReviewTests : S3BackupTargetTestHarness
     public async Task Lease_IsCountedFromBeforeTheRequestThatRenewedIt()
     {
         await using var writer = await CreateChainAsync();
-        Service.CarryOutAfter = r => IsLeasePut(r) ? Later(8) : null;
+        Service.CarryOutAfter = r => IsLeasePut(r) ? Later(4) : null;
 
         await RunUntilRenewalAsync(writer);
-        Host.Time.Advance(8 * _second);
+        Host.Time.Advance(4 * _second);
         await WaitForRestAsync(writer);
 
-        // Renewed at 20 with an answer at 28, so it is lost at 60 and not at 68. No request after that one is answered.
+        // Renewed at 20 with an answer at 24, so it is lost at 60 and not at 64. No request after that one is answered.
         Service.CarryOutAfter = r => IsLeasePut(r) ? new TaskCompletionSource().Task : null;
-        await StepAsync(writer, 31);
+        await StepAsync(writer, 35);
         writer.LeaseLost.IsCancellationRequested.ShouldBeFalse();
         await StepAsync(writer, 1);
         await RepoOwnerTestHarness.WaitUntilAsync(() => writer.LeaseLost.IsCancellationRequested);
     }
 
-    // Given up at 30, carried out by the service at 31, repeated at 32: the tag is not the one that the holder knows, and the content is its own.
+    // Given up at 25, carried out by the service at 26, looked at at 27: the tag is not the one that the holder knows, and the content is its own. So that was the
+    // renewal, and the next one is due 20 seconds after it began, at 40.
     [TestMethod]
     public async Task Renewal_CarriedOutAfterItWasGivenUp_BeforeTheNextRequest_KeepsTheLease()
     {
         await using var writer = await CreateChainAsync();
         int before = LeasePuts;
-        Service.CarryOutAfter = r => IsLeasePut(r) && LeasePuts == before + 1 ? Later(11) : null;
+        Service.CarryOutAfter = r => IsLeasePut(r) && LeasePuts == before + 1 ? Later(6) : null;
 
         await RunUntilRenewalAsync(writer);
         byte[] old = GetContent(S3ChainObjects.LeaseKey)!;
@@ -44,12 +45,15 @@ public sealed class S3BackupTargetLeaseReviewTests : S3BackupTargetTestHarness
         Host.Time.Advance(_second);
         await WaitForRestAsync(writer);
 
-        // The one that was given up, the one whose condition failed, and the one after the reading.
-        LeasePuts.ShouldBe(before + 3);
+        LeasePuts.ShouldBe(before + 1);
+        await StepAsync(writer, 12);
+        LeasePuts.ShouldBe(before + 1);
+        await StepAsync(writer, 1);
+        LeasePuts.ShouldBe(before + 2);
         await ShouldBeHeldAndKeptAsync(writer);
     }
 
-    // Given up at 30, repeated and answered at 32, and only then carried out: its condition does not hold any more.
+    // Given up at 25, repeated and answered at 27, and carried out at 35: its condition does not hold any more.
     [TestMethod]
     public async Task Renewal_CarriedOutAfterTheOneThatFollowedIt_ChangesNothing()
     {
@@ -65,7 +69,7 @@ public sealed class S3BackupTargetLeaseReviewTests : S3BackupTargetTestHarness
         LeasePuts.ShouldBe(before + 2);
         byte[] lease = GetContent(S3ChainObjects.LeaseKey)!;
 
-        Host.Time.Advance(3 * _second);
+        Host.Time.Advance(8 * _second);
         await Task.Delay(100, Token);
         GetContent(S3ChainObjects.LeaseKey).ShouldBe(lease);
         await ShouldBeHeldAndKeptAsync(writer);
@@ -102,10 +106,14 @@ public sealed class S3BackupTargetLeaseReviewTests : S3BackupTargetTestHarness
         await ShouldBeHeldAndKeptAsync(next);
     }
 
-    // Each write of the lease takes that long until its answer comes, and the service carries it out then.
+    // Each write of the lease takes that long until its answer comes, and the service carries it out then. The first row is within the 5 seconds that a renewal
+    // has. In the others each is given up, and is found to have been carried out when the lease is looked at before the second attempt, at 27, or the third, at 34.
     [TestMethod]
-    [DataRow(9)]
-    public async Task Lease_OnAServiceThatIsSlowAllTheTime_IsKept_WithinTheTimeOfARenewal(int seconds)
+    [DataRow(4)]
+    [DataRow(6)]
+    [DataRow(11)]
+    [DataRow(13)]
+    public async Task Lease_OnAServiceThatIsSlowAllTheTime_IsKept_IfARenewalIsCarriedOutBeforeTheLastAttempt(int seconds)
     {
         await using var writer = await CreateChainAsync();
         Service.CarryOutAfter = r => IsLeasePut(r) ? Later(seconds) : null;
@@ -113,26 +121,32 @@ public sealed class S3BackupTargetLeaseReviewTests : S3BackupTargetTestHarness
         writer.LeaseLost.IsCancellationRequested.ShouldBeFalse();
     }
 
-    // The price of the 10 seconds that a renewal has, which leave the time for a second one after a request that is never answered: a service that takes longer
-    // for every write of the lease has none of them count. The first is given up at 30 and the second, which begins at 32, at 40, where the lease ends.
+    // The price of the 5 seconds that a renewal has, which leave the time for two more after a request that is never answered: a service that takes 15 seconds or
+    // longer for every write of the lease has none of them count. They are given up at 25, 32 and 39, nothing was carried out when the lease was looked at for the
+    // last time, at 34, and at 40 it ends.
     [TestMethod]
-    [DataRow(11)]
     [DataRow(15)]
     [DataRow(19)]
-    public async Task Lease_OnAServiceThatIsSlowAllTheTime_IsLostAtTheEndOfItsTime_BeyondTheTimeOfARenewal(int seconds)
+    [DataRow(30)]
+    public async Task Lease_OnAServiceThatIsSlowAllTheTime_IsLostAtTheEndOfItsTime_IfNoRenewalIsCarriedOutBeforeTheLastAttempt(int seconds)
     {
         await using var writer = await CreateChainAsync();
         int before = LeasePuts;
+
+        // Somebody watches it from the start.
+        await ShouldFailAsync(BackupTargetErrorKind.LeaseHeld, async () => await OpenAsync());
         Service.CarryOutAfter = r => IsLeasePut(r) ? Later(seconds) : null;
 
         await StepAsync(writer, 39);
-        LeasePuts.ShouldBe(before + 2);
+        LeasePuts.ShouldBe(before + 3);
         writer.LeaseLost.IsCancellationRequested.ShouldBeFalse();
         await StepAsync(writer, 1);
         await RepoOwnerTestHarness.WaitUntilAsync(() => writer.LeaseLost.IsCancellationRequested);
-        LeasePuts.ShouldBe(before + 2);
+        LeasePuts.ShouldBe(before + 3);
 
-        // Nobody else can have it yet.
+        // Nobody else can have it yet, and not before 100 seconds are over.
+        await ShouldFailAsync(BackupTargetErrorKind.LeaseHeld, async () => await OpenAsync());
+        Host.Time.Advance(59 * _second);
         await ShouldFailAsync(BackupTargetErrorKind.LeaseHeld, async () => await OpenAsync());
     }
 
@@ -157,8 +171,18 @@ public sealed class S3BackupTargetLeaseReviewTests : S3BackupTargetTestHarness
     [TestMethod]
     public void Validity_LeavesTimeForTheRequestsThatAreUnderWay()
     {
-        (S3Lease.Period, S3Lease.RenewalInterval, S3Lease.Validity).ShouldBe((60 * _second, 20 * _second, 40 * _second));
-        (S3Lease.Period - S3Lease.Validity).ShouldBeGreaterThanOrEqualTo(20 * _second);
+        (S3Lease.Period, S3Lease.RenewalInterval, S3Lease.Validity).ShouldBe((100 * _second, 20 * _second, 40 * _second));
+        (S3Lease.Period - S3Lease.Validity).ShouldBeGreaterThanOrEqualTo(60 * _second);
+        S3Lease.SettlingTime.ShouldBe(60 * _second);
+    }
+
+    // A renewal that is never answered must leave the time for others: three of them end before the lease does.
+    [TestMethod]
+    public void Validity_LeavesTimeForThreeRenewals()
+    {
+        (S3Lease.RenewalTimeout, S3Lease.RenewalRetryDelay).ShouldBe((5 * _second, 2 * _second));
+        (S3Lease.RenewalInterval + (3 * S3Lease.RenewalTimeout) + (2 * S3Lease.RenewalRetryDelay)).ShouldBe(39 * _second);
+        S3Lease.Validity.ShouldBeGreaterThan(39 * _second);
     }
 
     private int LeasePuts => GetRequests(FakeS3Operation.Put, S3ChainObjects.LeaseKey).Length;

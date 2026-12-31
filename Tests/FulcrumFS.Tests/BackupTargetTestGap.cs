@@ -10,41 +10,13 @@ namespace FulcrumFS;
 // is one among many that are skipped, and nobody would miss it.
 internal sealed partial class BackupTargetTestGap(Type testClass, string testName, string? row, string failure, string waitsFor)
 {
-    // Everything that is asked of a missing bucket, and what each answers in place of an Unreachable.
-    private const string FailureOfMissingBucket =
-        """["the listing of all chains: NotFound", "the listing of the chains of a repository: NotFound", "opening the writer (CreateIfMissing): NotFound",""" +
-        """ "opening the writer (Existing): NotFound", "looking for chain.info: nothing", "looking for a file: nothing", "reading: NotFound",""" +
-        """ "listing: NotFound"]""";
-
-    public static readonly BackupTargetTestGap S3MissingBucket = new(
-        typeof(S3BackupTargetConformanceTests),
-        nameof(BackupTargetConformanceTests.Target_ThatIsMissing_IsUnreachable_AndNeverLooksLikeOneThatHoldsNothing),
-        null,
-        FailureOfMissingBucket,
-        "the fix round of the S3-style target: a bucket that is missing is to be Unreachable");
-
-    // Only a real service has a limit.
-    public static readonly BackupTargetTestGap S3LongKey = new(
-        typeof(S3BackupTargetServiceConformanceTests),
-        nameof(BackupTargetConformanceTests.Key_WhoseNameIsLong_IsKept_OrIsUnsupportedAtTheFlushAtTheLatest),
-        null,
-        "should be BackupTargetErrorKind.Unsupported but was BackupTargetErrorKind.Refused",
-        "the fix round of the S3-style target: a key that is too long for the service (KeyTooLongError) is to be Unsupported");
-
-    public static readonly BackupTargetTestGap S3DeniedAfterLostAnswer = new(
-        typeof(BackupTargetContractTests),
-        nameof(BackupTargetContractTests.S3Write_ThatIsDeniedAfterALostAnswer_SaysThatItsOutcomeIsNotKnown),
-        null,
-        "should be BackupTargetErrorKind.Unreachable but was BackupTargetErrorKind.AccessDenied",
-        "the fix round of the S3-style target: a request that is made again is not to hide that the one before it had no answer");
-
     private static readonly BackupTargetTestGap[] _refusedByAWriteOnceTarget =
     [
         ForApply("an alias that cannot be read", "DeleteKey x.alias", "an apply leaves an alias alone that it cannot read"),
     ];
 
     // Every mark that is in force.
-    public static IReadOnlyList<BackupTargetTestGap> All { get; } = [S3MissingBucket, S3LongKey, S3DeniedAfterLostAnswer, .. _refusedByAWriteOnceTarget];
+    public static IReadOnlyList<BackupTargetTestGap> All { get; } = [.. _refusedByAWriteOnceTarget];
 
     // For the row of WriteOnceTarget_IsAskedForNothingThatItRefuses of that name, or null.
     public static BackupTargetTestGap? FindForApply(string row) => Array.Find(_refusedByAWriteOnceTarget, g => g.Row == row);

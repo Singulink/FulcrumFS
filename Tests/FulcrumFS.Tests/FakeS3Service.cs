@@ -1,7 +1,9 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
@@ -13,10 +15,12 @@ namespace FulcrumFS;
 
 // An S3-style service in memory, behind the HTTP client of the S3 SDK: what a target sends and what it makes of the answers goes through the SDK, as with a
 // real service. It has the requests that S3BackupTarget uses and nothing else, one bucket, conditional writes that are atomic, and listings that show what was
-// put before. It checks the hash and the checksum of what it is sent.
+// put before. It checks the hash and the checksum of whatever it is sent, and refuses an upload whose parts a real service would refuse. A conditional write
+// whose object is written by another request while it is under way is answered with 409, as AWS does it; without a Delay that is rare.
 //
 // What a test can do: Fault has a request fail in any way that a service or a network can (see FakeS3Fault), DeleteError has single keys of a deletion fail,
-// and IgnoresIfNoneMatch and IgnoresIfMatch make it a service that lacks conditional writes.
+// Delay has every request take time, and IgnoresIfNoneMatch and IgnoresIfMatch make it a service that lacks conditional writes, as IgnoresConditionsOfUploads
+// and IgnoresConditionsOfDeletions do for those requests alone.
 internal sealed class FakeS3Service : HttpMessageHandler
 {
     public const string BucketName = "bucket";
@@ -29,6 +33,7 @@ internal sealed class FakeS3Service : HttpMessageHandler
     private readonly List<FakeS3Request> _requests = [];
     private readonly List<Func<Answer>> _lateRequests = [];
     private readonly List<(Task Delay, CancellationToken CancellationToken)> _heldUp = [];
+    private int _conflictCount;
 
     // Asked for every request before it is carried out. Null lets it through.
     public Func<FakeS3Request, FakeS3Fault?>? Fault { get; set; }
@@ -46,12 +51,33 @@ internal sealed class FakeS3Service : HttpMessageHandler
         }
     }
 
+    // Told of every request that comes to be carried out, which waits for the task.
+    public Func<FakeS3Request, Task>? Arrived { get; set; }
+
     // Asked for every key of a deletion. A code is the error that the key fails with.
     public Func<string, string?>? DeleteError { get; set; }
+
+    // How long the service needs for a request, in which others go on.
+    public TimeSpan Delay { get; set; }
+
+    // The least length of the parts of an upload other than the last one.
+    public int MinPartLength { get; set; } = 5 * 1024 * 1024;
+
+    // The number of uploads that a page of their listing has at most.
+    public int UploadPageLength { get; set; } = 1000;
 
     public bool IgnoresIfNoneMatch { get; set; }
 
     public bool IgnoresIfMatch { get; set; }
+
+    // Goes by the conditions of a put, and ignores those of the completion of an upload.
+    public bool IgnoresConditionsOfUploads { get; set; }
+
+    // Deletes an object whatever tag it was given for it, as a service does that does not know conditional deletions.
+    public bool IgnoresConditionsOfDeletions { get; set; }
+
+    // Says that a page is not the last one, and gives nothing to ask for the next one with.
+    public bool GivesNoContinuationToken { get; set; }
 
     public bool IgnoresRanges { get; set; }
 
@@ -60,6 +86,15 @@ internal sealed class FakeS3Service : HttpMessageHandler
         get {
             lock (_sync)
                 return [.. _requests];
+        }
+    }
+
+    // The number of requests that the service itself has answered with a 409, without a fault.
+    public int ConflictCount
+    {
+        get {
+            lock (_sync)
+                return _conflictCount;
         }
     }
 
@@ -93,6 +128,19 @@ internal sealed class FakeS3Service : HttpMessageHandler
         config.ServiceURL = "http://s3.test";
         config.ForcePathStyle = true;
         config.HttpClientFactory = new ClientFactory(this);
+    }
+
+    public void RemoveObject(string key)
+    {
+        lock (_sync)
+            _objects.Remove(key);
+    }
+
+    // Carries a request out, for a fault that has it answered with something else, or later than that.
+    public HttpStatusCode Put(FakeS3Request request)
+    {
+        lock (_sync)
+            return CarryOut(request).Status;
     }
 
     public void RemoveUpload(string uploadId)
@@ -155,6 +203,10 @@ internal sealed class FakeS3Service : HttpMessageHandler
         {
             case FakeS3FaultKind.Answer:
                 answer = CreateError(fault.Status, fault.Code);
+
+                if (fault.Date is { } date)
+                    answer.Headers["Date"] = date.ToString("r", CultureInfo.InvariantCulture);
+
                 break;
 
             case FakeS3FaultKind.LostBefore:
@@ -165,6 +217,14 @@ internal sealed class FakeS3Service : HttpMessageHandler
                     CarryOut(call);
 
                 throw new HttpRequestException("The connection was closed by the test after the request was carried out.");
+
+            case FakeS3FaultKind.ResetAfter:
+                lock (_sync)
+                    CarryOut(call);
+
+                throw new HttpRequestException(
+                    "The connection was reset by the test after the request was carried out.",
+                    new IOException("The connection was reset.", new SocketException((int)SocketError.ConnectionReset)));
 
             case FakeS3FaultKind.Late:
                 lock (_sync)
@@ -180,13 +240,43 @@ internal sealed class FakeS3Service : HttpMessageHandler
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
                 throw new InvalidOperationException();
 
+            case FakeS3FaultKind.Slow:
+                // The service goes on whether or not the client still waits.
+                var slowAnswer = Task.Run(async () =>
+                {
+                    await Task.Delay(fault.Delay);
+
+                    lock (_sync)
+                        return CarryOut(call);
+                }, CancellationToken.None);
+
+                answer = await slowAnswer.WaitAsync(cancellationToken);
+                break;
+
             case FakeS3FaultKind.Hangs:
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
                 throw new InvalidOperationException();
 
             default:
+                StoredObject? objectAtStart;
+
                 lock (_sync)
-                    answer = CarryOut(call);
+                    objectAtStart = _objects.GetValueOrDefault(call.Key);
+
+                if (Arrived is { } arrived)
+                    await arrived(call).WaitAsync(cancellationToken);
+
+                if (Delay > TimeSpan.Zero)
+                    await Task.Delay(Delay, cancellationToken);
+
+                lock (_sync)
+                {
+                    bool isOvertaken = call.HasCondition && !ReferenceEquals(_objects.GetValueOrDefault(call.Key), objectAtStart);
+                    answer = isOvertaken ? CreateError(HttpStatusCode.Conflict, "ConditionalRequestConflict") : CarryOut(call);
+
+                    if (isOvertaken)
+                        _conflictCount++;
+                }
 
                 break;
         }
@@ -227,6 +317,7 @@ internal sealed class FakeS3Service : HttpMessageHandler
 
         var operation = (message.Method.Method, key) switch
         {
+            ("GET", "") when query.ContainsKey("uploads") => FakeS3Operation.ListUploads,
             ("GET", "") => FakeS3Operation.List,
             ("POST", "") when query.ContainsKey("delete") => FakeS3Operation.Delete,
             ("GET", _) => FakeS3Operation.Get,
@@ -284,11 +375,15 @@ internal sealed class FakeS3Service : HttpMessageHandler
             case FakeS3Operation.List:
                 return List(request.Query);
 
+            case FakeS3Operation.ListUploads:
+                return ListUploads(request.Query);
+
             case FakeS3Operation.Delete:
                 return Delete(request);
 
             case FakeS3Operation.StartUpload:
                 string uploadId = Guid.NewGuid().ToString("N");
+                request.Headers["x-amz-checksum-algorithm"].ShouldBe("CRC32C");
                 _uploads.Add(uploadId, new Upload(request.Key, GetMetadata(request)));
                 return CreateXml(new XElement(_namespace + "InitiateMultipartUploadResult", new XElement(_namespace + "UploadId", uploadId)));
 
@@ -298,6 +393,9 @@ internal sealed class FakeS3Service : HttpMessageHandler
 
                 if (FindDamage(request) is { } damage)
                     return damage;
+
+                if (request.Body.Length is 0)
+                    return CreateError(HttpStatusCode.BadRequest, "EntityTooSmall");
 
                 upload.Parts[int.Parse(request.Query["partNumber"], CultureInfo.InvariantCulture)] = request.Body;
                 return new(HttpStatusCode.OK, [], new() { ["ETag"] = CreateTag(request.Body) });
@@ -320,12 +418,39 @@ internal sealed class FakeS3Service : HttpMessageHandler
     private static Answer? FindDamage(FakeS3Request request)
     {
         // The target signs its content as a whole and gives its checksum.
-        request.Headers["x-amz-content-sha256"].ShouldBe(Convert.ToHexStringLower(SHA256.HashData(request.Body)));
-        byte[] checksum = Convert.FromBase64String(request.Headers["x-amz-checksum-crc32c"]);
+        CheckHash(request);
+        return request.Headers["x-amz-checksum-crc32c"] == GetChecksum(request.Body) ? null : CreateError(HttpStatusCode.BadRequest, "BadDigest");
+    }
 
-        return Convert.ToHexStringLower(checksum) == Crc32C.Compute(request.Body).ToString("x8", CultureInfo.InvariantCulture)
-            ? null
-            : CreateError(HttpStatusCode.BadRequest, "BadDigest");
+    private static void CheckHash(FakeS3Request request)
+    {
+        request.Headers["x-amz-content-sha256"].ShouldBe(Convert.ToHexStringLower(SHA256.HashData(request.Body)));
+    }
+
+    private static string GetChecksum(byte[] content) => FormatChecksum(Crc32C.Compute(content));
+
+    private static string FormatChecksum(uint checksum)
+    {
+        byte[] bytes = new byte[sizeof(uint)];
+        BinaryPrimitives.WriteUInt32BigEndian(bytes, checksum);
+
+        return Convert.ToBase64String(bytes);
+    }
+
+    // The checksum that the client gives with a deletion, which is not the one that the target uses.
+    private static uint ComputeCrc32(byte[] content)
+    {
+        uint checksum = uint.MaxValue;
+
+        foreach (byte value in content)
+        {
+            checksum ^= value;
+
+            for (int i = 0; i < 8; i++)
+                checksum = (checksum >> 1) ^ ((checksum & 1) is 0 ? 0 : 0xEDB88320);
+        }
+
+        return ~checksum;
     }
 
     private Answer? FindBrokenCondition(FakeS3Request request)
@@ -363,13 +488,30 @@ internal sealed class FakeS3Service : HttpMessageHandler
         if (!_uploads.TryGetValue(request.Query["uploadId"], out var upload))
             return CreateError(HttpStatusCode.NotFound, "NoSuchUpload");
 
-        if (FindBrokenCondition(request) is { } broken)
+        if (!IgnoresConditionsOfUploads && FindBrokenCondition(request) is { } broken)
             return broken;
 
+        CheckHash(request);
         var body = XElement.Parse(Encoding.UTF8.GetString(request.Body));
         var parts = body.Elements().Where(e => e.Name.LocalName is "Part").ToArray();
         parts.Select(p => int.Parse(GetValue(p, "PartNumber"), CultureInfo.InvariantCulture)).ShouldBe(upload.Parts.Keys);
         parts.Select(p => GetValue(p, "ETag")).ShouldBe(upload.Parts.Values.Select(CreateTag));
+
+        // The upload was started with checksums, so each part has to come with its own.
+        if (parts.Any(p => p.Elements().All(e => e.Name.LocalName is not "ChecksumCRC32C")))
+            return CreateError(HttpStatusCode.BadRequest, "InvalidRequest");
+
+        if (!parts.Select(p => GetValue(p, "ChecksumCRC32C")).SequenceEqual(upload.Parts.Values.Select(GetChecksum)))
+            return CreateError(HttpStatusCode.BadRequest, "InvalidPart");
+
+        int[] lengths = [.. upload.Parts.Values.Select(p => p.Length)];
+
+        if (lengths[..^1].Any(l => l < MinPartLength))
+            return CreateError(HttpStatusCode.BadRequest, "EntityTooSmall");
+
+        // R2 wants all parts but the last to have one length, and the last not to be longer.
+        if (lengths[..^1].Distinct().Count() > 1 || lengths[^1] > lengths[0])
+            return CreateError(HttpStatusCode.BadRequest, "InvalidPart");
 
         byte[] tags = [.. upload.Parts.Values.SelectMany(MD5.HashData)];
         string tag = $"\"{Convert.ToHexStringLower(MD5.HashData(tags))}-{upload.Parts.Count}\"";
@@ -420,7 +562,7 @@ internal sealed class FakeS3Service : HttpMessageHandler
 
         var result = new XElement(_namespace + "ListBucketResult", new XElement(_namespace + "IsTruncated", entries.Length > maxKeys ? "true" : "false"));
 
-        if (entries.Length > maxKeys)
+        if (entries.Length > maxKeys && !GivesNoContinuationToken)
             result.Add(new XElement(_namespace + "NextContinuationToken", entries[maxKeys - 1]));
 
         foreach (string entry in entries.Take(maxKeys))
@@ -442,15 +584,48 @@ internal sealed class FakeS3Service : HttpMessageHandler
         return CreateXml(result);
     }
 
+    private Answer ListUploads(IReadOnlyDictionary<string, string> query)
+    {
+        string prefix = query.GetValueOrDefault("prefix", string.Empty);
+        (string Key, string Id) marker = (query.GetValueOrDefault("key-marker", string.Empty), query.GetValueOrDefault("upload-id-marker", string.Empty));
+
+        (string Key, string Id)[] uploads = [.. _uploads
+            .Select(u => (u.Value.Key, Id: u.Key))
+            .Where(u => u.Key.StartsWith(prefix, StringComparison.Ordinal))
+            .OrderBy(u => u.Key, StringComparer.Ordinal).ThenBy(u => u.Id, StringComparer.Ordinal)
+            .Where(u => string.CompareOrdinal(u.Key, marker.Key) is var c && (c > 0 || (c is 0 && string.CompareOrdinal(u.Id, marker.Id) > 0)))
+            .Take(UploadPageLength + 1),];
+
+        bool isTruncated = uploads.Length > UploadPageLength;
+        var result = new XElement(_namespace + "ListMultipartUploadsResult", new XElement(_namespace + "IsTruncated", isTruncated ? "true" : "false"));
+
+        foreach (var (key, id) in uploads.Take(UploadPageLength))
+            result.Add(new XElement(_namespace + "Upload", new XElement(_namespace + "Key", key), new XElement(_namespace + "UploadId", id)));
+
+        if (isTruncated)
+        {
+            result.Add(
+                new XElement(_namespace + "NextKeyMarker", uploads[UploadPageLength - 1].Key),
+                new XElement(_namespace + "NextUploadIdMarker", uploads[UploadPageLength - 1].Id));
+        }
+
+        return CreateXml(result);
+    }
+
     private Answer Delete(FakeS3Request request)
     {
-        string[] keys = request.KeysToDelete;
-        keys.Length.ShouldBeInRange(1, 1000);
+        CheckHash(request);
+
+        if (request.Headers["x-amz-checksum-crc32"] != FormatChecksum(ComputeCrc32(request.Body)))
+            return CreateError(HttpStatusCode.BadRequest, "BadDigest");
+
+        var deletions = request.Deletions;
+        deletions.Length.ShouldBeInRange(1, 1000);
         var result = new XElement(_namespace + "DeleteResult");
 
-        foreach (string key in keys)
+        foreach (var (key, tag) in deletions)
         {
-            if (DeleteError?.Invoke(key) is { } code)
+            if ((DeleteError?.Invoke(key) ?? FindBrokenDeletion(key, tag)) is { } code)
             {
                 result.Add(new XElement(
                     _namespace + "Error",
@@ -465,6 +640,17 @@ internal sealed class FakeS3Service : HttpMessageHandler
         }
 
         return CreateXml(result);
+    }
+
+    private string? FindBrokenDeletion(string key, string? tag)
+    {
+        if (tag is null || IgnoresConditionsOfDeletions)
+            return null;
+
+        if (!_objects.TryGetValue(key, out var stored))
+            return "NoSuchKey";
+
+        return stored.Tag == tag ? null : "PreconditionFailed";
     }
 
     private sealed record StoredObject(byte[] Content, string Tag, Dictionary<string, string> Metadata, string? Checksum);
@@ -529,6 +715,7 @@ internal enum FakeS3Operation
     UploadPart,
     CompleteUpload,
     AbortUpload,
+    ListUploads,
 }
 
 internal sealed record FakeS3Request(
@@ -537,8 +724,20 @@ internal sealed record FakeS3Request(
     // When it came, as a timestamp of the stopwatch.
     public long Timestamp { get; } = Stopwatch.GetTimestamp();
 
-    public string[] KeysToDelete =>
-        [.. XElement.Parse(Encoding.UTF8.GetString(Body)).Descendants().Where(e => e.Name.LocalName is "Key").Select(e => e.Value)];
+    public bool HasCondition => Headers.ContainsKey("If-None-Match") || Headers.ContainsKey("If-Match");
+
+    public string[] KeysToDelete => [.. Deletions.Select(d => d.Key)];
+
+    // The keys of a deletion with the tags that the objects must have.
+    public (string Key, string? Tag)[] Deletions
+    {
+        get {
+            var objects = XElement.Parse(Encoding.UTF8.GetString(Body)).Elements().Where(e => e.Name.LocalName is "Object");
+            return [.. objects.Select(o => (GetValue(o, "Key")!, GetValue(o, "ETag")))];
+
+            static string? GetValue(XElement element, string name) => element.Elements().SingleOrDefault(e => e.Name.LocalName == name)?.Value;
+        }
+    }
 }
 
 internal enum FakeS3FaultKind
@@ -550,8 +749,14 @@ internal enum FakeS3FaultKind
     LostBefore,
     LostAfter,
 
+    // The same as the second, in the way that the client of the SDK takes for a connection of its pool that the service had closed.
+    ResetAfter,
+
     // The connection breaks, and the service carries the request out once the test says so.
     Late,
+
+    // The service needs the delay of the fault for the request, and carries it out also if the client has given it up by then.
+    Slow,
 
     // Nothing comes back until the client gives up, without the request being carried out, or after it was.
     Hangs,
@@ -565,6 +770,11 @@ internal sealed record FakeS3Fault(FakeS3FaultKind Kind, HttpStatusCode Status =
 {
     // Completes when a request of the kind HangsAfter was carried out.
     public TaskCompletionSource CarriedOut { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public TimeSpan Delay { get; init; }
+
+    // The time that the service gives with an answer.
+    public DateTimeOffset? Date { get; init; }
 
     public static FakeS3Fault Answer(int status, string code) => new(FakeS3FaultKind.Answer, (HttpStatusCode)status, code);
 }

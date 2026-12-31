@@ -75,10 +75,13 @@ internal sealed class S3ChainObjects(S3BackupStore store, string prefix, S3Chain
     /// <summary>
     /// Deletes everything that the chain holds but <c>chain.info</c> and the lease, whether or not it has a key of the contract.
     /// </summary>
+    /// <param name="noteDeleted">Called with the number of the objects that have been deleted so far, once there are any.</param>
+    /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
     /// <exception cref="BackupTargetException">An object could not be deleted, or a request failed.</exception>
-    public async Task DeleteContentAsync(CancellationToken cancellationToken)
+    public async Task DeleteContentAsync(Action<int> noteDeleted, CancellationToken cancellationToken)
     {
         string? continuationToken = null;
+        int deletedCount = 0;
 
         do
         {
@@ -88,8 +91,14 @@ internal sealed class S3ChainObjects(S3BackupStore store, string prefix, S3Chain
 
             if (objectKeys.Length > 0)
             {
-                foreach (var failure in await store.DeleteAsync(user, objectKeys, cancellationToken).ConfigureAwait(false))
-                    throw failure.Exception;
+                var failures = await store.DeleteAsync(user, objectKeys, cancellationToken).ConfigureAwait(false);
+                deletedCount += objectKeys.Length - failures.Count;
+
+                if (deletedCount > 0)
+                    noteDeleted(deletedCount);
+
+                if (failures.Count > 0)
+                    throw failures[0].Exception;
             }
 
             continuationToken = page.ContinuationToken;

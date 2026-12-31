@@ -11,28 +11,50 @@ namespace FulcrumFS.Backup;
 /// </para>
 /// <para>
 /// <b>The holder stops early.</b> It counts its lease as lost once it has not been renewed for <see cref="Validity"/>, and cancels what it has sent. What
-/// remains of the period is the time that a request has to come to its end which was under way then.</para>
+/// remains of the period is <see cref="SettlingTime"/>, in which a request can still arrive that it had sent. So however a writer ends, nobody else has the
+/// chain before the last of its requests has had that time.</para>
+/// <list type="table">
+/// <listheader><term>Time since the start of the last write that renewed the lease</term><description>What happens</description></listheader>
+/// <item><term>0 s</term><description>The holder writes the lease. Whoever watches it counts from here at the earliest.</description></item>
+/// <item><term>20 s (<see cref="RenewalInterval"/>)</term><description>It is renewed, and all times begin again. A renewal gets 5 s
+/// (<see cref="RenewalTimeout"/>), and one that fails is made again 2 s later (<see cref="RenewalRetryDelay"/>).</description></item>
+/// <item><term>20, 27 and 34 s</term><description>The three renewals for which there is time if none of them is answered. The last one ends at 39 s.
+/// </description></item>
+/// <item><term>27 s, if the renewal of 20 s was carried out after all</term><description>The holder looks at the lease before it writes it again, and finds that
+/// write there. The lease counts as renewed at 20 s, and is renewed next at 40 s. So a service that carries every renewal out and takes longer than 5 s for its
+/// answer does not cost the lease.</description></item>
+/// <item><term>40 s (<see cref="Validity"/>)</term><description>The holder counts the lease as lost, gives up what it has sent and sends nothing more.
+/// </description></item>
+/// <item><term>40 to 100 s (<see cref="SettlingTime"/>)</term><description>Nobody holds the chain. What the holder had sent can still arrive.</description></item>
+/// <item><term>100 s (<see cref="Period"/>)</term><description>Whoever has seen the lease unchanged since the beginning takes it. One who sees it for the
+/// first time later than that waits for a whole period from then.</description></item>
+/// </list>
+/// <para>
+/// The same times cover every end of a writer. One that is disposed with all of its requests answered gives the lease up, and the next writer has it at once. One
+/// that is disposed while a request may be in flight, one whose process has ended and one that has lost its lease all send nothing more from 40 s on at the
+/// latest, so at least <see cref="SettlingTime"/> goes by before anybody else has the chain.</para>
+/// <para>
+/// <b>Whoever takes over a lease that was not given up ends the uploads that are open under the chain first.</b> The completion of a long one can take minutes, and
+/// would otherwise put the object of the old holder there after the new one has deleted or replaced it. R2 documents that nothing can complete an upload once it
+/// answers that there is none. AWS documents no such thing of a completion that it is working on when the upload is aborted, so there it is only likely.</para>
+/// <para>
+/// <b>A machine that slept has lost its lease,</b> because its system time says so. <b>A virtual machine that was paused need not notice:</b> both of its
+/// clocks can stand still meanwhile. When it goes on, it takes the lease for its own until the next renewal shows that it is another's, at most 20 s later, and
+/// sends what it was about to send. A commit does no harm then, since its condition does not hold once the new holder has written the object. A deletion is
+/// sent only within two seconds of a renewal that was answered (see <see cref="ConfirmAsync"/>). A put has neither, and can replace the file or the marker of a variant
+/// with an older one.</para>
 /// </remarks>
 internal sealed class S3Lease
 {
-    // A tag that no object has, in the form that every service takes.
-    private const string NoTag = "\"00000000000000000000000000000000\"";
-
-    // How often a write of the lease is made again because the one before it had been carried out after all.
-    private const int MaxOwnConflicts = 3;
-
-    // Far more than the content of a lease has.
-    private const int MaxContentLength = 4096;
-
     /// <summary>
-    /// How long a lease that is not renewed is held, for everybody but its holder.
+    /// How long a request that was not answered counts as in flight after it was given up. Its connection was closed then in a way that keeps the system from
+    /// delivering what has not arrived (see <see cref="S3HttpClientFactory"/>), and this is the time for a service to come to the end of what has.
     /// </summary>
-    public static readonly TimeSpan Period = TimeSpan.FromSeconds(60);
-
-    /// <summary>
-    /// How long the holder waits before it renews its lease.
-    /// </summary>
-    public static readonly TimeSpan RenewalInterval = TimeSpan.FromSeconds(20);
+    /// <remarks>
+    /// It is a choice, since no service documents such a time. The one request that is known to take longer is the completion of a very large upload. A writer
+    /// that goes on completes or aborts the upload again, and the next writer ends what one that has ended leaves open.
+    /// </remarks>
+    public static readonly TimeSpan SettlingTime = TimeSpan.FromSeconds(60);
 
     /// <summary>
     /// How long the holder goes by a lease that it could not renew.
@@ -40,15 +62,42 @@ internal sealed class S3Lease
     public static readonly TimeSpan Validity = TimeSpan.FromSeconds(40);
 
     /// <summary>
-    /// How long the holder waits for one renewal. It is half of the time in which the lease can be renewed, so that one request which is never answered, as on
-    /// a connection that has gone without a word, leaves the time for another.
+    /// How long a lease that is not renewed is held, for everybody but its holder.
     /// </summary>
-    public static readonly TimeSpan RenewalTimeout = (Validity - RenewalInterval) / 2;
+    public static readonly TimeSpan Period = Validity + SettlingTime;
+
+    /// <summary>
+    /// How long the holder waits before it renews its lease.
+    /// </summary>
+    public static readonly TimeSpan RenewalInterval = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// How long the holder waits for one renewal. The time in which the lease can be renewed is enough for three of them with
+    /// <see cref="RenewalRetryDelay"/> in between, so two that are never answered, as on a connection that has gone without a word, do not lose the lease.
+    /// </summary>
+    public static readonly TimeSpan RenewalTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// How soon a renewal that failed is made again.
     /// </summary>
     public static readonly TimeSpan RenewalRetryDelay = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// For how long a renewal is as good as one that is made right before a deletion, so that deletions which follow each other closely do not each pay for one.
+    /// </summary>
+    public static readonly TimeSpan ConfirmationTime = TimeSpan.FromSeconds(2);
+
+    // A tag that no object has, in the form that every service takes.
+    private const string NoTag = "\"00000000000000000000000000000000\"";
+
+    // What the key of the lease has added for an object that is never there.
+    private const string NoObjectSuffix = ".none";
+
+    // How often a write of the lease is made again because the one before it had been carried out after all.
+    private const int MaxOwnConflicts = 3;
+
+    // Far more than the content of a lease has.
+    private const int MaxContentLength = 4096;
 
     // How long the giving up of a lease may take. If it fails, the lease ends as an abandoned one does.
     private static readonly TimeSpan _giveUpTimeout = TimeSpan.FromSeconds(10);
@@ -62,8 +111,14 @@ internal sealed class S3Lease
     private readonly CancellationTokenSource _lost = new();
     private readonly CancellationTokenSource _stopped = new();
 
-    // The tag of the holder's last write. Only one call or the renewal uses it at a time.
+    // Held by whoever writes or removes the object of the lease.
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    // The tag of the holder's last write that was answered. Under the gate, once the lease is renewed.
     private string _tag = NoTag;
+
+    // The writes since then, by their nonces, with the time at which they began. Each may have been carried out, or may still be. Under the gate.
+    private readonly Dictionary<Guid, RenewalTime> _openWrites = [];
 
     private Task _renewal = Task.CompletedTask;
 
@@ -72,7 +127,8 @@ internal sealed class S3Lease
 
     private volatile RenewalTime _renewedAt;
     private volatile bool _isLost;
-    private bool _isRemoved;
+    private volatile bool _isRemovalSent;
+    private volatile bool _isRemoved;
 
     private S3Lease(S3BackupStore store, string objectKey, BackupChainAddress chain)
     {
@@ -90,13 +146,18 @@ internal sealed class S3Lease
     public CancellationToken Lost => _lost.Token;
 
     /// <summary>
-    /// Gets a value indicating whether the renewal waits for a time that has not come yet, or has ended.
+    /// Gets a value indicating whether the object of the lease was removed by its holder.
+    /// </summary>
+    public bool IsRemoved => _isRemoved;
+
+    /// <summary>
+    /// Gets a value indicating whether nothing writes the lease and the renewal waits for a time that has not come yet, or has ended.
     /// </summary>
     /// <remarks>
     /// A seam for the tests, which nothing in the library uses. They move the clock, and must not move it past the end of the lease while a renewal is under
     /// way. What it costs is a reading of the clock and a write of a field for each wait of the renewal, and one more write at its end.
     /// </remarks>
-    internal bool IsRenewalAtRest => _timeProvider.GetTimestamp() < Volatile.Read(ref _renewalDueAt);
+    internal bool IsRenewalAtRest => _gate.CurrentCount > 0 && _timeProvider.GetTimestamp() < Volatile.Read(ref _renewalDueAt);
 
     /// <summary>
     /// Takes the lease of a chain. It does not wait for one that is held. The lease is not renewed before <see cref="StartRenewing"/>.
@@ -106,25 +167,31 @@ internal sealed class S3Lease
     {
         var lease = new S3Lease(store, objectKey, chain);
         var condition = BackupCondition.MustNotExist;
+        IReadOnlyList<S3OpenUpload> openUploads = [];
+        bool isGivenUp = false;
 
         if (await lease.ReadAsync(cancellationToken).ConfigureAwait(false) is { } current)
         {
-            if (!current.Content.IsGivenUp)
-            {
-                var remaining = S3LeaseWatch.Observe(lease._processKey, current.Tag, Period, lease._timeProvider);
+            isGivenUp = current.Content.IsGivenUp;
 
-                if (remaining > TimeSpan.Zero)
-                    throw lease.CreateHeldException(remaining);
-            }
+            if (!isGivenUp && S3LeaseWatch.Observe(lease._processKey, current.Tag, Period, lease._timeProvider) is var remaining && remaining > TimeSpan.Zero)
+                throw lease.CreateHeldException(remaining);
 
             condition = BackupCondition.MustMatch(current.Tag);
         }
 
+        // A new chain has none, and costs a request here. It shows whether the service can list them and the credentials have the right to it, which would
+        // otherwise come out when a writer has ended in the middle of its work. Before the lease is taken, so that everything stays as it is if they have not.
+        if (!isGivenUp)
+            openUploads = await lease.ListUploadsAsync(cancellationToken).ConfigureAwait(false);
+
+        // Counted from before the first attempt. All of them together take less than the lease is valid for.
         var time = lease.GetTime();
 
         try
         {
-            lease._tag = await lease.WriteAsync(condition, isGivenUp: false, cancellationToken).ConfigureAwait(false);
+            var content = new S3LeaseContent(lease._writerId, IsGivenUp: false);
+            lease._tag = await lease.WriteAsync(condition, content, RenewalTimeout, cancellationToken).ConfigureAwait(false);
         }
         catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.Conflict)
         {
@@ -135,12 +202,23 @@ internal sealed class S3Lease
         lease._renewedAt = time;
         S3LeaseWatch.Forget(lease._processKey);
 
+        try
+        {
+            await lease.AbortUploadsAsync(openUploads, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            // The next writer has to do it, which it does not where the lease was given up.
+            await lease.GiveUpAsync(canRequestsBeInFlight: true).ConfigureAwait(false);
+            throw;
+        }
+
         return lease;
     }
 
     /// <summary>
-    /// Checks that the service goes by the conditions of a write, by two writes of the lease that have to fail. A service that ignores them has no commits and
-    /// no leases, and no chain is started on it.
+    /// Checks that the service goes by the conditions of a put and by those of the completion of an upload, by two of each that write the lease and have to
+    /// fail. A service that ignores them has no commits and no leases, and no chain is started on it.
     /// </summary>
     /// <remarks>
     /// This finds a service that lacks conditional writes. It does not show that those of one that has them are atomic.
@@ -149,19 +227,25 @@ internal sealed class S3Lease
     /// another way.</exception>
     public async Task TestConditionsAsync(CancellationToken cancellationToken)
     {
-        foreach (var condition in (BackupCondition[])[BackupCondition.MustNotExist, BackupCondition.MustMatch(NoTag)])
+        foreach (bool isInParts in (bool[])[false, true])
         {
-            try
+            foreach (var condition in (BackupCondition[])[BackupCondition.MustNotExist, BackupCondition.MustMatch(NoTag)])
             {
-                await WriteAsync(condition, isGivenUp: false, cancellationToken).ConfigureAwait(false);
-            }
-            catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.Conflict)
-            {
-                continue;
-            }
+                try
+                {
+                    var content = new S3LeaseContent(_writerId, IsGivenUp: false);
+                    await WriteAsync(condition, content, RenewalTimeout, cancellationToken, isInParts).ConfigureAwait(false);
+                }
+                catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.Conflict)
+                {
+                    continue;
+                }
 
-            throw new BackupTargetException(
-                BackupTargetErrorKind.Unsupported, "The service ignores the condition of a write, so no backups can be kept on it.");
+                string what = isInParts ? "completion of an upload" : "put";
+
+                throw new BackupTargetException(
+                    BackupTargetErrorKind.Unsupported, $"The service ignores the condition of the {what}, so no backups can be kept on it.");
+            }
         }
     }
 
@@ -171,15 +255,44 @@ internal sealed class S3Lease
     public void StartRenewing() => _renewal = Task.Run(RenewAsync);
 
     /// <summary>
-    /// Throws if the lease is lost, which it also is once it was not renewed in time.
+    /// Throws if the lease is lost, which it also is once it was not renewed in time. One that its holder removed is not lost.
     /// </summary>
     public void ThrowIfLost()
     {
+        if (_isRemoved)
+            return;
+
         if (!_isLost && GetRemainingValidity() <= TimeSpan.Zero)
             Lose();
 
         if (_isLost)
             throw new BackupTargetException(BackupTargetErrorKind.LeaseLost, $"The lease of the chain '{_chain}' is lost.");
+    }
+
+    /// <summary>
+    /// Renews the lease now and returns once that was answered, unless it was renewed within <see cref="ConfirmationTime"/>. It is called right before each
+    /// request that deletes something, which has no condition of its own, so that none is sent by a holder that does not know yet that another has the chain.
+    /// </summary>
+    /// <exception cref="BackupTargetException">The lease is lost, or whether it is could not be found out.</exception>
+    public async Task ConfirmAsync(CancellationToken cancellationToken)
+    {
+        ThrowIfLost();
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            if (Validity - GetRemainingValidity() >= ConfirmationTime &&
+                !await TryWriteOwnAsync(isGivenUp: false, RenewalTimeout, cancellationToken).ConfigureAwait(false))
+            {
+                Lose();
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        ThrowIfLost();
     }
 
     /// <summary>
@@ -196,7 +309,7 @@ internal sealed class S3Lease
     /// or was removed is left as it is.
     /// </summary>
     /// <param name="canRequestsBeInFlight">Whether a request that the holder has sent may still be carried out. The lease is not given up then but left to end
-    /// by itself, so that nobody else holds the chain before the request must have come to its end.</param>
+    /// by itself, so that nobody else holds the chain before the request has had its <see cref="SettlingTime"/>.</param>
     public async ValueTask GiveUpAsync(bool canRequestsBeInFlight)
     {
         await AbandonAsync().ConfigureAwait(false);
@@ -210,8 +323,17 @@ internal sealed class S3Lease
 
             try
             {
-                if (await TryWriteOwnAsync(isGivenUp: true, timeoutSource.Token).ConfigureAwait(false))
-                    return;
+                await _gate.WaitAsync(timeoutSource.Token).ConfigureAwait(false);
+
+                try
+                {
+                    if (await TryWriteOwnAsync(isGivenUp: true, RenewalTimeout, timeoutSource.Token).ConfigureAwait(false))
+                        return;
+                }
+                finally
+                {
+                    _gate.Release();
+                }
             }
             catch (Exception ex) when (ex is BackupTargetException or OperationCanceledException)
             {
@@ -223,18 +345,71 @@ internal sealed class S3Lease
     }
 
     /// <summary>
-    /// Deletes the object of the lease, which is the last one of a chain that is removed. If it fails the call can be made again.
+    /// Deletes the object of the lease, which is the last one of a chain that is removed. If it fails the lease is still renewed and the call can be made again.
+    /// It has succeeded as well if the object is another writer's by now, which only happens once this holder's is gone.
     /// </summary>
-    /// <exception cref="BackupTargetException">The request failed.</exception>
+    /// <remarks>
+    /// <b>Another writer can have the lease as soon as this one is deleted,</b> so a request that is repeated because its answer was lost must not delete what is
+    /// there by then. It has the tag of this holder's lease as its condition, and a service that ignores the conditions of deletions, which not all of them
+    /// have, gets the request once only, right after the lease was renewed. Which kind of service it is shows a deletion of an object that is never there: with
+    /// a condition it must fail, and without one it succeeds.
+    /// </remarks>
+    /// <exception cref="BackupTargetException">A request failed.</exception>
     public async Task RemoveAsync(S3ChainUser user, CancellationToken cancellationToken)
     {
-        // A renewal could only fail once the object is gone.
-        await AbandonAsync().ConfigureAwait(false);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-        foreach (var failure in await _store.DeleteAsync(user, [_objectKey], cancellationToken).ConfigureAwait(false))
-            throw failure.Exception;
+        try
+        {
+            if (!_isRemoved)
+            {
+                await RemoveCoreAsync(user, cancellationToken).ConfigureAwait(false);
+                _isRemoved = true;
+            }
 
-        _isRemoved = true;
+            await _stopped.CancelAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task RemoveCoreAsync(S3ChainUser user, CancellationToken cancellationToken)
+    {
+        if (await _store.HasConditionalDeletionAsync(_objectKey + NoObjectSuffix, NoTag, cancellationToken).ConfigureAwait(false))
+        {
+            string? triedTag = null;
+
+            // The tag is an older one if a renewal was carried out whose answer was lost. If the one that is there fails too, the service does not take it here in
+            // the form in which it gives it.
+            while (triedTag != _tag)
+            {
+                _isRemovalSent = true;
+                triedTag = _tag;
+
+                if (await _store.TryDeleteAsync(user, _objectKey, _tag, cancellationToken).ConfigureAwait(false) ||
+                    !await TryReadOwnAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    return;
+                }
+            }
+        }
+
+        if (!await TryWriteOwnAsync(isGivenUp: false, RenewalTimeout, cancellationToken).ConfigureAwait(false))
+            return;
+
+        _isRemovalSent = true;
+
+        try
+        {
+            await _store.DeleteOnceAsync(user, _objectKey, cancellationToken).ConfigureAwait(false);
+        }
+        catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.Unreachable)
+        {
+            if (await TryReadOwnAsync(cancellationToken).ConfigureAwait(false))
+                throw;
+        }
     }
 
     private async Task RenewAsync()
@@ -257,9 +432,14 @@ internal sealed class S3Lease
 
                     try
                     {
-                        if (!await TryWriteOwnAsync(isGivenUp: false, linkedSource.Token).ConfigureAwait(false))
+                        if (!await TryRenewAsync(linkedSource.Token).ConfigureAwait(false))
                         {
-                            Lose();
+                            // Whoever has asked for its removal finds that it is gone.
+                            if (_isRemovalSent)
+                                _isRemoved = true;
+                            else
+                                Lose();
+
                             return;
                         }
 
@@ -293,38 +473,134 @@ internal sealed class S3Lease
         }
     }
 
-    // Writes the lease as its holder. Returns false if it is another's by now, or is gone. A conflict can also come from an earlier write of this holder that
-    // was carried out although its call failed. The lease is held since then, but counts as renewed only by a write whose answer has come.
-    private async Task<bool> TryWriteOwnAsync(bool isGivenUp, CancellationToken cancellationToken)
+    // Returns false if the lease is another's by now, or is gone. A confirmation can have renewed it already.
+    private async Task<bool> TryRenewAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            if (GetTimeUntilRenewal() > TimeSpan.Zero)
+                return true;
+
+            // An earlier renewal can have been carried out although it got no answer in time. If it was, there is time until the next.
+            if (_openWrites.Count > 0)
+            {
+                if (!await TryReadOwnAsync(cancellationToken).ConfigureAwait(false))
+                    return false;
+
+                if (GetTimeUntilRenewal() > TimeSpan.Zero)
+                    return true;
+            }
+
+            return await TryWriteOwnAsync(isGivenUp: false, null, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    // Writes the lease as its holder, under the gate. Returns false if it is another's by now, or is gone. A conflict can also come from an earlier write of this
+    // holder that was carried out although its call failed, also long after that: it is found by the ID of the writer, and the lease is written over it.
+    private async Task<bool> TryWriteOwnAsync(bool isGivenUp, TimeSpan? requestTimeout, CancellationToken cancellationToken)
     {
         for (int i = 0; i < MaxOwnConflicts; i++)
         {
+            var content = new S3LeaseContent(_writerId, isGivenUp);
             var time = GetTime();
+            _openWrites.Add(content.Nonce, time);
 
             try
             {
-                _tag = await WriteAsync(BackupCondition.MustMatch(_tag), isGivenUp, cancellationToken).ConfigureAwait(false);
+                _tag = await WriteAsync(BackupCondition.MustMatch(_tag), content, requestTimeout, cancellationToken).ConfigureAwait(false);
                 _renewedAt = time;
+                _openWrites.Clear();
 
                 return true;
             }
-            catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.Conflict)
+            catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.Conflict || S3Failure.IsMissingObject(ex))
             {
-                if (await ReadAsync(cancellationToken).ConfigureAwait(false) is not { } current || current.Content.WriterId != _writerId)
+                if (!await TryReadOwnAsync(cancellationToken).ConfigureAwait(false))
                     return false;
-
-                _tag = current.Tag;
             }
         }
 
         return false;
     }
 
-    private Task<string> WriteAsync(BackupCondition condition, bool isGivenUp, CancellationToken cancellationToken)
+    // Nobody has to know of a write that was not answered: one that comes late finds that its condition does not hold.
+    private Task<string> WriteAsync(
+        BackupCondition condition, S3LeaseContent content, TimeSpan? requestTimeout, CancellationToken cancellationToken, bool isInParts = false)
     {
-        // Nobody has to know of a write that was not answered: one that comes late finds that its condition does not hold.
-        var write = new S3Write(S3ChainUser.Anyone, _objectKey) { Condition = condition, IsPaced = true };
-        return _store.PutAsync(write, BackupContent.FromBytes(new S3LeaseContent(_writerId, isGivenUp).GetBytes()), cancellationToken);
+        var write = new S3Write(S3ChainUser.Anyone, _objectKey)
+        {
+            Condition = condition,
+            IsPaced = true,
+            RequestTimeout = requestTimeout,
+            IsInParts = isInParts,
+        };
+
+        return _store.PutAsync(write, BackupContent.FromBytes(content.GetBytes()), cancellationToken);
+    }
+
+    // Looks at the lease, under the gate. Returns false if it is another's or is gone. If it has a later write of this holder than the last one that was answered,
+    // the holder goes on from that one. Whoever watches the lease has seen it after it began, so the lease is held from its beginning on. The other writes had the
+    // same tag for their condition, or an older one, and come to nothing now.
+    private async Task<bool> TryReadOwnAsync(CancellationToken cancellationToken)
+    {
+        if (await ReadAsync(cancellationToken).ConfigureAwait(false) is not { } current || current.Content.WriterId != _writerId)
+            return false;
+
+        if (current.Tag != _tag)
+        {
+            _tag = current.Tag;
+
+            if (_openWrites.TryGetValue(current.Content.Nonce, out var time))
+                _renewedAt = time;
+
+            _openWrites.Clear();
+        }
+
+        return true;
+    }
+
+    private async Task<IReadOnlyList<S3OpenUpload>> ListUploadsAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _store.ListUploadsAsync(_objectKey[..^S3ChainObjects.LeaseKey.Length], cancellationToken).ConfigureAwait(false);
+        }
+        catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.AccessDenied)
+        {
+            throw CreateUploadsException("list the multipart uploads of the bucket (s3:ListBucketMultipartUploads)", ex);
+        }
+    }
+
+    private async Task AbortUploadsAsync(IReadOnlyList<S3OpenUpload> uploads, CancellationToken cancellationToken)
+    {
+        foreach (var upload in uploads)
+        {
+            // Nothing else renews the lease yet, and there can be many.
+            await ConfirmAsync(cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                await _store.AbortUploadAsync(upload, cancellationToken).ConfigureAwait(false);
+            }
+            catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.AccessDenied)
+            {
+                throw CreateUploadsException("abort multipart uploads (s3:AbortMultipartUpload)", ex);
+            }
+        }
+    }
+
+    private BackupTargetException CreateUploadsException(string right, BackupTargetException exception)
+    {
+        string message = $"A writer of the chain '{_chain}' that goes on after one which has not given it up has to end the uploads of that one. " +
+            $"The credentials need the right to {right}. {exception.Message}";
+
+        return new(BackupTargetErrorKind.AccessDenied, message, exception);
     }
 
     private async Task<(string Tag, S3LeaseContent Content)?> ReadAsync(CancellationToken cancellationToken)
@@ -335,7 +611,7 @@ internal sealed class S3Lease
         {
             stream = await _store.OpenReadAsync(S3ChainUser.Anyone, _objectKey, _objectKey, 0, cancellationToken).ConfigureAwait(false);
         }
-        catch (BackupTargetException ex) when (ex.InnerException is { } inner && S3Failure.IsMissingObject(inner))
+        catch (BackupTargetException ex) when (S3Failure.IsMissingObject(ex))
         {
             return null;
         }

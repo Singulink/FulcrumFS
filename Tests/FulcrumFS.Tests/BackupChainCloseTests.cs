@@ -359,6 +359,7 @@ public sealed class BackupChainCloseTests
             }, _time);
 
         var time = host is S3BackupTargetTestHost s3 ? s3.Time : _time;
+        var period = isS3 ? S3Lease.Period : TimeSpan.FromMinutes(1);
         var target = host.GetTarget();
         var writer = await target.OpenWriterAsync(_chain, BackupChainOpenMode.CreateIfMissing, Token);
 
@@ -369,7 +370,7 @@ public sealed class BackupChainCloseTests
 
         // The one timer is that of the wait, since the writer that ended renews nothing any more.
         await RepoOwnerTestHarness.WaitUntilAsync(() => time.ManualTimersSet is 1);
-        time.Advance(TimeSpan.FromMinutes(1));
+        time.Advance(period);
         close.IsCompleted.ShouldBeFalse();
         time.ManualTimersSet.ShouldBe(1);
 

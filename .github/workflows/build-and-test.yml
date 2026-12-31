@@ -47,7 +47,8 @@ jobs:
     # On Linux the tests of the S3-style backup target also run against a real service. Elsewhere they run against the service in memory that the tests have.
     # The version is pinned, with the SHA-256 that GitHub gives for the archive in the release: update both together. The access key and the secret key are
     # made up for the test and are no secrets. SeaweedFS sends statistics to its makers unless -master.telemetry=false is given. It is ready once it stores
-    # an object, which also creates the bucket.
+    # an object, which also creates the bucket. It then gets the setting that the guide requires, without which it answers a write before that is on the disk,
+    # and has to store an object with it. The shell of SeaweedFS does not fail if a command does, so what it says is looked at.
     - name: Start SeaweedFS
       if: ${{ runner.os == 'Linux' }}
       env:
@@ -71,6 +72,14 @@ jobs:
           fi
           sleep 1
         done
+        echo "fs.configure -locationPrefix=/buckets/fulcrumfs-tests/ -fsync -apply" | ./weed shell -master=127.0.0.1:9333
+        echo "fs.configure" | ./weed shell -master=127.0.0.1:9333 | tee configuration.txt
+        if ! grep -q '"fsync": *true' configuration.txt; then
+          echo "::error::SeaweedFS did not take the setting that it writes to the disk before it answers."
+          exit 1
+        fi
+        curl -fsS --max-time 10 --aws-sigv4 aws:amz:us-east-1:s3 --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
+          -X PUT --data-binary ready http://127.0.0.1:8333/fulcrumfs-tests/ready
     - name: Test
       run: dotnet test FulcrumFS.NoExternalTools.slnf --configuration ${{ matrix.configuration }} --no-build --verbosity normal
       env:

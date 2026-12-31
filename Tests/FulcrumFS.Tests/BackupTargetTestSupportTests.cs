@@ -8,7 +8,15 @@ namespace FulcrumFS;
 public sealed class BackupTargetTestSupportTests
 {
     // Whoever adds a mark or takes one away changes this, so that it is seen in the change.
-    private const int KnownGapCount = 4;
+    private const int KnownGapCount = 1;
+
+    // One of this class only, which is not in force: an AccessDenied where there is to be an Unreachable.
+    private static readonly BackupTargetTestGap _gap = new(
+        typeof(BackupTargetTestSupportTests),
+        nameof(KnownGap_IsInconclusiveForTheFailureThatItNames_AndFailsOnceThereIsNone),
+        null,
+        "should be BackupTargetErrorKind.Unreachable but was BackupTargetErrorKind.AccessDenied",
+        "nothing: it is an example");
 
     public required TestContext TestContext { get; set; }
 
@@ -33,7 +41,6 @@ public sealed class BackupTargetTestSupportTests
     [DataRow("another exception")]
     public async Task KnownGap_DoesNotCoverAFailureOfAnotherKind(string what)
     {
-        // It expects an AccessDenied where there is to be an Unreachable.
         var exception = await GetExceptionAsync(() =>
         {
             switch (what)
@@ -58,7 +65,7 @@ public sealed class BackupTargetTestSupportTests
     public async Task KnownGap_IsInconclusiveForTheFailureThatItNames_AndFailsOnceThereIsNone()
     {
         var exception = await CompareAsync(BackupTargetErrorKind.AccessDenied);
-        exception.ShouldBeOfType<AssertInconclusiveException>().Message.ShouldContain(BackupTargetTestGap.S3DeniedAfterLostAnswer.ToString());
+        exception.ShouldBeOfType<AssertInconclusiveException>().Message.ShouldContain(_gap.ToString());
 
         exception = await CompareAsync(BackupTargetErrorKind.Unreachable);
         exception.ShouldBeOfType<ShouldAssertException>().Message.ShouldContain("This passes now");
@@ -75,7 +82,7 @@ public sealed class BackupTargetTestSupportTests
     {
         try
         {
-            await BackupTargetTestGap.RunAsync(BackupTargetTestGap.S3DeniedAfterLostAnswer, test);
+            await BackupTargetTestGap.RunAsync(_gap, test);
             return null;
         }
         catch (Exception ex)

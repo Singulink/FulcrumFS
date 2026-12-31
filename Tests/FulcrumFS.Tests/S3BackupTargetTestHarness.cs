@@ -88,8 +88,8 @@ public abstract class S3BackupTargetTestHarness
         await WaitForRenewalAsync(writer);
     }
 
-    // Returns once no renewal of the writer's lease is under way. One whose request hangs is until its time is over.
-    private static async Task WaitForRenewalAsync(BackupChainWriter writer)
+    // Returns once no renewal of the writer's lease is under way, and the time of the next one is set. One whose request hangs is until its time is over.
+    private protected static async Task WaitForRenewalAsync(BackupChainWriter writer)
     {
         var s3Writer = writer.ShouldBeOfType<S3BackupChainWriter>();
 
@@ -132,5 +132,17 @@ public abstract class S3BackupTargetTestHarness
             keys.Add(info.Key);
 
         return [.. keys];
+    }
+
+    // For the requests that the store makes by itself, with no lease: how often it was asked whether it may send one, and how many got no answer.
+    private protected sealed class CountingUser : S3ChainUser
+    {
+        public int Checks { get; private set; }
+
+        public int Unanswered { get; private set; }
+
+        public override void ThrowIfNotUsable() => Checks++;
+
+        public override void NoteUnansweredWrite() => Unanswered++;
     }
 }

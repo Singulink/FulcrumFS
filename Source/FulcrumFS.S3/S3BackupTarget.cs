@@ -14,9 +14,13 @@ namespace FulcrumFS;
 /// ignores the conditions is refused with <see cref="BackupTargetErrorKind.Unsupported"/>. The test finds conditional writes that are missing. It does not show
 /// that those of a service that has them are atomic.</para>
 /// <para>
-/// <b>The bucket has to be there,</b> and the credentials need the rights to list it and to read, put and delete its objects. Without the right to list the
-/// bucket AWS S3 answers that access is denied where an object is missing. Uploads that are interrupted by the end of the process can leave parts behind, which
-/// a lifecycle rule of the bucket should remove.</para>
+/// <b>An object must be durable once its put was answered,</b> which the target relies on and cannot test: the repository destroys a deleted file once its
+/// backup is there. AWS S3 and Cloudflare R2 document that it is. SeaweedFS writes to its disks later unless it is told to do so at once, with the option
+/// <c>-fsync</c> of its command <c>fs.configure</c> for the path of the bucket.</para>
+/// <para>
+/// <b>The bucket has to be there,</b> and the credentials need the rights to list it and its uploads, to read, put and delete its objects, and to abort uploads.
+/// Without the right to list the bucket AWS S3 answers that access is denied where an object is missing. Uploads that are interrupted by the end of the process
+/// leave parts behind until the next writer takes the chain over, so a lifecycle rule of the bucket should remove those that nobody comes back to.</para>
 /// </remarks>
 public sealed class S3BackupTarget : BackupTarget
 {
@@ -32,7 +36,9 @@ public sealed class S3BackupTarget : BackupTarget
     /// credentials file or the role of the machine.</param>
     /// <param name="configure">Sets up the client: <see cref="ClientConfig.RegionEndpoint"/> for AWS S3, and <see cref="ClientConfig.ServiceURL"/> for any
     /// other service, usually with <see cref="AmazonS3Config.ForcePathStyle"/>. The retries, the timeout of a request and the options for checksums are the
-    /// target's own, and are set after the call.</param>
+    /// target's own, and are set after the call. The target also has an <see cref="ClientConfig.HttpClientFactory"/> of its own, which closes connections
+    /// abortively, so that a request that was given up is not delivered later. If you set another one, its connections should do the same, with
+    /// <see cref="System.Net.Sockets.Socket.LingerState"/> set to a time of zero.</param>
     /// <exception cref="ArgumentException"><paramref name="bucketName"/> is empty, or <paramref name="keyPrefix"/> begins with a <c>/</c> or has a segment that
     /// is empty, <c>.</c> or <c>..</c>.</exception>
     /// <exception cref="AmazonClientException">The client cannot be created with the configuration, such as one that has neither a region nor a URL.
@@ -58,7 +64,9 @@ public sealed class S3BackupTarget : BackupTarget
 
         // The target repeats requests by itself (see S3BackupStore), and gives each the time that its content needs.
         config.MaxErrorRetry = 0;
+        config.MaxStaleConnectionRetries = 0;
         config.Timeout = Timeout.InfiniteTimeSpan;
+        config.HttpClientFactory ??= new S3HttpClientFactory();
 
         // The target gives the checksums that it wants. Those that the client adds by default can break services that are only compatible.
         config.RequestChecksumCalculation = RequestChecksumCalculation.WHEN_REQUIRED;
@@ -177,8 +185,21 @@ public sealed class S3BackupTarget : BackupTarget
         {
             var chain = new BackupChainAddress(repositoryId, chainId);
 
-            if (await IsThereAsync(chain, cancellationToken).ConfigureAwait(false))
+            if (await MayBeThereAsync(chain, cancellationToken).ConfigureAwait(false))
                 yield return chain;
+        }
+    }
+
+    // A chain that cannot be looked at does not end the listing of the others: whoever reads it finds out what is wrong.
+    private async Task<bool> MayBeThereAsync(BackupChainAddress chain, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await IsThereAsync(chain, cancellationToken).ConfigureAwait(false);
+        }
+        catch (BackupTargetException)
+        {
+            return true;
         }
     }
 

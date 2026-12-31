@@ -66,7 +66,7 @@ public static partial class FileRepoBackup
     /// <para>
     /// <b>While something else works on the chain,</b> such as a backup, a trim or a restore, it is not closed and the call fails with
     /// <see cref="BackupTargetErrorKind.LeaseHeld"/>. On a target that cannot tell at once whether whoever holds the chain is still there, such as an S3-style
-    /// one, the call waits for as long as that takes, about a minute, and tries once more before it fails.</para>
+    /// one, the call waits for as long as that takes, up to about 100 seconds, and tries once more before it fails.</para>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="target"/> or <paramref name="chain"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">The FulcrumFS packages of the application do not all have the same version.</exception>

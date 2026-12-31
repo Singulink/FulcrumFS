@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
@@ -39,7 +40,7 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
         Settings = new S3BackupSettings
         {
             // The least that the services take.
-            PartLength = IsRealService ? 5 * 1024 * 1024 : 64 * 1024,
+            PartLength = 5 * 1024 * 1024,
             PageLength = 10,
             WriteInterval = TimeSpan.Zero,
             RetryDelay = IsRealService ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromMilliseconds(1),
@@ -87,19 +88,6 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
         };
     }
 
-    public override BackupTargetTestGap? GetKnownGap(string testName)
-    {
-        return testName switch
-        {
-            nameof(BackupTargetConformanceTests.Target_ThatIsMissing_IsUnreachable_AndNeverLooksLikeOneThatHoldsNothing) => BackupTargetTestGap.S3MissingBucket,
-
-            // The service in memory has no such limit.
-            nameof(BackupTargetConformanceTests.Key_WhoseNameIsLong_IsKept_OrIsUnsupportedAtTheFlushAtTheLatest) when IsRealService =>
-                BackupTargetTestGap.S3LongKey,
-            _ => null,
-        };
-    }
-
     public override async ValueTask InterruptAsync(BackupChainAddress chain, BackupChainWriter writer)
     {
         await writer.ShouldBeOfType<S3BackupChainWriter>().InterruptAsync();
@@ -132,8 +120,11 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
         // As another writer that has taken the lease over and given it up again.
         await PutObjectAsync(GetObjectKey(chain, S3ChainObjects.LeaseKey), new S3LeaseContent(Guid.NewGuid(), IsGivenUp: true).GetBytes());
 
+        var stopwatch = Stopwatch.StartNew();
+
         while (!writer.LeaseLost.IsCancellationRequested)
         {
+            stopwatch.Elapsed.ShouldBeLessThan(RepoOwnerTestHarness.Timeout, "the writer never found that its lease is another's");
             Time.Advance(TimeSpan.FromSeconds(5));
             await Task.Delay(10);
         }
@@ -198,20 +189,29 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
 
     public override void DeliverLateRequests() => _service!.CarryOutLateRequests();
 
-    public override async Task WaitAsync(Task call)
+    // The clock moves, and what is late arrives, only while the call waits for the clock. So what is late arrives after a call that waits for nothing, and the
+    // clock stands still during a renewal of the lease, however long that takes in real time.
+    public override async Task WaitAsync(BackupChainWriter writer, Task call)
     {
-        // A call that waits for nothing has come to its end by then, and what is late then arrives after it.
-        await Task.WhenAny(call, Task.Delay(200));
+        var s3Writer = writer.ShouldBeOfType<S3BackupChainWriter>();
+        var stopwatch = Stopwatch.StartNew();
 
-        // Slowly enough for the lease to be renewed.
-        while (!call.IsCompleted)
+        while (true)
         {
+            await RepoOwnerTestHarness.WaitUntilAsync(() => call.IsCompleted || IsWaitingForTheClock());
+
+            if (call.IsCompleted)
+                break;
+
+            stopwatch.Elapsed.ShouldBeLessThan(RepoOwnerTestHarness.Timeout, "the call never ended, however far the clock ran");
             _service?.CarryOutLateRequests();
             Time.Advance(TimeSpan.FromSeconds(1));
-            await Task.Delay(1);
         }
 
         await call;
+
+        // One timer is that of the next renewal, and nothing else of the target but such a call sets another while none is under way.
+        bool IsWaitingForTheClock() => s3Writer.IsLeaseRenewalAtRest && Time.ManualTimersSet > 1;
     }
 
     public override Task HoldAnswer(BackupChainAddress chain, BackupTargetTestCall call, string key)
@@ -232,7 +232,7 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
     public override async Task<bool> InterruptRemovalAsync(
         BackupChainAddress chain, BackupChainWriter writer, int steps, CancellationToken cancellationToken)
     {
-        return await RemoveAsync(writer, steps, () => InterruptAsync(chain, writer), cancellationToken) switch
+        return await RemoveAsync(chain, writer, steps, () => InterruptAsync(chain, writer), cancellationToken) switch
         {
             null => false,
             ObjectDisposedException => true,
@@ -243,12 +243,14 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
     public override Task<Exception?> RemoveAndLoseLeaseAsync(
         BackupChainAddress chain, BackupChainWriter writer, int steps, CancellationToken cancellationToken)
     {
-        return RemoveAsync(writer, steps, () => TakeLeaseAwayAsync(chain, writer), cancellationToken);
+        return RemoveAsync(chain, writer, steps, () => TakeLeaseAwayAsync(chain, writer), cancellationToken);
     }
 
     // Removes a chain and has something happen after a number of steps. Returns what the removal has thrown then, or null if it had come to its end before. A step
-    // is a request that deletes, and the one at which it happens hangs.
-    private async Task<Exception?> RemoveAsync(BackupChainWriter writer, int steps, Func<ValueTask> happen, CancellationToken cancellationToken)
+    // is a request that deletes, and the one at which it happens hangs. Once only the object of the lease is left the chain is gone, so a removal whose lease is
+    // lost then may say that it is done.
+    private async Task<Exception?> RemoveAsync(
+        BackupChainAddress chain, BackupChainWriter writer, int steps, Func<ValueTask> happen, CancellationToken cancellationToken)
     {
         int count = 0;
         var isReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -271,13 +273,15 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
             return null;
         }
 
+        string leaseObjectKey = GetObjectKey(chain, S3ChainObjects.LeaseKey);
+        bool isGone = !_service.Keys.Any(k => k != leaseObjectKey && k.StartsWith(GetObjectKey(chain, string.Empty), StringComparison.Ordinal));
         await happen();
 
         try
         {
             // One that goes on in spite of it comes to its end or waits for the request for ever.
-            await removal.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
-            throw new InvalidOperationException("The removal went on although its writer could not.");
+            await removal.WaitAsync(RepoOwnerTestHarness.Timeout, cancellationToken);
+            return isGone ? null : throw new InvalidOperationException("The removal went on although its writer could not.");
         }
         catch (Exception ex) when (ex is BackupTargetException or ObjectDisposedException)
         {

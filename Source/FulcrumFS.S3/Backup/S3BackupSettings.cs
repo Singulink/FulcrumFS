@@ -37,6 +37,11 @@ internal sealed record S3BackupSettings
     public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
+    /// Gets how long the completion of an upload may take. AWS documents that it can take several minutes, in which it sends white space.
+    /// </summary>
+    public TimeSpan CompletionTimeout { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>
     /// Gets the clock that the lease goes by, and the time for which a request that was not answered counts as in flight.
     /// </summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
