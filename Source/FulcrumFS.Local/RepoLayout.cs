@@ -27,6 +27,12 @@ namespace FulcrumFS;
 /// <see cref="RepoOwner"/>), except for <see cref="PrepareForCreate"/> and <see cref="IsRepository"/>, which it calls before it opens the lock file so that
 /// no lock file is left in a directory that is not a repository.</para>
 /// <para>
+/// <b>An info file that is being replaced can look as if it was missing.</b> On Windows the name is not there at some moments of a rename that replaces it,
+/// which has been seen to last for a tenth of a second, and an open at such a moment can also be denied. The info file is never deleted, and only the
+/// holder of the repository lock replaces it, so the lock file, which is never deleted either, is there whenever this can happen. Whoever does not hold the
+/// lock therefore looks for the info file again, for up to <see cref="InfoFileWait"/>, before it believes that it is missing beside a lock file. A
+/// directory without a lock file is answered for at once.</para>
+/// <para>
 /// The names <c>retained</c> and <c>$deleted</c> are placeholders until format version 3 ships, like the other names of the format.</para>
 /// </remarks>
 internal sealed class RepoLayout
@@ -40,6 +46,8 @@ internal sealed class RepoLayout
     /// The name of the whole-file delete marker: an empty file in a group that says the file is deleted and only its removal is pending.
     /// </summary>
     public const string DeletedMarkerName = "$deleted";
+
+    private static readonly TimeSpan InfoFileRetryDelay = TimeSpan.FromMilliseconds(20);
 
     /// <summary>
     /// Initializes a new instance of the <see cref="RepoLayout"/> class for the repository with the specified base directory. Nothing is read or created.
@@ -115,9 +123,16 @@ internal sealed class RepoLayout
     public BackupDirectory Backup { get; }
 
     /// <summary>
-    /// Gets a value indicating whether the base directory holds an info file, which is what makes a directory a repository. One look at the file system.
+    /// Gets a value indicating whether the base directory holds an info file, which is what makes a directory a repository. One look at the file system, which
+    /// can miss an info file that another instance is replacing (see the remarks of the type).
     /// </summary>
     public bool IsRepository => InfoFilePath.Exists;
+
+    /// <summary>
+    /// Gets or sets how long an info file that is missing or denied beside a lock file is looked for again (see the remarks of the type). Only the tests set
+    /// it.
+    /// </summary>
+    internal TimeSpan InfoFileWait { get; set; } = TimeSpan.FromSeconds(2);
 
     /// <summary>
     /// Gets the directory of the group of a file in the files directory: <c>files/{shard}/{shard}/{file-id}</c>, as in format version 2.
@@ -145,7 +160,9 @@ internal sealed class RepoLayout
     /// </summary>
     /// <remarks>
     /// This guards against a base directory that was pointed at the wrong place, as format version 2 does. A lock file, a session file and the temporary
-    /// file of an info file may be there: a creation that was interrupted before the info file was written leaves them.
+    /// file of an info file may be there: a creation that was interrupted before the info file was written leaves them. Anything else can be that of a
+    /// repository whose info file another instance is replacing, or has created since the first look, so the info file is looked for again before the
+    /// directory is refused.
     /// </remarks>
     /// <exception cref="InvalidOperationException">The directory is not a repository and contains content that does not belong to one.</exception>
     public void PrepareForCreate()
@@ -163,6 +180,9 @@ internal sealed class RepoLayout
         {
             if (entry is IAbsoluteFilePath { Name: FileRepoPaths.RepoLockFileName or SessionFile.FileName or InfoFile.TempFileName })
                 continue;
+
+            if (WaitForInfoFile())
+                return;
 
             throw new InvalidOperationException(
                 $"Cannot initialize a FulcrumFS repository at '{BaseDirectory.PathDisplay}': the directory contains content that does not belong to a " +
@@ -304,7 +324,7 @@ internal sealed class RepoLayout
 
         try
         {
-            result = InfoFile.Read(BaseDirectory);
+            result = ReadReplaceableInfoFile();
         }
         catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -335,6 +355,39 @@ internal sealed class RepoLayout
         }
 
         TempDirectory.Create();
+    }
+
+    private InfoFileReadResult ReadReplaceableInfoFile()
+    {
+        var retry = RetryTimer.Start(InfoFileWait, InfoFileRetryDelay);
+
+        while (true)
+        {
+            try
+            {
+                return InfoFile.Read(BaseDirectory);
+            }
+            catch (IOException ex) when (
+                ex is FileNotFoundException or UnauthorizedIOAccessException or FileDeletePendingException && LockFilePath.Exists)
+            {
+                if (!retry.TryWait(CancellationToken.None))
+                    throw;
+            }
+        }
+    }
+
+    // Returns whether there is an info file, which is looked for again as long as it can be one that is being replaced.
+    private bool WaitForInfoFile()
+    {
+        var retry = RetryTimer.Start(InfoFileWait, InfoFileRetryDelay);
+
+        while (!IsRepository)
+        {
+            if (!LockFilePath.Exists || !retry.TryWait(CancellationToken.None))
+                return false;
+        }
+
+        return true;
     }
 
     private static IAbsoluteDirectoryPath GetGroupDirectory(IAbsoluteDirectoryPath root, Guid fileGuid)

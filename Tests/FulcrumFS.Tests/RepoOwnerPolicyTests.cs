@@ -1024,6 +1024,64 @@ public sealed class RepoOwnerPolicyTests
         TargetFiles(h.Layout).ShouldBeEmpty();
     }
 
+    // The pass of a target that stays in the policy goes on during a change, and replaces its cursor and deletes its base file.
+    [TestMethod]
+    public async Task Change_WhileAFileOfATargetThatStaysIsNotThere_GoesOn_AndKeepsTheOthers()
+    {
+        var h = new RepoOwnerTestHarness();
+        await using var owner = await OpenAsync(h);
+        await SetAsync(owner, NewPolicy("local", "offsite"));
+        WriteCursorAndBase(h.Layout, "local", BackupTargetContent.AllFiles);
+        WriteCursorAndBase(h.Layout, "offsite", BackupTargetContent.AllFiles);
+
+        // The files are listed, and each file of one target goes right before it is read.
+        owner.StepHook = step =>
+        {
+            if (step is not RepoOwnerStep.TargetFileReading)
+                return;
+
+            h.Layout.Backup.GetCursorFile("local").Delete();
+            h.Layout.Backup.GetBaseFile("local").Delete();
+            owner.StepHook = null;
+        };
+
+        (await SetAsync(owner, NewPolicy(2 * Month, "local", "offsite"))).Changed.ShouldBeTrue();
+
+        owner.StepHook.ShouldBeNull();
+        PolicyOnDisk(h.Layout).ShouldBe(NewPolicy(2 * Month, "local", "offsite"));
+        TargetFiles(h.Layout).ShouldBe(["offsite", "offsite.base"]);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Change_WhileTheCursorOfATargetThatStaysIsDenied_TriesAgain_AndFailsOnlyIfItGoesOn(bool endsInTime)
+    {
+        var h = new RepoOwnerTestHarness();
+        await using var owner = await OpenAsync(h, endsInTime ? _timeout : _shortWait);
+        await SetAsync(owner, NewPolicy("local"));
+        WriteCursorAndBase(h.Layout, "local", BackupTargetContent.AllFiles);
+
+        int reads = 0;
+
+        // As the open of a file that is being replaced can be.
+        owner.StepHook = step =>
+        {
+            if (step is RepoOwnerStep.TargetFileReading && (++reads < 3 || !endsInTime))
+                throw new UnauthorizedIOAccessException("Access is denied.");
+        };
+
+        if (endsInTime)
+            (await SetAsync(owner, NewPolicy(2 * Month, "local"))).Changed.ShouldBeTrue();
+        else
+            await Should.ThrowAsync<UnauthorizedIOAccessException>(() => SetAsync(owner, NewPolicy(2 * Month, "local")));
+
+        owner.StepHook = null;
+        reads.ShouldBeGreaterThanOrEqualTo(3);
+        PolicyOnDisk(h.Layout).ShouldBe(NewPolicy(endsInTime ? 2 * Month : Month, "local"));
+        TargetFiles(h.Layout).ShouldBe(["local", "local.base"]);
+    }
+
     private static async Task<RepoOwner> OpenAsync(RepoOwnerTestHarness h, TimeSpan? accessWait = null)
     {
         return await OpenAsync(h, new RecordingProvider(), accessWait: accessWait);

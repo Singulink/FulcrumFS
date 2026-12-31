@@ -9,6 +9,11 @@ internal static class BackupKeyFile
     /// <summary>
     /// Reads the whole content of a file, in one call, and closes it at once: on Windows a rewrite cannot replace the file while a handle is open on it.
     /// </summary>
+    /// <remarks>
+    /// The files are read by whoever keeps them from being written meanwhile: a session start, which holds the repository lock and has waited for the passes of
+    /// the session before, or the pass of the target. Whoever does not, as a change of the policy, can find a file missing or denied that a pass is replacing,
+    /// because on Windows a rename that replaces a file is not one step for whoever looks at its name.
+    /// </remarks>
     /// <returns>The content, or its beginning if the file is larger than <see cref="BackupKeyReader.MaxFileLength"/>: one byte more than that, which
     /// <see cref="BackupKeyReader"/> refuses for its length.</returns>
     /// <exception cref="FileNotFoundException">The file does not exist.</exception>

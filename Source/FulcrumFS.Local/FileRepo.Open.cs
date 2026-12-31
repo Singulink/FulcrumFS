@@ -60,11 +60,12 @@ public sealed partial class FileRepo
     /// open waits for the upgrade, however long it takes, and <see cref="RepositoryUpgraded"/> reports it at the end of the open, or, if the open is
     /// cancelled while the upgrade goes on, at the end of the next operation that finishes.</para>
     /// <para>
-    /// <b>A read-only instance</b> (see <see cref="OpenReadOnly"/>) reads the repository's info file and looks for its files directory, at once and
-    /// without waiting, and upgrades nothing. It refuses a repository of format version 1, and accepts one of format version 2 and one whose upgrade is
-    /// under way. Its operations read the info file only until one open has succeeded; each call of this method reads it again, and what it finds
-    /// takes the place of what the instance knew. That is how an instance that opened a repository of format version 2 comes to know the
-    /// <see cref="RepositoryId"/> that the upgrade gave it.</para>
+    /// <b>A read-only instance</b> (see <see cref="OpenReadOnly"/>) reads the repository's info file and looks for its files directory, without waiting for
+    /// the repository's lock, and upgrades nothing. An info file that is missing or denied beside a lock file is looked for again for a moment, since the
+    /// instance that owns the repository may be replacing it. A read-only instance refuses a repository of format version 1, and accepts one of format
+    /// version 2 and one whose upgrade is under way. Its operations read the info file only until one open has succeeded; each call of this method reads it
+    /// again, and what it finds takes the place of what the instance knew. That is how an instance that opened a repository of format version 2 comes to know
+    /// the <see cref="RepositoryId"/> that the upgrade gave it.</para>
     /// </remarks>
     /// <exception cref="DirectoryNotFoundException">The base directory does not hold a repository, or the repository is missing a directory, at the last
     /// attempt.</exception>

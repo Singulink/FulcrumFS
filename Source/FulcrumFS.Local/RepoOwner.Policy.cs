@@ -343,7 +343,7 @@ internal sealed partial class RepoOwner
 
             // Every leftover has to go before a target can start a chain: a cursor that stayed would let an old chain go on although change sets in between
             // are gone. So one that cannot be deleted fails the call.
-            chains.AddRange(RemoveTargetLeftovers(current?.Policy, isRequired: true));
+            chains.AddRange(await RemoveTargetLeftoversAsync(current?.Policy, isRequired: true, linked.Token).ConfigureAwait(false));
             CreateBackupDirectories();
 
             StepHook?.Invoke(RepoOwnerStep.PolicyDirectoriesReady);
@@ -564,7 +564,7 @@ internal sealed partial class RepoOwner
 
         // What cannot be deleted now is found again by the next session start, and by the call that adds a target. A session start calls no target, so the
         // chains that the leftovers name are left to step 8 of the next run. They are kept if the take fails after this, since the files are gone.
-        BackupTargets.CloseAtNextRun(RemoveTargetLeftovers(loaded.Policy, isRequired: false));
+        BackupTargets.CloseAtNextRun(await RemoveTargetLeftoversAsync(loaded.Policy, isRequired: false, cancellationToken).ConfigureAwait(false));
     }
 
     // Removes the cursors and base files of the targets that a policy does not name, or all of them if there is none, and the temporary files beside them.
@@ -576,10 +576,15 @@ internal sealed partial class RepoOwner
     //
     // Returns the chains that the files that were removed name, each once: they get no more backups. A file that cannot be read names none, and its chain stays
     // open. Until a target can be removed (slice P9) there is no leftover but one that something outside the library put there.
-    private List<BackupChainLeftOpen> RemoveTargetLeftovers(BackupPolicy? policy, bool isRequired)
+    //
+    // At a change of the policy, which is what requires the removal, the passes of the targets go on, and one can replace or delete a file of its target while
+    // it is read here. A file that is gone by then, or whose name is not there while it is replaced, is no leftover: a pass writes only what its target has
+    // now. An open that is denied is tried again for the usual access wait. At a session start there is no pass, and nothing is waited for.
+    private async ValueTask<List<BackupChainLeftOpen>> RemoveTargetLeftoversAsync(BackupPolicy? policy, bool isRequired, CancellationToken cancellationToken)
     {
         var directory = Layout.Backup.TargetsDirectory;
         var chains = new List<BackupChainLeftOpen>();
+        var retry = RetryTimer.Start(isRequired ? PolicyLockWait : TimeSpan.Zero, PolicyWriteRetryDelay);
 
         try
         {
@@ -603,7 +608,11 @@ internal sealed partial class RepoOwner
 
                 try
                 {
-                    recorded = ReadRecordedChain(file, isBase);
+                    recorded = await ReadRecordedChainAsync(file, isBase).ConfigureAwait(false);
+                }
+                catch (FileNotFoundException)
+                {
+                    continue;
                 }
                 catch (IOException) when (target is null)
                 {
@@ -627,9 +636,24 @@ internal sealed partial class RepoOwner
         return chains;
 
         // Null if the file cannot be parsed.
-        static (Guid ChainId, BackupTargetContent Content)? ReadRecordedChain(IAbsoluteFilePath file, bool isBase)
+        async ValueTask<(Guid ChainId, BackupTargetContent Content)?> ReadRecordedChainAsync(IAbsoluteFilePath file, bool isBase)
         {
-            byte[] bytes = BackupKeyFile.Read(file);
+            byte[] bytes;
+
+            while (true)
+            {
+                try
+                {
+                    StepHook?.Invoke(RepoOwnerStep.TargetFileReading);
+                    bytes = BackupKeyFile.Read(file);
+                    break;
+                }
+                catch (IOException ex) when (ex is UnauthorizedIOAccessException or FileDeletePendingException)
+                {
+                    if (!await retry.TryWaitAsync(cancellationToken).ConfigureAwait(false))
+                        throw;
+                }
+            }
 
             if (isBase)
                 return BackupBaseFile.Parse(bytes).File is { } begun ? (begun.ChainId, begun.Content) : null;

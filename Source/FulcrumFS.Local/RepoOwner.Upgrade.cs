@@ -75,7 +75,8 @@ internal sealed partial class RepoOwner
     // MUST BE CALLED BY A TAKE, BEFORE IT OPENS THE LOCK FILE, which creates it: refuses a backup chain, and refuses a repository of format version 1
     // or 2 if the instance is not allowed to upgrade it, with nothing changed in the directory, not even a lock file left behind. The reading of the
     // info file is what refuses the chain. It is made without the lock, which is safe because the file is only ever replaced as a whole, and both
-    // checks are made again under the lock.
+    // checks are made again under the lock. A file that looks missing here because its owner is replacing it is refused nothing: the lock file is there then,
+    // and is held.
     private void RefuseBeforeTheLock()
     {
         if (Layout.IsRepository)

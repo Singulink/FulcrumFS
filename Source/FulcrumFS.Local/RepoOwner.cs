@@ -123,6 +123,12 @@ internal enum RepoOwnerStep
     PolicyFileReading,
 
     /// <summary>
+    /// A session start or a call that sets the backup policy has found a file of a target in <c>backup/targets/</c>, and is about to read it to find out whether
+    /// it is a leftover.
+    /// </summary>
+    TargetFileReading,
+
+    /// <summary>
     /// A dispose has marked the instance as disposed and has not cancelled the instance's lifetime yet.
     /// </summary>
     DisposeMarked,
