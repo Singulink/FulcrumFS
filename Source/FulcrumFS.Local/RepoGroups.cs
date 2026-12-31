@@ -58,6 +58,37 @@ internal enum RepoGroupMove
 }
 
 /// <summary>
+/// Where the listing for a copy found the group of a file (see <see cref="RepoGroups.ListForCopyLocked"/>).
+/// </summary>
+internal enum RepoGroupPlace
+{
+    /// <summary>
+    /// The group is in neither the files directory nor the retained directory, and both of those are there.
+    /// </summary>
+    None,
+
+    /// <summary>
+    /// The group is in the files directory and has no whole-file delete marker.
+    /// </summary>
+    Files,
+
+    /// <summary>
+    /// The group is in the files directory and has the whole-file delete marker: it is stuck, and the file is deleted.
+    /// </summary>
+    FilesPendingDeletion,
+
+    /// <summary>
+    /// The group is in the retained directory, where a run moved it to carry out the deletion of the file.
+    /// </summary>
+    Retained,
+}
+
+/// <summary>
+/// A file of a group: its name in the group and its length.
+/// </summary>
+internal readonly record struct RepoGroupFile(string Name, long Length);
+
+/// <summary>
 /// The groups in the files directory of a format version 3 repository: how a reader finds one, what the whole-file delete marker does to it, and how a group
 /// leaves the files directory: when the journal rolls its transaction back, and when a run carries out its deletion.
 /// </summary>
@@ -199,6 +230,37 @@ internal sealed class RepoGroups
 
         fileNames.RemoveRange(start, fileNames.Count - start);
         return RepoGroupState.PendingDeletion;
+    }
+
+    /// <summary>
+    /// MUST BE CALLED WITH THE FILE'S LOCK HELD. Lists the group of a file for a copy to a backup, wherever it is: in the files directory, with or without
+    /// the whole-file delete marker, or else in the retained directory.
+    /// </summary>
+    /// <param name="layout">The layout of the repository.</param>
+    /// <param name="fileGuid">The <see cref="FileId.Guid"/> of the file.</param>
+    /// <param name="files">The list that every file of the group is added to with its length. Directories are left out, and so is the marker.</param>
+    /// <remarks>
+    /// This is not a reader's view: a reader finds no file where there is a marker or where the group is retained (see
+    /// <see cref="List(RepoLayout, Guid, List{string})"/>). Everything that changes a group, moves it or removes it takes the file's lock, so the listing is
+    /// an exact picture of the group at one moment.
+    /// </remarks>
+    /// <exception cref="IOException">The group is there and could not be listed, or it was not found and the files directory or the retained directory is not
+    /// there either, as when the volume has stopped answering: nothing is known of the group then, and it must not be taken for one that is gone.</exception>
+    public static RepoGroupPlace ListForCopyLocked(RepoLayout layout, Guid fileGuid, List<RepoGroupFile> files)
+    {
+        if (TryListAll(layout.GetGroupDirectory(fileGuid), files, out bool isDeleted))
+            return isDeleted ? RepoGroupPlace.FilesPendingDeletion : RepoGroupPlace.Files;
+
+        if (TryListAll(layout.GetRetainedGroupDirectory(fileGuid), files, out _))
+            return RepoGroupPlace.Retained;
+
+        if (!layout.FilesDirectory.Exists || !layout.RetainedDirectory.Exists)
+        {
+            throw new DirectoryNotFoundException(
+                $"The group of file ID '{fileGuid}' could not be looked for: the repository at '{layout.BaseDirectory.PathDisplay}' cannot be read.");
+        }
+
+        return RepoGroupPlace.None;
     }
 
     /// <summary>
@@ -396,6 +458,43 @@ internal sealed class RepoGroups
     private RepoGroupMove NotFoundIfFilesDirectoryIsThere()
     {
         return _layout.FilesDirectory.Exists ? RepoGroupMove.NotFound : RepoGroupMove.Unreachable;
+    }
+
+    // Adds the files of a group to a list with their lengths, but for the whole-file delete marker, and returns false if the group is not there.
+    private static bool TryListAll(IAbsoluteDirectoryPath group, List<RepoGroupFile> files, out bool isDeleted)
+    {
+        int start = files.Count;
+        isDeleted = false;
+
+        try
+        {
+            var found = new FileSystemEnumerable<RepoGroupFile>(
+                group.PathExport, static (ref entry) => new RepoGroupFile(entry.FileName.ToString(), entry.Length), _listOptions)
+            {
+                ShouldIncludePredicate = static (ref entry) => !entry.IsDirectory,
+            };
+
+            foreach (var file in found)
+            {
+                if (file.Name.Equals(RepoLayout.DeletedMarkerName, _markerNameComparison))
+                    isDeleted = true;
+                else
+                    files.Add(file);
+            }
+
+            return true;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            files.RemoveRange(start, files.Count - start);
+            return false;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            // As in List.
+            files.RemoveRange(start, files.Count - start);
+            throw new UnauthorizedIOAccessException(ex.Message, ex);
+        }
     }
 
     private static bool TryWriteDeletedMarker(IAbsoluteDirectoryPath group)

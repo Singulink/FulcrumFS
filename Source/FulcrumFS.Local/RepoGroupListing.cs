@@ -296,6 +296,11 @@ internal sealed class RepoGroupListing
     public int Count => _entries.Count;
 
     /// <summary>
+    /// Gets the entries of the last listing. The list is the same object after the next one, with the entries of that one.
+    /// </summary>
+    public IReadOnlyList<RepoGroupEntry> Entries => _entries;
+
+    /// <summary>
     /// Gets an entry of the last listing.
     /// </summary>
     public RepoGroupEntry this[int index] => _entries[index];
@@ -317,6 +322,24 @@ internal sealed class RepoGroupListing
 
         ListedHook?.Invoke(fileGuid);
         return State;
+    }
+
+    /// <summary>
+    /// Reads the entries of a group that the caller has listed itself, so that the rule can be asked about them: a group that is copied to a backup, or a
+    /// chain's copy of one (see <see cref="BackupGroupListing"/>). Nothing is looked at on the disk, and <see cref="State"/> is
+    /// <see cref="RepoGroupState.Live"/> whatever the names say. The entries are in the order of the files.
+    /// </summary>
+    /// <param name="fileGuid">The <see cref="FileId.Guid"/> of the file.</param>
+    /// <param name="files">The files of the group.</param>
+    public void Load(Guid fileGuid, IReadOnlyList<RepoGroupFile> files)
+    {
+        FileGuid = fileGuid;
+        State = RepoGroupState.Live;
+        _names.Clear();
+        _entries.Clear();
+
+        for (int i = 0; i < files.Count; i++)
+            _entries.Add(RepoGroupEntry.Parse(files[i].Name));
     }
 
     /// <summary>

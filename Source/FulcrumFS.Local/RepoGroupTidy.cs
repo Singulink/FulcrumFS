@@ -47,9 +47,10 @@ internal readonly record struct RepoGroupTidyResult(RepoGroupTidyOutcome Outcome
 /// touch: the touch it wrote stays for the next run. A run calls it in step 7 for each file with touches in its listing, under the file's lock alone,
 /// and removes the touches itself (see <see cref="RepoHousekeeping"/>).</para>
 /// <para>
-/// <b>What is leftover</b> (see <see cref="RepoGroupListing"/>): of each variant, every data file and alias of a generation below its highest, and
-/// every one of its highest generation if a delete marker has that generation, malformed aliases included. A leftover alias names a data file but
-/// keeps none. A leftover data file that an alias names which is not itself leftover stays, as that alias's backing file (decision 30).</para>
+/// <b>What is leftover</b> (see <see cref="RepoGroupLiveness"/>, which holds the rules): of each variant, every data file and alias of a generation
+/// below its highest, and every one of its highest generation if a delete marker has that generation, malformed aliases included. A leftover alias
+/// names a data file but keeps none. A leftover data file that an alias names which is not itself leftover stays, as that alias's backing file
+/// (decision 30).</para>
 /// <para>
 /// <b>What it removes, in this order:</b></para>
 /// <list type="number">
@@ -137,8 +138,7 @@ internal static class RepoGroupTidy
 
         if (mayHaveLeftovers)
         {
-            var highest = GetHighestGenerations(listing);
-            var named = GetNamedDataFiles(listing, highest);
+            var liveness = new RepoGroupLiveness(listing.Entries);
             HashSet<string>? removedNames = null;
             int tried = 0;
 
@@ -147,7 +147,7 @@ internal static class RepoGroupTidy
             {
                 var entry = listing[i];
 
-                if (entry.Kind is RepoGroupEntryKind.Alias or RepoGroupEntryKind.MalformedAlias && IsUnnamedLeftover(entry, highest, named))
+                if (entry.Kind is RepoGroupEntryKind.Alias or RepoGroupEntryKind.MalformedAlias && !liveness.IsNeeded(entry))
                     RemoveLeftover(entry.Name);
             }
 
@@ -156,7 +156,7 @@ internal static class RepoGroupTidy
             {
                 var entry = listing[i];
 
-                if (entry.Kind is RepoGroupEntryKind.Data && IsUnnamedLeftover(entry, highest, named))
+                if (entry.Kind is RepoGroupEntryKind.Data && !liveness.IsNeeded(entry))
                     RemoveLeftover(entry.Name);
             }
 
@@ -182,8 +182,7 @@ internal static class RepoGroupTidy
                 if (!isListed)
                     return new(RepoGroupTidyOutcome.Tidied, 0, tried);
 
-                highest = GetHighestGenerations(listing);
-                named = GetNamedDataFiles(listing, highest);
+                liveness = new RepoGroupLiveness(listing.Entries);
                 removed = removedNames?.Count ?? 0;
 
                 for (int i = 0; i < listing.Count; i++)
@@ -193,7 +192,7 @@ internal static class RepoGroupTidy
                     if (removedNames?.Contains(entry.Name) is true)
                         removed--;
 
-                    if (IsUnnamedLeftover(entry, highest, named))
+                    if (!liveness.IsNeeded(entry))
                         left++;
                 }
             }
@@ -203,7 +202,7 @@ internal static class RepoGroupTidy
             {
                 var entry = listing[i];
 
-                if (entry.Kind is not RepoGroupEntryKind.DeleteMarker || IsHidingAny(entry, listing))
+                if (entry.Kind is not RepoGroupEntryKind.DeleteMarker || RepoGroupLiveness.IsHidingAny(entry, listing.Entries))
                     continue;
 
                 if (TryRemove(owner, fileGuid, group, entry.Name))
@@ -239,86 +238,6 @@ internal static class RepoGroupTidy
         }
 
         return new(RepoGroupTidyOutcome.Tidied, removed, left);
-    }
-
-    // The highest generation of each variant that has an entry in the listing, and whether a delete marker has it: the generation that the rule of the
-    // plan's 8.3 reads.
-    private static Dictionary<string, (int Generation, bool IsRetired)> GetHighestGenerations(RepoGroupListing listing)
-    {
-        var highest = new Dictionary<string, (int Generation, bool IsRetired)>(StringComparer.Ordinal);
-
-        for (int i = 0; i < listing.Count; i++)
-        {
-            var entry = listing[i];
-
-            if (entry.VariantId is not { } variantId)
-                continue;
-
-            bool isMarker = entry.Kind is RepoGroupEntryKind.DeleteMarker;
-
-            if (!highest.TryGetValue(variantId, out var known) || entry.Generation > known.Generation)
-                highest[variantId] = (entry.Generation, isMarker);
-            else if (entry.Generation == known.Generation && isMarker)
-                highest[variantId] = (known.Generation, true);
-        }
-
-        return highest;
-    }
-
-    // The data files that the aliases name which are not leftover themselves: the backing files that the tidy keeps (decision 30).
-    private static HashSet<string>? GetNamedDataFiles(RepoGroupListing listing, Dictionary<string, (int Generation, bool IsRetired)> highest)
-    {
-        HashSet<string>? named = null;
-
-        for (int i = 0; i < listing.Count; i++)
-        {
-            var entry = listing[i];
-
-            if (entry.Kind is RepoGroupEntryKind.Alias && !IsLeftover(entry, highest))
-                (named ??= new(StringComparer.Ordinal)).Add(entry.AliasTarget!);
-        }
-
-        return named;
-    }
-
-    // Whether an entry is a leftover that the tidy removes: one by the rule of the plan's 8.3 that is not a data file that an alias names.
-    private static bool IsUnnamedLeftover(RepoGroupEntry entry, Dictionary<string, (int Generation, bool IsRetired)> highest, HashSet<string>? named)
-    {
-        return IsLeftover(entry, highest) && (entry.Kind is not RepoGroupEntryKind.Data || named?.Contains(entry.Name) is not true);
-    }
-
-    // Whether an entry is leftover by the rule of the plan's 8.3: a data file or an alias, malformed or not, of a generation below the highest of its
-    // variant, or of the highest if a delete marker has it. A delete marker is never leftover by this: the tidy removes it by a rule of its own.
-    private static bool IsLeftover(RepoGroupEntry entry, Dictionary<string, (int Generation, bool IsRetired)> highest)
-    {
-        if (entry.Kind is RepoGroupEntryKind.DeleteMarker || entry.VariantId is not { } variantId)
-            return false;
-
-        var (generation, isRetired) = highest[variantId];
-        return entry.Generation < generation || isRetired;
-    }
-
-    // Whether a delete marker hides something in the listing: a data file or an alias of its variant, malformed or not, at or below its generation and
-    // above that of the next lower marker, which hides what is below it.
-    private static bool IsHidingAny(RepoGroupEntry marker, RepoGroupListing listing)
-    {
-        int nextLower = -1;
-        int highestHidden = -1;
-
-        for (int i = 0; i < listing.Count; i++)
-        {
-            var entry = listing[i];
-
-            if (entry.VariantId != marker.VariantId || entry.Generation > marker.Generation)
-                continue;
-
-            if (entry.Kind is not RepoGroupEntryKind.DeleteMarker)
-                highestHidden = Math.Max(highestHidden, entry.Generation);
-            else if (entry.Generation < marker.Generation)
-                nextLower = Math.Max(nextLower, entry.Generation);
-        }
-
-        return highestHidden > nextLower;
     }
 
     // Removes one leftover, and returns false if it may still be there: something holds it open, or its deletion is pending, so that its name is still
