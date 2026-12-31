@@ -20,8 +20,8 @@ internal sealed partial class RepoOwner
     /// does. It starts a question to the source if one is due (see <see cref="ReferenceTimeValidation.Look"/>).
     /// </summary>
     /// <remarks>
-    /// A run that seals looks twice: at its start, which asks ahead of time and whose answer is not used, and right before the commit. The times of the change set
-    /// come from the second look alone (see <see cref="CheckedTime"/>).
+    /// A run that seals looks twice: at its start, which asks ahead of time and whose answer is not used, and at the seal, right before it writes the change set.
+    /// The times of the change set come from the second look alone (see <see cref="CheckedTime"/>).
     /// </remarks>
     /// <param name="policy">The policy that the caller goes by.</param>
     public CheckedTime LookAtTime(BackupPolicy policy)

@@ -42,7 +42,7 @@ public sealed class RepoHousekeepingSealTests
         (header.Reference, header.Previous).ShouldBe((result.Sealed.ShouldNotBeNull(), null));
         header.Reference.Run.ShouldBe(1);
         (header.Times.ReadFrom, header.Times.ReadTo, header.Times.SealedAt).ShouldBe((start, start + (5 * Second), start + (12 * Second)));
-        header.Times.ValidatedBy.ShouldBeNull();
+        header.Times.ValidatedBy.ShouldBe(BackupTimeValidation.SystemClock);
         changeSets.InSequenceFile.ShouldBe(header.Reference);
 
         // Every line, in the order of a change set.
@@ -52,7 +52,7 @@ public sealed class RepoHousekeepingSealTests
         // As text, for what the reader does not say.
         string text = File.ReadAllText(h.Layout.Backup.GetChangeSetFile(1).PathExport);
         text.ShouldContain("\nprevious none\n");
-        text.ShouldContain("\ntime-validated no\n");
+        text.ShouldContain("\ntime-validated yes system-clock\n");
 
         // The next one names it.
         await h.CommittedAsync(adds: 1);

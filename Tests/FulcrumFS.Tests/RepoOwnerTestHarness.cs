@@ -44,7 +44,7 @@ internal sealed class RepoOwnerTestHarness
 
     public IAbsoluteDirectoryPath BaseDirectory { get; }
 
-    public ManualTimeProvider Time { get; } = new(StartTime);
+    public ManualTimeProvider Time { get; init; } = new(StartTime);
 
     // The validation of the clock that the owners of the harness share, and those of another harness that is given it, as the repositories of a process do. The
     // time of a question runs out only when the test moves the clock.

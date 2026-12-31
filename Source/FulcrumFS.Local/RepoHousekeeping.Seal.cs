@@ -28,6 +28,10 @@ namespace FulcrumFS;
 /// sets that are there as well as by that file. So the run goes on and consumes what it reported, and each later run of the session tries to write the file
 /// again. Were the run to stop there, every run would commit the whole report once more for as long as something holds the file.</para>
 /// <para>
+/// <b>The times of a change set</b> are recorded as validated if the look at the clock says so that the seal makes when it begins to write it (see
+/// <c>GetRunTimes</c>). A reference time source is not waited for, and one that cannot be reached fails nothing: the times are recorded as not validated then.
+/// Every run under a policy also looks when it starts, only to have the source asked ahead of its seal (see <see cref="RepoOwner.LookAtTime"/>).</para>
+/// <para>
 /// <b>A run that has nothing to report seals nothing</b> and goes on with its consume step, unless it starts the base of a target: a base begins at a change
 /// set, even at one that has no line.</para>
 /// </remarks>
@@ -379,16 +383,19 @@ internal sealed partial class RepoHousekeeping
     }
 
     // The three times come from one reading of the system clock, less what the monotonic clock has measured since the note and since the cut, so that a clock
-    // that is stepped during the run cannot put them out of order. The time is recorded as not validated: nothing validates one yet.
+    // that is stepped during the run cannot put them out of order. That reading is the look which says whether the clock is validated, and no other is taken: a
+    // clock that is set right before or after it is not the clock that was validated. So the three are validated together or not at all.
+    //
+    // The look waits for nothing and never throws, and what it says at this moment is recorded. The policy is read once, so that the kind of clock and the
+    // offset it may be off by are of one policy: the one that is in force now. A change of the policy waits for the run, so it is also that of the run's start.
     private BackupRunTimes GetRunTimes()
     {
         var note = _stagedNote!;
+        var time = _owner.LookAtTime(_owner.BackupPolicy!);
 
-        long now = _time.GetTimestamp();
-        var sealedAt = _time.GetUtcNow().UtcDateTime;
+        return new BackupRunTimes(GetTimeOf(note.NotedTimestamp), GetTimeOf(note.CutTimestamp), time.UtcNow, time.ValidatedBy);
 
-        return new BackupRunTimes(
-            sealedAt - _time.GetElapsedTime(note.NotedTimestamp, now), sealedAt - _time.GetElapsedTime(note.CutTimestamp, now), sealedAt, validatedBy: null);
+        DateTime GetTimeOf(long timestamp) => time.UtcNow - _time.GetElapsedTime(timestamp, time.Timestamp);
     }
 
     // The last change set that the repository sealed, or null if it has sealed none.

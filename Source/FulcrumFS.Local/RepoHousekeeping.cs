@@ -749,6 +749,11 @@ internal sealed partial class RepoHousekeeping : IRepoActedOnFiles
             _memorySession = session;
         }
 
+        // Has the reference time source asked if it is time to, as early as the run can, so that its answer is there by the seal. What the look says is not used,
+        // and it waits for nothing (see GetRunTimes).
+        if (_owner.BackupPolicy is { } policy)
+            _owner.LookAtTime(policy);
+
         // 1. Check and finish. The confirmation at the start of the run, which also precedes the step.
         if (!ConfirmOwnership())
             return GetEndedOutcome(session, result);
