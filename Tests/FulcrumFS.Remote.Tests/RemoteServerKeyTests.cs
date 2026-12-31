@@ -44,7 +44,8 @@ public sealed class RemoteServerKeyTests
         Should.Throw<ArgumentException>(() => RemoteServerKey.Create("a.b", "backup-read")).Message.ShouldStartWith("The ID of the key can contain only");
         Should.Throw<ArgumentException>(() => RemoteServerKey.Create(string.Empty, "backup-read")).Message.ShouldBe("The ID of the key is not set.");
         Should.Throw<ArgumentException>(() => RemoteServerKey.Create("a")).Message.ShouldBe("The rights of the key are not valid: there are none.");
-        Should.Throw<ArgumentException>(() => RemoteServerKey.Create("a", "read")).Message.ShouldContain("there is no right 'read'");
+        Should.Throw<ArgumentException>(() => RemoteServerKey.Create("a", "read")).Message.ShouldContain("number 1 is not one of 'backup-read'");
+        Should.Throw<ArgumentException>(() => RemoteServerKey.Create(new string('A', 43), "backup-read")).Message.ShouldContain("has the form of a secret");
     }
 
     // --- Checking a header ---
@@ -136,6 +137,30 @@ public sealed class RemoteServerKeyTests
 
         new RemoteServerKeys(Options.Create(options)).TryAuthenticate($"Bearer node1.{Secret}", out _, out var refusal, out _).ShouldBeFalse();
         refusal.ShouldBe(RemoteKeyRefusal.Malformed);
+    }
+
+    [TestMethod]
+    public void TryAuthenticate_ChecksASecret_WhetherOrNotTheIdIsKnown()
+    {
+        // The answer takes as long for an ID that no key has, so that it cannot be told by the time. That the check itself takes the same time wherever the
+        // secret differs has no test.
+        var key = RemoteServerKey.Create("node1", "backup-write");
+        var options = new RemoteServerOptions { Backups = new() };
+        options.Backups.Areas["a"] = new() { Keys = { new() { Id = key.Id, SecretHash = key.SecretHash, Rights = { "backup-write" } } } };
+        int checks = 0;
+
+        var keys = new RemoteServerKeys(Options.Create(options)) {
+            MatchesSecret = (secret, hash) => {
+                checks++;
+                return RemoteKeySecret.Matches(secret, hash);
+            },
+        };
+
+        keys.TryAuthenticate($"Bearer {key.Key}", out _, out _, out _).ShouldBeTrue();
+        checks.ShouldBe(1);
+
+        keys.TryAuthenticate($"Bearer nobody.{GetSecret(key)}", out _, out var refusal, out _).ShouldBeFalse();
+        (refusal, checks).ShouldBe((RemoteKeyRefusal.UnknownId, 2));
     }
 
     // --- Helpers ---

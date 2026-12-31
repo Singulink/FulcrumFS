@@ -24,6 +24,16 @@ internal sealed class RemoteServerKeys
     }
 
     /// <summary>
+    /// Gets all keys.
+    /// </summary>
+    public IEnumerable<RemoteServerKeyEntry> All => _keys.Values;
+
+    /// <summary>
+    /// Gets the check of a secret against a hash, which tests replace to see that it is made.
+    /// </summary>
+    internal Func<ReadOnlySpan<char>, ReadOnlySpan<byte>, bool> MatchesSecret { get; init; } = RemoteKeySecret.Matches;
+
+    /// <summary>
     /// Finds the key that a request has in its <c>Authorization</c> header and checks its secret.
     /// </summary>
     /// <param name="authorization">The values of the header.</param>
@@ -55,7 +65,7 @@ internal sealed class RemoteServerKeys
             return false;
 
         _keys.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(text[..idLength], out var entry);
-        bool isSecretRight = RemoteKeySecret.Matches(text[(idLength + 1)..], entry?.SecretHash ?? _noHash);
+        bool isSecretRight = MatchesSecret(text[(idLength + 1)..], entry?.SecretHash ?? _noHash);
 
         if (entry is null)
         {

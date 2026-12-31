@@ -29,8 +29,7 @@ public sealed class RemoteServerOptionsTests
                 "Areas": {
                   "group-a": {
                     "Directory": {{Dir("a")}},
-                    "MinimumRetention": "30.00:00:00",
-                    "QuotaBytes": 4000000000000,
+                    "MinimumRetention": null,
                     "Keys": [
                       { "Id": "node1", "SecretHash": "{{Hash}}", "Rights": [ "backup-write" ] },
                       { "Id": "node_2", "SecretHash": "{{Hash}}", "Rights": [ "backup-read", "backup-write" ] }
@@ -48,11 +47,12 @@ public sealed class RemoteServerOptionsTests
         areas.Keys.ShouldBe(["group-a", "GROUP_B"], ignoreOrder: true);
 
         var a = areas["Group-A"];
-        (a.MinimumRetention, a.QuotaBytes).ShouldBe((TimeSpan.FromDays(30), 4_000_000_000_000));
         a.Keys.Select(k => (k.Id, k.SecretHash, string.Join(",", k.Rights))).ShouldBe([("node1", Hash, "backup-write"), ("node_2", Hash, "backup-read,backup-write")]);
 
-        var b = areas["group_b"];
-        (b.MinimumRetention, b.QuotaBytes, b.Keys.Count).ShouldBe((null, null, 0));
+        areas["group_b"].Keys.ShouldBeEmpty();
+
+        foreach (var area in areas.Values)
+            (area.MinimumRetention, area.QuotaBytes).ShouldBe((null, null));
     }
 
     [TestMethod]
@@ -90,7 +90,7 @@ public sealed class RemoteServerOptionsTests
 
         GetProblems($$"""{ "Repositories": { "Directory": {{Dir("r")}} } }""").ShouldBe([NotAvailable]);
         GetProblems($$"""{ "Repositories": { "Directory": {{Dir("r")}}, "Unknown": 1 } }""").ShouldBe([NotAvailable]);
-        GetProblems("""{ "Repositories": { "Directory": "relative" } }""").ShouldMatch(NotAvailable, "Repositories:Directory: 'relative' is not a valid");
+        GetProblems("""{ "Repositories": { "Directory": "relative" } }""").ShouldMatch(NotAvailable, "Repositories:Directory: The value is not a valid");
 
         // Also beside a role that is there.
         GetProblems($$"""{ "Repositories": { "Directory": {{Dir("r")}} }, "Backups": { "Areas": { "a": { "Directory": {{Dir("r")}} } } } }""")
@@ -118,12 +118,32 @@ public sealed class RemoteServerOptionsTests
     }
 
     [TestMethod]
+    public void Limits_AreRefused_WhateverTheirValue()
+    {
+        const string NoRetention = "Backups:Areas:a:MinimumRetention: A minimum retention is not available in this version. Remove the setting.";
+        const string NoQuota = "Backups:Areas:a:QuotaBytes: A quota is not available in this version. Remove the setting.";
+
+        GetProblems(Areas($$""" "a": { "Directory": {{Dir("a")}}, "MinimumRetention": "30.00:00:00" } """)).ShouldBe([NoRetention]);
+        GetProblems(Areas($$""" "a": { "Directory": {{Dir("a")}}, "QuotaBytes": 4000000000000 } """)).ShouldBe([NoQuota]);
+        GetProblems(Areas($$""" "a": { "Directory": {{Dir("a")}}, "QuotaBytes": 1, "MinimumRetention": "1" } """)).ShouldBe([NoRetention, NoQuota]);
+    }
+
+    [TestMethod]
+    public void Limits_ThatAreEmpty_AreRefused_AsEmpty()
+    {
+        // This stays when the limits are there.
+        GetProblems(Areas($$""" "a": { "Directory": {{Dir("a")}}, "MinimumRetention": "", "QuotaBytes": "" }, "b": { "QuotaBytes": "" } """)).ShouldMatch(
+            "Backups:Areas:a:MinimumRetention: The value is empty.", "Backups:Areas:a:QuotaBytes: The value is empty.",
+            "Backups:Areas:b:QuotaBytes: The value is empty.");
+    }
+
+    [TestMethod]
     public void MinimumRetention_MustBePositive()
     {
         foreach (string value in (string[])["00:00:00", "-1.00:00:00"])
         {
             GetProblems(Areas($$""" "a": { "Directory": {{Dir("a")}}, "MinimumRetention": "{{value}}" } """))
-                .ShouldMatch("Backups:Areas:a:MinimumRetention: The time must be positive");
+                .Last().ShouldStartWith("Backups:Areas:a:MinimumRetention: The time must be positive");
         }
     }
 
@@ -133,7 +153,7 @@ public sealed class RemoteServerOptionsTests
         foreach (long value in (long[])[0, -1])
         {
             GetProblems(Areas($$""" "a": { "Directory": {{Dir("a")}}, "QuotaBytes": {{value}} } """))
-                .ShouldBe([$"Backups:Areas:a:QuotaBytes: The number must be positive, and it is {value}."]);
+                .Last().ShouldBe($"Backups:Areas:a:QuotaBytes: The number must be positive, and it is {value}.");
         }
     }
 
@@ -148,6 +168,10 @@ public sealed class RemoteServerOptionsTests
 
         problem.ShouldStartWith("The section 'Backups' cannot be read: ");
         problem.ShouldContain(expected);
+
+        // The value of any setting can be a key that was put in the wrong place.
+        problem.ShouldNotContain("a month");
+        problem.ShouldNotContain("4 TB");
     }
 
     // --- Directories ---
@@ -155,9 +179,9 @@ public sealed class RemoteServerOptionsTests
     [TestMethod]
     public void Directory_MustBeAnAbsolutePathThatExists()
     {
-        GetProblems(Areas(""" "a": { "QuotaBytes": 1 } """)).ShouldBe(["Backups:Areas:a:Directory: The directory is not set."]);
+        GetProblems(Areas(""" "a": { "Keys": [] } """)).ShouldBe(["Backups:Areas:a:Directory: The directory is not set."]);
         GetProblems(Areas(""" "a": { "Directory": "" } """)).Last().ShouldBe("Backups:Areas:a:Directory: The directory is not set.");
-        GetProblems(Areas(""" "a": { "Directory": "backups/a" } """)).ShouldMatch("Backups:Areas:a:Directory: 'backups/a' is not a valid absolute path");
+        GetProblems(Areas(""" "a": { "Directory": "backups/a" } """)).ShouldMatch("Backups:Areas:a:Directory: The value is not a valid absolute path");
         GetProblems(Areas($$""" "a": { "Directory": {{Quote(_directory.Path.PathDisplay + "/a ")}} } """)).ShouldMatch("Backups:Areas:a:Directory: ");
 
         // It is not created.
@@ -180,6 +204,19 @@ public sealed class RemoteServerOptionsTests
 
         GetProblems(Areas($$""" "a": { "Directory": {{Quote(path)}} } """))
             .ShouldBe([$"Backups:Areas:a:Directory: '{path}' is a network path. The directory must be on a local file system."]);
+    }
+
+    [TestMethod]
+    [OSCondition(OperatingSystems.Windows)]
+    public void Directory_CannotBeOnANetworkDrive()
+    {
+        // A test cannot map a drive, so this one says that the drive of the directory is one.
+        var options = new RemoteServerOptions { Backups = new() };
+        options.Backups.Areas["a"] = new() { Directory = _directory.Create("a") };
+
+        new RemoteServerOptionsValidator().Validate(null, options).Succeeded.ShouldBeTrue();
+        new RemoteServerOptionsValidator { GetDriveType = _ => DriveType.Network }.Validate(null, options).Failures.ShouldNotBeNull()
+            .Single().ShouldEndWith("is on a network drive. The directory must be on a local file system.");
     }
 
     [TestMethod]
@@ -215,10 +252,13 @@ public sealed class RemoteServerOptionsTests
         string second = first.Replace("node1", "Node1");
 
         GetProblems(Areas($$""" "a": { "Directory": {{Dir("a")}}, "Keys": [ {{first}}, {{second}} ] } """))
-            .ShouldMatch("Backups:Areas:a:Keys:1:Id: The key at 'Backups:Areas:a:Keys:0' has the ID 'Node1' too.");
+            .ShouldMatch("Backups:Areas:a:Keys:1:Id: The key at 'Backups:Areas:a:Keys:0' has the same ID.");
 
         GetProblems(Areas($$""" "a": { "Directory": {{Dir("a")}}, "Keys": [ {{first}} ] }, "b": { "Directory": {{Dir("b")}}, "Keys": [ {{second}} ] } """))
-            .ShouldMatch("Backups:Areas:b:Keys:0:Id: The key at 'Backups:Areas:a:Keys:0' has the ID 'Node1' too.");
+            .ShouldMatch("Backups:Areas:b:Keys:0:Id: The key at 'Backups:Areas:a:Keys:0' has the same ID.");
+
+        // Its ID would be in the log. This one can be the secret of a key.
+        GetProblems(Key(new string('A', 43), Hash, "\"backup-read\"")).ShouldMatch("Backups:Areas:a:Keys:0:Id: The ID of a key has the form of a secret");
     }
 
     [TestMethod]
@@ -237,8 +277,8 @@ public sealed class RemoteServerOptionsTests
 
     [TestMethod]
     [DataRow("", "there are none")]
-    [DataRow("\"backup-delete\"", "there is no right 'backup-delete', only 'backup-read' and 'backup-write'")]
-    [DataRow("\"backup-read\", \"Backup-Write\"", "there is no right 'Backup-Write', only 'backup-read' and 'backup-write'")]
+    [DataRow("\"backup-delete\"", "number 1 is not one of 'backup-read' and 'backup-write'")]
+    [DataRow("\"backup-read\", \"Backup-Write\"", "number 2 is not one of 'backup-read' and 'backup-write'")]
     public void Rights_MustBeKnown_AndThereMustBeOne(string rights, string problem)
     {
         GetProblems(Key("node1", Hash, rights)).ShouldBe([$"Backups:Areas:a:Keys:0:Rights: The rights are not valid: {problem}."]);
@@ -252,7 +292,7 @@ public sealed class RemoteServerOptionsTests
               "a": { "Directory": "x", "QuotaBytes": -1, "MinimumRetention": "00:00", "Keys": [ { "Id": "a.b", "SecretHash": "c", "Rights": [ "d" ] } ] },
               "b": { "Directory": "y" }
             } } }
-            """).Count.ShouldBe(7);
+            """).Count.ShouldBe(9);
     }
 
     // --- Helpers ---

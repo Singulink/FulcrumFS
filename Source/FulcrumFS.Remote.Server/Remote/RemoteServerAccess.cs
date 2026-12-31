@@ -5,31 +5,27 @@ namespace FulcrumFS.Remote;
 /// <summary>
 /// What the gate let a request through with. An endpoint behind the gate takes it as a parameter.
 /// </summary>
-internal sealed class RemoteServerAccess
+internal sealed class RemoteServerAccess(RemoteServerKeyEntry key)
 {
-    private readonly RemoteServerKeyEntry _key;
-
-    public RemoteServerAccess(RemoteServerKeyEntry key)
-    {
-        _key = key;
-        UserId = $"{key.Scope}/{key.Id}";
-    }
-
     /// <summary>
     /// Gets the ID of the key.
     /// </summary>
-    public string KeyId => _key.Id;
+    public string KeyId => key.Id;
 
     /// <summary>
-    /// Gets an ID of the client that stays the same for as long as the key has its name and its area, such as <c>backups/group-a/node1</c>. No client of
-    /// another key has it. It is not secret.
+    /// Gets the ID of the client (see <see cref="RemoteServerKeyEntry.UserId"/>).
     /// </summary>
-    public string UserId { get; }
+    public string UserId => key.UserId;
+
+    /// <summary>
+    /// Gets what the key reaches, which is what the request is for (see <see cref="RemoteServerKeyEntry.Scope"/>).
+    /// </summary>
+    public string Scope => key.Scope;
 
     /// <summary>
     /// Gets what the key can do.
     /// </summary>
-    public RemoteServerRights Rights => _key.Rights;
+    public RemoteServerRights Rights => key.Rights;
 
     /// <summary>
     /// Gets the access of a request that the gate let through.
@@ -41,10 +37,19 @@ internal sealed class RemoteServerAccess
     }
 
     /// <summary>
-    /// Gets the <see cref="UserId"/> of a request that the gate let through. This is the function that upload endpoints of the HTTP library take for finding out
-    /// whose uploads a request is about.
+    /// Gets the <see cref="UserId"/> of whoever makes a request, whether the gate has let it through yet or not. This is the function that the HTTP library
+    /// takes for finding out whose uploads and whose idempotency keys a request is about.
     /// </summary>
-    public static ValueTask<string> GetUserIdAsync(HttpContext context) => new(Get(context).UserId);
+    /// <remarks>
+    /// <b>It says who the client is and not what it may do.</b> The key can be one for another area, or lack the right that the endpoint needs, so this does
+    /// not take the place of the gate.
+    /// </remarks>
+    /// <exception cref="Singulink.Net.Http.Api.UnauthorizedApiException">The key of the request is missing or not valid. It is the error that the gate
+    /// gives.</exception>
+    public static ValueTask<string> GetUserIdAsync(HttpContext context)
+    {
+        return new(RemoteServerAuthentication.Get(context).Key?.UserId ?? throw RemoteServerAuthentication.Refuse(context));
+    }
 
     /// <summary>
     /// Provides the parameter of an endpoint.

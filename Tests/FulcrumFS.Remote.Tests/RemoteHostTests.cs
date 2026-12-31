@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Singulink.Net.Http.Api.Service;
@@ -202,6 +203,19 @@ public sealed class RemoteHostTests
     }
 
     [TestMethod]
+    public async Task Log_HasTheKeysOfEachArea_WithTheirRights_AndNoHash()
+    {
+        await using var host = await RemoteTestHost.StartAsync();
+        await host.App.Services.GetServices<IHostedService>().OfType<BackupAreaService>().Single().ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(30));
+
+        host.Logs.Entries.ShouldContain(e => e.Text.Contains("until the service is started again: reader-a (backup-read), writer-a (backup-write)."));
+        host.Logs.Entries.ShouldContain(e => e.Text.Contains("until the service is started again: writer-b (backup-write)."));
+
+        foreach (string hash in new[] { host.Writer, host.Reader, host.WriterOfB }.Select(k => k.SecretHash.Split(':')[1]))
+            host.Logs.Entries.ShouldAllBe(e => !e.Text.Contains(hash));
+    }
+
+    [TestMethod]
     [DataRow("https://0.0.0.0:443", false)]
     [DataRow("http://localhost:5000", false)]
     [DataRow("http://127.0.0.1:5000", false)]
@@ -214,25 +228,60 @@ public sealed class RemoteHostTests
     [DataRow("http://backup.example.com:5000", true)]
     public void IsReachableWithoutTls_IsTrueForWhatOtherMachinesReachInTheClear(string address, bool expected)
     {
-        RemoteHost.IsReachableWithoutTls(address).ShouldBe(expected);
+        RemoteHostTlsCheck.IsReachableWithoutTls(address).ShouldBe(expected);
     }
 
     [TestMethod]
     public void IsReachableWithoutTls_IsFalseForASocketOfTheMachine()
     {
-        RemoteHost.IsReachableWithoutTls($"http://unix:{(OperatingSystem.IsWindows() ? "/C:/run" : "/run")}/fulcrumfs.sock").ShouldBeFalse();
+        RemoteHostTlsCheck.IsReachableWithoutTls($"http://unix:{(OperatingSystem.IsWindows() ? "/C:/run" : "/run")}/fulcrumfs.sock").ShouldBeFalse();
     }
 
     [TestMethod]
-    public async Task Start_WarnsOfEachAddressWithoutTls()
+    [DataRow(null)]
+    [DataRow("false")]
+    public async Task Start_WithAnAddressWithoutTls_Fails(string? setting)
     {
-        var addresses = new ServerAddressesFeature { Addresses = { "http://127.0.0.1:5000", "http://0.0.0.0:5001", "https://0.0.0.0:5002" } };
+        var exception = await Should.ThrowAsync<RemoteHostException>(async () => await StartAtAddressesAsync(setting));
+        exception.Message.ShouldContain("at 'http://0.0.0.0:5001' and 'http://[::]:5003' without TLS");
+        exception.Message.ShouldContain("'AllowWithoutTls'");
 
-        await using var host = await RemoteTestHost.StartAsync(
-            app => app.Services.GetRequiredService<IServer>().Features.Set<IServerAddressesFeature>(addresses));
+        // The log has it as a line too, without the stack trace.
+        exception.ToString().ShouldBe(exception.Message);
+    }
+
+    [TestMethod]
+    public async Task Start_WithAnAddressWithoutTls_ThatIsAllowed_WarnsOfEach()
+    {
+        await using var host = await StartAtAddressesAsync("true");
 
         // Nothing else is wrong with a service that starts.
-        host.Logs.Entries.Where(e => e.Level >= LogLevel.Warning).ShouldHaveSingleItem().Text.ShouldContain("'http://0.0.0.0:5001' without TLS");
+        host.Logs.Entries.Where(e => e.Level >= LogLevel.Warning).Select(e => e.Text).ShouldSatisfyAllConditions(
+            t => t.Count().ShouldBe(2),
+            t => t.First().ShouldContain("'http://0.0.0.0:5001' without TLS"),
+            t => t.Last().ShouldContain("'http://[::]:5003' without TLS"));
+    }
+
+    [TestMethod]
+    public void Start_WithAnotherValueOfAllowWithoutTls_Fails()
+    {
+        using var directory = new RemoteTestDirectory();
+        string[] args = ["--Backups:Areas:a:Directory", directory.Path.PathExport, "--AllowWithoutTls", "yes"];
+
+        Should.Throw<RemoteHostException>(() => RemoteHost.Create(args)).Message.ShouldBe("The setting 'AllowWithoutTls' must be true or false.");
+    }
+
+    // The server for tests listens nowhere, and says that it does.
+    private static Task<RemoteTestHost> StartAtAddressesAsync(string? allowWithoutTls)
+    {
+        var addresses = new ServerAddressesFeature {
+            Addresses = { "http://127.0.0.1:5000", "http://0.0.0.0:5001", "https://0.0.0.0:5002", "http://[::]:5003" },
+        };
+
+        return RemoteTestHost.StartAsync(app => {
+            app.Services.GetRequiredService<IServer>().Features.Set<IServerAddressesFeature>(addresses);
+            app.Configuration["AllowWithoutTls"] = allowWithoutTls;
+        });
     }
 
     // --- Start and stop ---
@@ -296,7 +345,9 @@ public sealed class RemoteHostTests
             useKestrel: true);
 
         var response = host.Client.GetStringAsync("/test-slow");
-        await started.Task;
+
+        // A request that fails never gets to the endpoint.
+        await await Task.WhenAny(started.Task, response);
 
         var stop = host.App.StopAsync();
         host.App.Lifetime.ApplicationStopping.IsCancellationRequested.ShouldBeTrue();

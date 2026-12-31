@@ -4,7 +4,10 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace FulcrumFS.Remote;
 
@@ -17,6 +20,8 @@ internal sealed class RemoteTestHost : IAsyncDisposable
     public const string WritePath = "/backups/group-a/test-write";
 
     private readonly RemoteTestDirectory _directory;
+    private WebApplication? _app;
+    private HttpClient? _client;
 
     private RemoteTestHost(RemoteTestDirectory directory)
     {
@@ -46,9 +51,9 @@ internal sealed class RemoteTestHost : IAsyncDisposable
 
     public CapturedLogs Logs { get; } = new();
 
-    public WebApplication App { get; private set; } = null!;
+    public WebApplication App => _app!;
 
-    public HttpClient Client { get; private set; } = null!;
+    public HttpClient Client => _client!;
 
     /// <summary>
     /// Starts the application.
@@ -61,8 +66,9 @@ internal sealed class RemoteTestHost : IAsyncDisposable
 
         try
         {
-            host.App = RemoteHost.Create([], builder => {
+            host._app = RemoteHost.Create([], builder => {
                 builder.Configuration.AddInMemoryCollection(host.GetSettings());
+                builder.Services.Replace(ServiceDescriptor.Singleton<IValidateOptions<RemoteServerOptions>, LimitsValidator>());
                 builder.Logging.ClearProviders();
                 builder.Logging.SetMinimumLevel(LogLevel.Trace);
                 builder.Logging.AddFilter(null, LogLevel.Trace);
@@ -79,7 +85,7 @@ internal sealed class RemoteTestHost : IAsyncDisposable
             map?.Invoke(host.App);
 
             await host.App.StartAsync();
-            host.Client = useKestrel ? new HttpClient { BaseAddress = new Uri(host.App.Urls.Single()) } : host.App.GetTestClient();
+            host._client = useKestrel ? new HttpClient { BaseAddress = new Uri(host.App.Urls.Single()) } : host.App.GetTestClient();
 
             return host;
         }
@@ -111,10 +117,11 @@ internal sealed class RemoteTestHost : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        Client?.Dispose();
+        // Either is null if the application did not start.
+        _client?.Dispose();
 
-        if (App is not null)
-            await App.DisposeAsync();
+        if (_app is not null)
+            await _app.DisposeAsync();
 
         _directory.Dispose();
     }
@@ -141,6 +148,20 @@ internal sealed class RemoteTestHost : IAsyncDisposable
             settings[$"{path}:SecretHash"] = key.SecretHash;
             settings[$"{path}:Rights:0"] = right;
         }
+    }
+}
+
+/// <summary>
+/// The validation of the service, but for the refusal of the limits of an area, which the service has and does not enforce yet.
+/// </summary>
+internal sealed class LimitsValidator : IValidateOptions<RemoteServerOptions>
+{
+    public ValidateOptionsResult Validate(string? name, RemoteServerOptions options)
+    {
+        var problems = (new RemoteServerOptionsValidator().Validate(name, options).Failures ?? [])
+            .Where(p => !p.EndsWith("is not available in this version. Remove the setting.", StringComparison.Ordinal)).ToList();
+
+        return problems.Count > 0 ? ValidateOptionsResult.Fail(problems) : ValidateOptionsResult.Success;
     }
 }
 

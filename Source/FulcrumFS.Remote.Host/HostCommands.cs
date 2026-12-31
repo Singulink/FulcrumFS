@@ -11,7 +11,13 @@ internal static class HostCommands
     public const int ErrorExitCode = 1;
 
     private const string Usage = """
-        Without a command the program runs the service. Arguments that begin with -- are settings, such as --urls.
+        Without a command the program runs the service. Arguments that begin with -- are settings, as the file appsettings.json has them. A change of a
+        setting takes effect when the service is started again, and so does the removal of a key.
+
+        Settings of the program:
+          --urls <address>          The address to listen on, such as https://*:5001. Without one it is http://localhost:5000.
+          --AllowWithoutTls true    Lets the service listen without TLS on an address that other machines reach, for a proxy that ends TLS.
+          --contentRoot <directory> The directory that appsettings.json is in, if it is not the current one.
 
         Commands:
           new-key <id> <right>...   Makes an access key, with the rights backup-read or backup-write, and prints it with its entry for the configuration.

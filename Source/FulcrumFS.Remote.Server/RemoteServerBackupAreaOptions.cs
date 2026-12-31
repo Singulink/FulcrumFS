@@ -16,7 +16,11 @@ public sealed class RemoteServerBackupAreaOptions
     /// It must be on a local file system, as the directory of a <see cref="FileSystemBackupTarget"/> must. A UNC path and a network drive of Windows are
     /// refused. A network file system that is mounted on Linux or macOS is not supported either, and is not detected.</para>
     /// <para>
-    /// The directories of two areas cannot be the same, and none can be inside another. Paths are compared as they are written: links are not followed.</para>
+    /// The directories of two areas cannot be the same, and none can be inside another, whether by their paths or by a symbolic link or a junction anywhere in
+    /// them. The links are followed when the application starts. A directory that is reached in two ways without a link, such as a volume that is mounted
+    /// twice, is not detected.</para>
+    /// <para>
+    /// It cannot be the directory of a repository or of a backup chain, or be inside one.</para>
     /// </remarks>
     public string? Directory { get; set; }
 
@@ -24,16 +28,25 @@ public sealed class RemoteServerBackupAreaOptions
     /// Gets or sets the least time that the service keeps the deleted files of a chain in the area, whatever retention the chain asks for, or
     /// <see langword="null"/> for none. Must be positive. Default is <see langword="null"/>.
     /// </summary>
+    /// <remarks>
+    /// <b>The limit is not available in this version.</b> An application that sets it fails to start.
+    /// </remarks>
     public TimeSpan? MinimumRetention { get; set; }
 
     /// <summary>
     /// Gets or sets the most bytes that the chains of the area can have together, or <see langword="null"/> for no limit. Must be positive. Default is
     /// <see langword="null"/>.
     /// </summary>
+    /// <remarks>
+    /// <b>The limit is not available in this version.</b> An application that sets it fails to start.
+    /// </remarks>
     public long? QuotaBytes { get; set; }
 
     /// <summary>
     /// Gets the keys that reach the area. No client reaches an area without keys.
     /// </summary>
+    /// <remarks>
+    /// <b>A key that is removed or replaced works until the application is started again</b> (see <see cref="RemoteServerOptions"/>).
+    /// </remarks>
     public IList<RemoteServerKeyOptions> Keys { get; } = [];
 }

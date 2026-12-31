@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.Options;
 
 namespace FulcrumFS.Remote.Host;
@@ -17,22 +18,59 @@ internal static class Program
             var app = RemoteHost.Create(args);
 
             await using (app.ConfigureAwait(false))
-                await app.RunAsync().ConfigureAwait(false);
+            {
+                await StartAsync(app).ConfigureAwait(false);
+                await app.WaitForShutdownAsync().ConfigureAwait(false);
+            }
 
             return 0;
         }
-        catch (OptionsValidationException ex)
+        catch (Exception ex) when (GetProblems(ex) is { } problems)
         {
             // What the operator has to change says more without the stack trace.
-            await Console.Error.WriteLineAsync("The configuration of the service is not valid:").ConfigureAwait(false);
+            await Console.Error.WriteLineAsync("The service cannot start:").ConfigureAwait(false);
 
-            foreach (string failure in ex.Failures)
-                await Console.Error.WriteLineAsync($"- {failure}").ConfigureAwait(false);
+            foreach (string problem in problems)
+                await Console.Error.WriteLineAsync($"- {problem}").ConfigureAwait(false);
 
-            await Console.Error.WriteLineAsync($"The file appsettings.json is read from the current directory, '{Environment.CurrentDirectory}'.")
+            await Console.Error.WriteLineAsync(
+                $"The file appsettings.json is read from the current directory, '{Environment.CurrentDirectory}', unless --contentRoot names another one.")
                 .ConfigureAwait(false);
 
             return HostCommands.ErrorExitCode;
         }
+    }
+
+    private static async Task StartAsync(WebApplication app)
+    {
+        try
+        {
+            await app.StartAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not RemoteHostException)
+        {
+            // Such as an address that is in use. The host of the application has logged the whole exception.
+            throw new RemoteHostException(ex.Message);
+        }
+    }
+
+    // Returns the lines that say what is wrong, or null for a failure that is not one of the configuration.
+    private static IEnumerable<string>? GetProblems(Exception exception)
+    {
+        return exception switch {
+            OptionsValidationException ex => ex.Failures,
+            RemoteHostException => [exception.Message],
+
+            // Of a file of the configuration. The message of the reader of JSON is left out: it can repeat a part of the file, which can be a key.
+            InvalidDataException { InnerException: FormatException { InnerException: JsonException json } } =>
+                [$"{exception.Message} It is not valid JSON at line {json.LineNumber + 1}, position {json.BytePositionInLine + 1}."],
+            InvalidDataException { InnerException: FormatException inner } => [$"{exception.Message} {inner.Message} The case of a name does not matter."],
+            InvalidDataException { InnerException: { } inner } => [$"{exception.Message} {inner.Message}"],
+
+            // Of the arguments. The message repeats the argument, with its value.
+            FormatException => ["An argument is not a setting. The forms are --name value and --name=value."],
+
+            _ => null,
+        };
     }
 }

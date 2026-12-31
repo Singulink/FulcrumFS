@@ -14,38 +14,42 @@ namespace FulcrumFS.Remote;
 /// <remarks>
 /// The check comes before anything of the request is bound to the parameters of the endpoint, so nothing of its body is read for a client without a key.
 /// </remarks>
-internal sealed partial class RemoteServerGate(RemoteServerKeys keys, ILogger<RemoteServerGate> logger)
+internal sealed partial class RemoteServerGate(RemoteRefusalCounts refusals, ILogger<RemoteServerGate> logger)
 {
     /// <summary>
-    /// Puts the gate before every endpoint of a group.
+    /// Puts the gate before every endpoint of a group, and gives each the <see cref="RemoteServerRightMetadata"/> that says so.
     /// </summary>
     /// <param name="group">The group.</param>
     /// <param name="right">The right that a key needs for the endpoints.</param>
-    /// <param name="getScope">Gets the scope that a request is for (see <see cref="RemoteServerKeyEntry.Scope"/>).</param>
-    public void Guard(RouteGroupBuilder group, RemoteServerRights right, Func<HttpContext, string> getScope)
+    /// <param name="getScope">Gets the scope that a request is for (see <see cref="RemoteServerKeyEntry.Scope"/>), or <see langword="null"/> if what it names
+    /// cannot exist, which no key reaches.</param>
+    public void Guard(RouteGroupBuilder group, RemoteServerRights right, Func<HttpContext, string?> getScope)
     {
         // Last, so that nothing which an endpoint adds comes before the gate.
         ((IEndpointConventionBuilder)group).Finally(endpoint => {
             var next = endpoint.RequestDelegate ?? throw new InvalidOperationException($"The endpoint '{endpoint.DisplayName}' has no handler.");
             endpoint.RequestDelegate = context => InvokeAsync(context, getScope(context), right, next);
+            endpoint.Metadata.Add(new RemoteServerRightMetadata(right));
         });
     }
 
-    private Task InvokeAsync(HttpContext context, string scope, RemoteServerRights right, RequestDelegate next)
+    private Task InvokeAsync(HttpContext context, string? scope, RemoteServerRights right, RequestDelegate next)
     {
-        if (!keys.TryAuthenticate(context.Request.Headers.Authorization, out var key, out var refusal, out string? knownId))
-        {
-            LogKeyRefused(context.GetEndpoint()?.DisplayName, context.Connection.RemoteIpAddress, refusal, knownId ?? "not known");
-            context.Response.Headers.WWWAuthenticate = "Bearer";
+        var address = context.Connection.RemoteIpAddress;
+        var (key, refusal, knownId) = RemoteServerAuthentication.Get(context);
 
-            return context.Response.WriteApiErrorAsync(
-                new UnauthorizedApiException("The request needs a valid access key.") { ErrorCode = RemoteServerErrorCodes.AccessKeyInvalid },
-                context.RequestAborted);
+        if (key is null)
+        {
+            if (refusals.Add(address, refusal!.Value, knownId))
+                LogKeyRefused(context.GetEndpoint()?.DisplayName, address, refusal.Value, knownId ?? "not known");
+
+            return context.Response.WriteApiErrorAsync(RemoteServerAuthentication.Refuse(context), context.RequestAborted);
         }
 
         if (key.Scope != scope)
         {
-            LogWrongArea(context.GetEndpoint()?.DisplayName, context.Connection.RemoteIpAddress, key.Id, key.Scope);
+            if (refusals.Add(address, RemoteKeyRefusal.WrongArea, key.Id))
+                LogWrongArea(context.GetEndpoint()?.DisplayName, address, key.Id, key.Scope);
 
             return context.Response.WriteApiErrorAsync(
                 new ForbiddenApiException("The access key is not for this area.") { ErrorCode = RemoteServerErrorCodes.AccessKeyWrongArea },
@@ -55,7 +59,9 @@ internal sealed partial class RemoteServerGate(RemoteServerKeys keys, ILogger<Re
         if (!key.Rights.HasAllFlags(right))
         {
             string rightName = RemoteServerRightNames.GetName(right);
-            LogRightMissing(context.GetEndpoint()?.DisplayName, context.Connection.RemoteIpAddress, key.Id, rightName);
+
+            if (refusals.Add(address, RemoteKeyRefusal.RightMissing, key.Id))
+                LogRightMissing(context.GetEndpoint()?.DisplayName, address, key.Id, rightName);
 
             return context.Response.WriteApiErrorAsync(
                 new ForbiddenApiException($"The access key does not have the right '{rightName}'.") { ErrorCode = RemoteServerErrorCodes.AccessKeyRightMissing },

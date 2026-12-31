@@ -24,7 +24,12 @@ public static class RemoteServerEndpointRouteBuilderExtensions
     /// The service checks its keys by itself and uses neither the authentication nor the authorization of ASP.NET Core. In an application whose fallback
     /// policy asks for a user, call <c>AllowAnonymous</c> on the builder that is returned.</para>
     /// <para>
-    /// Keys are sent with every request, so clients on other machines must reach the service over TLS.</para>
+    /// Keys are sent with every request, and whoever reads one can use it, so clients on other machines must reach the service over TLS. This does not check
+    /// that they do.</para>
+    /// <para>
+    /// The service never logs a key. The web server Kestrel does, at the level <c>Debug</c>: it logs a header line that is malformed as a whole, and that can be
+    /// the one with the key. Keep the category <c>Microsoft.AspNetCore.Server.Kestrel.BadRequests</c> at <c>Information</c> or above, whatever the level of the
+    /// others is.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The services were not registered with
     /// <see cref="RemoteServerServiceCollectionExtensions.AddFulcrumFSRemoteServer(IServiceCollection, Action{RemoteServerOptions})"/>.</exception>
@@ -43,8 +48,12 @@ public static class RemoteServerEndpointRouteBuilderExtensions
 
         group.MapGet("/version", () => TypedResults.Json(info, RemoteServerJsonContext.Default.RemoteServerInfo));
 
+        // An endpoint of a role that the gate is not before fails here, whatever the role mapped it on.
+        var roles = group.MapGroup(string.Empty);
+        ((IEndpointConventionBuilder)roles).Finally(RemoteServerRightMetadata.Require);
+
         if (options.Backups is not null)
-            BackupEndpoints.Map(group);
+            BackupEndpoints.Map(roles);
 
         return group;
     }

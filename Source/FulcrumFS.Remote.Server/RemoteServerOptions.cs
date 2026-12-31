@@ -6,8 +6,11 @@ namespace FulcrumFS;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The options are checked when the application starts, which fails with a list of every problem if they are not valid, or if no role is configured. They are
-/// read once: a change takes effect when the application is started again.</para>
+/// The options are checked when the application starts, which fails with a list of every problem if they are not valid, or if no role is configured.</para>
+/// <para>
+/// <b>They are read once, when the application starts. Every change needs a restart, and so does the revocation of a key:</b> one that is removed or whose hash
+/// is replaced works until then. A restart costs the clients little: each writer of a backup loses its lease, so its backup pass fails and is made again at its
+/// next run, which skips what has arrived already, and a request that is under way is cut off if it does not end in time.</para>
 /// <para>
 /// This is a configuration with one area for backups:</para>
 /// <code>
@@ -16,8 +19,6 @@ namespace FulcrumFS;
 ///     "Areas": {
 ///       "group-a": {
 ///         "Directory": "E:/backups/group-a",
-///         "MinimumRetention": "30.00:00:00",
-///         "QuotaBytes": 4000000000000,
 ///         "Keys": [ { "Id": "node1", "SecretHash": "sha256:...", "Rights": [ "backup-write" ] } ]
 ///       }
 ///     }

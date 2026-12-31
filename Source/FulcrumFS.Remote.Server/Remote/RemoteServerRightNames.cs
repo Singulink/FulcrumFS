@@ -19,18 +19,19 @@ internal static class RemoteServerRightNames
     /// </summary>
     /// <param name="names">The names.</param>
     /// <param name="rights">The rights that they grant.</param>
-    /// <param name="problem">What is wrong with them, as a part of a sentence.</param>
+    /// <param name="problem">What is wrong with them, as a part of a sentence. It does not repeat a name, which can be a key that was put in the wrong
+    /// place.</param>
     public static bool TryParse(IEnumerable<string> names, out RemoteServerRights rights, [NotNullWhen(false)] out string? problem)
     {
         rights = RemoteServerRights.None;
 
-        foreach (string name in names)
+        foreach (var (index, name) in names.Index())
         {
             var grants = _backupRights.FirstOrDefault(r => r.Name == name).Grants;
 
             if (grants is RemoteServerRights.None)
             {
-                problem = $"there is no right '{name}', only {string.Join(" and ", _backupRights.Select(r => $"'{r.Name}'"))}";
+                problem = $"number {index + 1} is not one of {string.Join(" and ", _backupRights.Select(r => $"'{r.Name}'"))}";
                 return false;
             }
 
@@ -46,12 +47,14 @@ internal static class RemoteServerRightNames
     /// </summary>
     public static IEnumerable<string> GetNames(RemoteServerRights rights)
     {
-        var granted = _backupRights.Where(r => rights.HasAllFlags(r.Grants)).ToList();
-        return granted.Where(r => !granted.Any(other => other.Right != r.Right && other.Grants.HasAllFlags(r.Right))).Select(r => r.Name);
+        return GetNames([.. _backupRights.Where(r => rights.HasAllFlags(r.Grants))]);
     }
 
     /// <summary>
-    /// Returns the name of one right.
+    /// Returns the name of a right, or of several with quotes between them, without those that another one includes.
     /// </summary>
-    public static string GetName(RemoteServerRights right) => _backupRights.Single(r => r.Right == right).Name;
+    public static string GetName(RemoteServerRights right) => string.Join("' and '", GetNames([.. _backupRights.Where(r => right.HasAllFlags(r.Right))]));
+
+    private static IEnumerable<string> GetNames(List<(string Name, RemoteServerRights Right, RemoteServerRights Grants)> rights) =>
+        rights.Where(r => !rights.Any(other => other.Right != r.Right && other.Grants.HasAllFlags(r.Right))).Select(r => r.Name);
 }

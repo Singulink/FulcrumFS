@@ -20,7 +20,14 @@ public static class RemoteServerServiceCollectionExtensions
     /// <returns>The service collection.</returns>
     /// <remarks>
     /// <para>
-    /// A key in the section <c>Backups</c> that is not known is an error, so that a misspelled limit is not left out without notice.</para>
+    /// A setting in the section <c>Backups</c> that is not known is an error, so that a misspelled limit is not left out without notice.</para>
+    /// <para>
+    /// The configuration is read once, when the application starts, and a change of it needs a restart (see <see cref="RemoteServerOptions"/>).</para>
+    /// <para>
+    /// If the configuration has several sources, such as files, .NET merges a list of each by the position of its entries. A later file with fewer keys or
+    /// fewer rights than an earlier one therefore does not take the others away. Give the whole configuration of the service rather than a section of another
+    /// one, which hides its sources: then a later list of rights that leaves out some of those in effect is refused, and so is an empty list of keys. A later
+    /// list with some of the keys is not refused, so have the keys in one file. The log of the start names the keys that are in effect.</para>
     /// <para>
     /// The options are checked when the application starts, or when <see cref="RemoteServerEndpointRouteBuilderExtensions.MapFulcrumFSRemoteServer"/> is
     /// called, which is earlier. The <see cref="OptionsValidationException"/> lists every problem.</para>
@@ -46,8 +53,10 @@ public static class RemoteServerServiceCollectionExtensions
 
         services.AddApiResponseHandling();
 
+        services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<BackupAreas>();
         services.TryAddSingleton<RemoteServerKeys>();
+        services.TryAddSingleton<RemoteRefusalCounts>();
         services.TryAddSingleton<RemoteServerGate>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, BackupAreaService>());
 
@@ -67,21 +76,26 @@ public static class RemoteServerServiceCollectionExtensions
             if (!section.Exists())
                 return;
 
+            if (name is nameof(options.Backups) && RemoteServerConfiguration.GetProblems(configuration, section) is { Count: > 0 } problems)
+                throw new OptionsValidationException(Options.DefaultName, typeof(RemoteServerOptions), problems);
+
             try
             {
                 bind(section);
             }
             catch (InvalidOperationException ex)
             {
+                string message = RemoteServerConfiguration.HideValues(section, string.Join(' ', GetMessages(ex)));
+
                 throw new OptionsValidationException(
-                    Options.DefaultName, typeof(RemoteServerOptions), [$"The section '{section.Path}' cannot be read: {string.Join(' ', GetMessages(ex))}"]);
+                    Options.DefaultName, typeof(RemoteServerOptions), [$"The section '{section.Path}' cannot be read: {message}"]);
             }
         }
 
-        // The binder names the key in the innermost exception.
+        // The binder names the setting in the innermost of its own exceptions. The one of a conversion inside it repeats the value.
         static IEnumerable<string> GetMessages(Exception ex)
         {
-            for (var current = ex; current is not null; current = current.InnerException)
+            for (var current = ex; current is InvalidOperationException; current = current.InnerException)
                 yield return current.Message;
         }
     }

@@ -1,5 +1,4 @@
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace FulcrumFS.Remote;
@@ -55,11 +54,12 @@ internal sealed class BackupArea
     public static string GetScope(string areaName) => $"backups/{RemoteName.Normalize(areaName)}";
 
     /// <summary>
-    /// Provides the parameter of an endpoint: the area that the gate let the request through to.
+    /// Provides the parameter of an endpoint: the area that the gate let the request through to. It is that of the key, whatever the path says.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The endpoint is not behind the gate.</exception>
     public static ValueTask<BackupArea?> BindAsync(HttpContext context)
     {
-        string name = (string)context.GetRouteValue(BackupEndpoints.AreaParameterName)!;
-        return new(context.RequestServices.GetRequiredService<BackupAreas>().Get(name));
+        string scope = RemoteServerAccess.Get(context).Scope;
+        return new(context.RequestServices.GetRequiredService<BackupAreas>().All.First(a => GetScope(a.Name) == scope));
     }
 }

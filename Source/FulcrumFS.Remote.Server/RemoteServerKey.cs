@@ -53,6 +53,9 @@ public sealed class RemoteServerKey
         if (RemoteName.GetProblem(id) is { } idProblem)
             throw new ArgumentException($"The ID of the key {idProblem}.");
 
+        if (RemoteKeySecret.HasValidForm(id))
+            throw new ArgumentException("The ID of the key has the form of a secret.");
+
         if (!RemoteServerRightNames.TryParse(rights, out var parsedRights, out string? rightsProblem))
             throw new ArgumentException($"The rights of the key are not valid: {rightsProblem}.");
 
