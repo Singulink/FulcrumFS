@@ -40,6 +40,9 @@ internal static class RestoreSpanFinder
 
         ArgumentOutOfRangeException.ThrowIfLessThan(margin, TimeSpan.Zero);
 
+        if (chain.IsBeingDeleted)
+            return new() { Problem = RestoreSpanProblem.BeingDeleted };
+
         if (chain is not { AsOf: { } asOf, FirstRestorableRun: { } firstRestorableRun })
             return new() { Problem = RestoreSpanProblem.BaseNotCompleted };
 
@@ -52,13 +55,18 @@ internal static class RestoreSpanFinder
         var search = new Search(limit, chain.TrimmedThrough, chain.SealedBefore);
         long newestRun = chain.TrimmedThrough?.Run ?? 0;
         long previousRun = 0;
+        var added = new List<ManifestHeader>();
 
         foreach (var manifest in manifests)
         {
+            if (manifest.ChainId != chain.ChainId)
+                return new() { Problem = RestoreSpanProblem.ManifestOfAnotherChain };
+
             if (manifest.LastRun <= previousRun)
                 throw new ArgumentException("The manifests are not in the order of their runs.", nameof(manifests));
 
             search.Add(manifest);
+            added.Add(manifest);
             previousRun = manifest.LastRun;
             newestRun = Math.Max(newestRun, previousRun);
         }
@@ -71,10 +79,25 @@ internal static class RestoreSpanFinder
 
         search.Complete();
         long firstRun = search.FirstRun ?? newestRun + 1;
+        var holes = FindHoles(chain, added);
 
         return firstRun < firstRestorableRun
-            ? new() { Problem = RestoreSpanProblem.BeforeFirstRestorableRun, SteppedOver = [.. search.SteppedOver] }
-            : new() { Span = new RestoreSpan(firstRun, newestRun), SteppedOver = [.. search.SteppedOver] };
+            ? new() { Problem = RestoreSpanProblem.BeforeFirstRestorableRun, SteppedOver = [.. search.SteppedOver], Holes = [.. holes] }
+            : new() { Span = new RestoreSpan(firstRun, newestRun), SteppedOver = [.. search.SteppedOver], Holes = [.. holes] };
+    }
+
+    // The change sets that a manifest or chain.info names, that were not trimmed, and that no manifest has. Of the older runs of a merged manifest only the
+    // numbers are known.
+    private static IEnumerable<RestoreHole> FindHoles(BackupChainInfoFile chain, List<ManifestHeader> manifests)
+    {
+        long trimmedThrough = chain.TrimmedThrough?.Run ?? 0;
+        var newest = manifests.Select(m => m.Newest).ToHashSet();
+        var merged = manifests.Where(m => m.FirstRun < m.LastRun).ToList();
+
+        return manifests.Select(m => m.Previous).Append(chain.AsOf).OfType<ChangeSetReference>()
+            .Where(r => r.Run > trimmedThrough && !newest.Contains(r) && !merged.Exists(m => r.Run >= m.FirstRun && r.Run < m.LastRun))
+            .Select(r => r.Run).Distinct().Order()
+            .Select(run => new RestoreHole(manifests.Select(m => m.LastRun).Where(r => r < run).Append(trimmedThrough).Max(), run));
     }
 
     // The time by which a run must have finished reading to be left out of the span.

@@ -9,8 +9,9 @@ internal sealed record RestoreSpanSuggestion
 {
     /// <summary>
     /// Gets why there is no span, or <see cref="RestoreSpanProblem.None"/> if there is one. The finder gives no other problems than
-    /// <see cref="RestoreSpanProblem.BaseNotCompleted"/>, <see cref="RestoreSpanProblem.BeforeFirstRestorableRun"/> and
-    /// <see cref="RestoreSpanProblem.Trimmed"/>.
+    /// <see cref="RestoreSpanProblem.BeingDeleted"/>, <see cref="RestoreSpanProblem.BaseNotCompleted"/>,
+    /// <see cref="RestoreSpanProblem.BeforeFirstRestorableRun"/>, <see cref="RestoreSpanProblem.Trimmed"/> and
+    /// <see cref="RestoreSpanProblem.ManifestOfAnotherChain"/>.
     /// </summary>
     public RestoreSpanProblem Problem { get; init; }
 
@@ -25,7 +26,22 @@ internal sealed record RestoreSpanSuggestion
     /// known to have finished reading early enough, up to the first that is known not to have.
     /// </summary>
     public EquatableArray<RestoreSteppedOverRuns> SteppedOver { get; init; } = [];
+
+    /// <summary>
+    /// Gets the holes in the manifests of the chain, in the order of their runs, wherever they are. They do not change the span: what the missing manifests
+    /// recorded is gone whichever span is taken, so files that were deleted in those runs can come back, and none that the chain holds is left out for it.
+    /// Only given with a span or with <see cref="RestoreSpanProblem.BeforeFirstRestorableRun"/>.
+    /// </summary>
+    public EquatableArray<RestoreHole> Holes { get; init; } = [];
 }
+
+/// <summary>
+/// Runs whose manifest is missing from a chain, which shows because the next manifest or <c>chain.info</c> names the last of them.
+/// </summary>
+/// <param name="AfterRun">The newest run before the hole that a manifest covers or that the chain was trimmed through, or zero if there is none.</param>
+/// <param name="ThroughRun">The last run of the hole, whose manifest is certainly missing. Which of the runs between the two the chain had cannot be said, as
+/// run numbers can have gaps.</param>
+internal readonly record struct RestoreHole(long AfterRun, long ThroughRun);
 
 /// <summary>
 /// The runs of a manifest whose times did not count when a span was looked for.

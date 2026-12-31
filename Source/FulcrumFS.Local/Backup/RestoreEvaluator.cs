@@ -14,9 +14,14 @@ namespace FulcrumFS.Backup;
 /// <b>Every file is given that the chain holds or that anything names.</b> A group with no line in a manifest is old and live. A file with no group in the
 /// chain is given as well, and <see cref="RestoreFileResult.IsInChain"/> tells the two apart.</para>
 /// <para>
+/// <b>A deletion that was reported twice.</b> The run after one that was interrupted reports its deletions again. Once the chain is trimmed through the first
+/// report, the group is gone and only the second is left, which can lie in the span. So a file without a group whose deletion can be such a repeat is left out
+/// (see <see cref="RestoreFileResult.IsLossPossible"/>). That records are gone shows in the headers: a manifest names the run before it, and none that was
+/// added covers that run.</para>
+/// <para>
 /// <b>Rounds.</b> No more than a fixed number of manifests is open at once. When another is added, those that are open are merged into a temporary file, which
 /// is itself a manifest, and the temporary files are merged in the same way until those that are left can be read at once. A chain with few manifests
-/// needs no file. Apart from a buffer for each open manifest, only the markers are held in memory, at 16 bytes each.</para>
+/// needs no file. Apart from a buffer for each open manifest, only the markers are held in memory, at 16 bytes each, and three numbers for each manifest.</para>
 /// <para>
 /// <b>Damage can show only at the end</b> (see <see cref="ManifestMerge"/>). The results stand once the last has been read. A restore that fails before that
 /// must not be completed.</para>
@@ -39,6 +44,9 @@ internal sealed class RestoreEvaluator : IDisposable
 
     // The temporary files that no merge has opened yet, the one that is being written included.
     private readonly Queue<IAbsoluteFilePath> _pieces = [];
+
+    // The runs that each added manifest covers, and the one that it names before them, or zero.
+    private readonly List<(long FirstRun, long LastRun, long PreviousRun)> _manifestRuns = [];
 
     private bool _isCompleted;
     private bool _isDisposed;
@@ -107,7 +115,8 @@ internal sealed class RestoreEvaluator : IDisposable
             if (_merge.Count == _options.MaxOpenManifests)
                 WriteOpenManifests();
 
-            _merge.Add(name, stream);
+            var header = _merge.Add(name, stream);
+            _manifestRuns.Add((header.FirstRun, header.LastRun, header.Previous?.Run ?? 0));
         }
         catch
         {
@@ -171,6 +180,7 @@ internal sealed class RestoreEvaluator : IDisposable
         try
         {
             MergePieces();
+            long lastMissingRun = GetLastMissingRunBeforeSpan();
 
             var walk = groups.GetAsyncEnumerator(_cancellationToken);
 
@@ -200,10 +210,18 @@ internal sealed class RestoreEvaluator : IDisposable
                         hasLine = _merge.TryRead(out line);
                     }
 
+                    // The keys of the markers are unique, so there is one at most. A list that had one twice would give the file twice.
                     while (markerIndex < _markers.Length && _markers[markerIndex] == fileGuid)
                         markerIndex++;
 
-                    yield return new RestoreFileResult(fileGuid, records.GetOutcome(_span, isMarked), isInChain);
+                    var outcome = records.GetOutcome(_span, isMarked);
+                    bool isLossPossible = outcome is not RestoreOutcome.LeftOut && !isInChain && !isMarked && records.CanRepeatDeletionOf(lastMissingRun);
+
+                    yield return new RestoreFileResult(fileGuid, isLossPossible ? RestoreOutcome.LeftOut : outcome, isInChain)
+                    {
+                        HasDeletion = records.HasDeletion,
+                        IsLossPossible = isLossPossible,
+                    };
 
                     if (isInChain)
                     {
@@ -220,6 +238,24 @@ internal sealed class RestoreEvaluator : IDisposable
         {
             Dispose();
         }
+    }
+
+    // The last run before the span that a manifest names as the one before it and that none covers, or zero. It was trimmed, or its manifest is lost. One in the
+    // span cannot have been trimmed.
+    private long GetLastMissingRunBeforeSpan()
+    {
+        long lastMissingRun = 0;
+        long coveredThrough = 0;
+
+        foreach (var (_, lastRun, previousRun) in _manifestRuns.Order())
+        {
+            if (previousRun > coveredThrough && previousRun < _span.FirstRun)
+                lastMissingRun = previousRun;
+
+            coveredThrough = Math.Max(coveredThrough, lastRun);
+        }
+
+        return lastMissingRun;
     }
 
     // Merges temporary files, if there are any, until those that are left can be read at once, and opens these.

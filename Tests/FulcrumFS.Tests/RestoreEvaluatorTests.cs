@@ -40,6 +40,14 @@ public sealed class RestoreEvaluatorTests
     [DataRow("A21 D21", nameof(RestoreOutcome.LeftOut))]
     [DataRow("A21 R25", nameof(RestoreOutcome.LeftOut))]
     [DataRow("A21 M", nameof(RestoreOutcome.LeftOut))]
+    [DataRow("A21 R21", nameof(RestoreOutcome.LeftOut))]
+
+    // An add does not count if the file was resolved in an earlier run.
+    [DataRow("R9 A21", nameof(RestoreOutcome.Live))]
+    [DataRow("R15 A21", nameof(RestoreOutcome.Indeterminate))]
+    [DataRow("R21 A22", nameof(RestoreOutcome.Indeterminate))]
+    [DataRow("R21 A22 A23", nameof(RestoreOutcome.Indeterminate))]
+    [DataRow("A21 R22 A23", nameof(RestoreOutcome.LeftOut))]
 
     // The others.
     [DataRow("A5 D15", nameof(RestoreOutcome.Indeterminate))]
@@ -71,7 +79,8 @@ public sealed class RestoreEvaluatorTests
         if (parts.Contains("M"))
             h.Markers.Add(file);
 
-        (await h.EvaluateAsync(_span)).ShouldBe([new RestoreFileResult(file, Enum.Parse<RestoreOutcome>(expected), true)]);
+        (await h.EvaluateAsync(_span)).ShouldBe(
+            [new RestoreFileResult(file, Enum.Parse<RestoreOutcome>(expected), true) { HasDeletion = parts.Any(p => p[0] is 'D') }]);
     }
 
     // Every set of lines with a kind before, in and after the span, with and without a marker, and in and not in the chain.
@@ -101,11 +110,13 @@ public sealed class RestoreEvaluatorTests
 
             // Nothing names the one that is left.
             if (own.Count > 0 || isMarked || isInChain)
-                expected.Add(new RestoreFileResult(file, OutcomeByTable(own, isMarked, _span), isInChain));
+                expected.Add(GetResult(file, own, isMarked, isInChain, lastMissingRun: 4, _span));
         }
 
+        // The first of them, of run 5, names run 4 before it, which is not there.
         h.AddManifests(lines);
 
+        expected.Count(r => r.IsLossPossible).ShouldBe(3);
         expected.Count.ShouldBe((1 << 11) - 1);
         (await h.EvaluateAsync(_span)).ShouldBe(expected.OrderBy(r => PathOf(r.FileGuid), StringComparer.Ordinal));
     }
@@ -128,7 +139,8 @@ public sealed class RestoreEvaluatorTests
         else if (records is not "")
             h.AddManifests([Line(records, file)]);
 
-        (await h.EvaluateAsync(new RestoreSpan(21, 20))).ShouldBe([new RestoreFileResult(file, Enum.Parse<RestoreOutcome>(expected), true)]);
+        (await h.EvaluateAsync(new RestoreSpan(21, 20))).ShouldBe(
+            [new RestoreFileResult(file, Enum.Parse<RestoreOutcome>(expected), true) { HasDeletion = records is "D20" }]);
     }
 
     [TestMethod]
@@ -137,7 +149,8 @@ public sealed class RestoreEvaluatorTests
         var h = new RestoreTestHarness();
         Guid[] files = [.. Enumerable.Range(0, 7).Select(i => BackupTestSupport.MakeFile((ushort)i))];
 
-        // The first and the last of the walk are not in the chain.
+        // The first and the last of the walk are not in the chain, which has not been trimmed.
+        h.AddManifest(1, 14, []);
         h.AddManifests([Line("A15", files[0]), Line("D15", files[2]), Line("A25", files[3]), Line("D25", files[6])]);
         h.Groups.AddRange([files[1], files[2], files[5]]);
         h.Markers.AddRange([files[5], files[4]]);
@@ -146,11 +159,11 @@ public sealed class RestoreEvaluatorTests
         [
             new(files[0], RestoreOutcome.Indeterminate, false),
             new(files[1], RestoreOutcome.Live, true),
-            new(files[2], RestoreOutcome.Indeterminate, true),
+            new(files[2], RestoreOutcome.Indeterminate, true) { HasDeletion = true },
             new(files[3], RestoreOutcome.LeftOut, false),
             new(files[4], RestoreOutcome.Indeterminate, false),
             new(files[5], RestoreOutcome.Indeterminate, true),
-            new(files[6], RestoreOutcome.Live, false),
+            new(files[6], RestoreOutcome.Live, false) { HasDeletion = true },
         ]);
     }
 
@@ -186,9 +199,9 @@ public sealed class RestoreEvaluatorTests
             new(addedInSpan, RestoreOutcome.Indeterminate, false),
             new(addedBefore, RestoreOutcome.Live, false),
             new(addedAfter, RestoreOutcome.LeftOut, false),
-            new(deletedBefore, RestoreOutcome.LeftOut, true),
-            new(deletedInSpan, RestoreOutcome.Indeterminate, true),
-            new(deletedAfter, RestoreOutcome.Live, true),
+            new(deletedBefore, RestoreOutcome.LeftOut, true) { HasDeletion = true },
+            new(deletedInSpan, RestoreOutcome.Indeterminate, true) { HasDeletion = true },
+            new(deletedAfter, RestoreOutcome.Live, true) { HasDeletion = true },
         ]);
     }
 
@@ -602,7 +615,19 @@ public sealed class RestoreEvaluatorTests
         await Should.ThrowAsync<ObjectDisposedException>(async () => await results.ToListAsync(TestContext.CancellationToken));
     }
 
-    // The table of the plan as it is written, with the earliest D and the earliest A.
+    // The outcome by the table, unless the group is not there and its deletion can be one that was reported before the last run whose record is missing.
+    private static RestoreFileResult GetResult(
+        Guid file, IReadOnlyCollection<ManifestLine> lines, bool isMarked, bool isInChain, long lastMissingRun, RestoreSpan span)
+    {
+        var outcome = OutcomeByTable(lines, isMarked, span);
+        bool hasDeletion = lines.Any(l => l.Kind is ManifestLineKind.Deleted);
+        bool isPossible = outcome is not RestoreOutcome.LeftOut && !isInChain && !isMarked && lastMissingRun > 0 && hasDeletion &&
+            lines.All(l => l.Kind is ManifestLineKind.Deleted || l.Run <= lastMissingRun);
+
+        return new RestoreFileResult(file, isPossible ? RestoreOutcome.LeftOut : outcome, isInChain) { HasDeletion = hasDeletion, IsLossPossible = isPossible };
+    }
+
+    // The table of the plan as it is written, with the earliest D and the earliest A, which does not count if there is an R in an earlier run.
     private static RestoreOutcome OutcomeByTable(IReadOnlyCollection<ManifestLine> lines, bool isMarked, RestoreSpan span)
     {
         long? deleted = lines.Where(l => l.Kind is ManifestLineKind.Deleted).Min(l => (long?)l.Run);
@@ -611,7 +636,7 @@ public sealed class RestoreEvaluatorTests
         (bool Applies, RestoreOutcome Outcome)[] table =
         [
             (deleted < span.FirstRun, RestoreOutcome.LeftOut),
-            (added > span.LastRun, RestoreOutcome.LeftOut),
+            (added > span.LastRun && !lines.Any(l => l.Kind is ManifestLineKind.Resolved && l.Run < added), RestoreOutcome.LeftOut),
             (lines.Any(l => l.Run >= span.FirstRun && l.Run <= span.LastRun), RestoreOutcome.Indeterminate),
             (isMarked || lines.Any(l => l.Kind is ManifestLineKind.Resolved && l.Run > span.LastRun), RestoreOutcome.Indeterminate),
             (true, RestoreOutcome.Live),
@@ -630,7 +655,7 @@ public sealed class RestoreEvaluatorTests
         [
             .. byFile.Select(f => f.Key).Union(groups).Union(markers)
                 .OrderBy(PathOf, StringComparer.Ordinal)
-                .Select(f => new RestoreFileResult(f, OutcomeByTable([.. byFile[f]], markers.Contains(f), span), groups.Contains(f))),
+                .Select(f => GetResult(f, [.. byFile[f]], markers.Contains(f), groups.Contains(f), lastMissingRun: 0, span)),
         ];
     }
 

@@ -19,6 +19,9 @@ internal static class RestoreSpanCheck
     /// <param name="lastRun">The last run of the span.</param>
     public static RestoreSpanProblem Check(BackupChainInfoFile chain, IEnumerable<ManifestHeader> manifests, long firstRun, long lastRun)
     {
+        if (chain.IsBeingDeleted)
+            return RestoreSpanProblem.BeingDeleted;
+
         if (chain is not { AsOf: { } asOf, FirstRestorableRun: { } firstRestorableRun })
             return RestoreSpanProblem.BaseNotCompleted;
 
@@ -28,6 +31,9 @@ internal static class RestoreSpanCheck
 
         foreach (var manifest in manifests)
         {
+            if (manifest.ChainId != chain.ChainId)
+                return RestoreSpanProblem.ManifestOfAnotherChain;
+
             newestRun = Math.Max(newestRun, manifest.LastRun);
             isLastRunCovered |= lastRun >= manifest.FirstRun && lastRun <= manifest.LastRun;
         }
@@ -89,4 +95,15 @@ internal enum RestoreSpanProblem : byte
     /// The last run is in a gap between the runs of the chain.
     /// </summary>
     LastRunNotInChain,
+
+    /// <summary>
+    /// The chain is being deleted, so some of what it held can be gone.
+    /// </summary>
+    BeingDeleted,
+
+    /// <summary>
+    /// A manifest names another chain, so it was put there by mistake. Its runs and times say nothing about this chain, and one of the chain's own can be
+    /// missing for it.
+    /// </summary>
+    ManifestOfAnotherChain,
 }
