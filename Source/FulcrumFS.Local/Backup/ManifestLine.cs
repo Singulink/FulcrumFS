@@ -60,6 +60,11 @@ internal readonly record struct ManifestLine : IComparable<ManifestLine>
     /// </summary>
     public static ManifestLine Resolved(long run, Guid fileGuid) => new(ManifestLineKind.Resolved, run, fileGuid, 0);
 
+    /// <summary>
+    /// Returns the line with another size, or the line as it is if its kind has none.
+    /// </summary>
+    public ManifestLine WithBytes(long bytes) => Kind is ManifestLineKind.Resolved ? this : new(Kind, Run, FileGuid, bytes);
+
     /// <inheritdoc/>
     public int CompareTo(ManifestLine other)
     {

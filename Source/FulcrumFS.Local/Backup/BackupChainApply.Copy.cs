@@ -1,0 +1,340 @@
+namespace FulcrumFS.Backup;
+
+/// <content>
+/// The plan of the apply of a change set, the copying of its groups in batches, and the manifest that is written on the way.
+/// </content>
+internal sealed partial class BackupChainApply
+{
+    // How often a group is listed and decided again because a file of it went while it was copied. Each time takes an operation on the file in that moment.
+    private const int MaxRounds = 16;
+
+    private static readonly TimeSpan SourceRetryDelay = TimeSpan.FromMilliseconds(20);
+
+    private static readonly BackupContent NoContent = BackupContent.FromBytes([]);
+
+    private readonly BackupGroupListing _source = new();
+    private readonly BackupGroupListing _chain = new();
+
+    // Returns the plan to go by: the one that is there if an interrupted apply of the same change set left it complete, or a new one, which is committed.
+    private async ValueTask<ApplyPlan> GetPlanAsync(BackupWorkFiles files, ChangeSetHeader header)
+    {
+        string key = BackupChainLayout.GetPlanKey(header.Reference.Run);
+        var condition = BackupCondition.MustNotExist;
+
+        if (await files.TryDownloadAsync(_writer, key, _cancellationToken).ConfigureAwait(false) is { } found)
+        {
+            if (IsComplete(found.File, header))
+                return new ApplyPlan(found.File, IsNew: false);
+
+            // Of a change set that the repository no longer has, since it was set back, or not a plan.
+            condition = BackupCondition.MustMatch(found.Tag);
+        }
+
+        var plan = await MakePlanAsync(files, header).ConfigureAwait(false);
+
+        if (await CommitAsync(files, key, plan, condition).ConfigureAwait(false) is not { } there)
+            return new ApplyPlan(plan, IsNew: true);
+
+        return IsComplete(there, header)
+            ? new ApplyPlan(there, IsNew: false)
+            : throw new BackupTargetException(BackupTargetErrorKind.Conflict, $"Another writer has put '{key}' to the chain while this one held it.");
+    }
+
+    // Says what each group of the change set is to get, without copying anything.
+    private async ValueTask<IAbsoluteFilePath> MakePlanAsync(BackupWorkFiles files, ChangeSetHeader header)
+    {
+        var marked = await ListMarkersAsync().ConfigureAwait(false);
+        long run = header.Reference.Run;
+        long bytesChange = 0;
+
+        var stream = files.Create(out var plan);
+
+        await using (stream.ConfigureAwait(false))
+        {
+            using var writer = new ManifestWriter(stream, GetManifestHeader(header));
+
+            foreach (var file in BackupChangedFile.ReadAll(GetChangeSetFile(run)))
+            {
+                var decision = await DecideAsync(file).ConfigureAwait(false);
+                bytesChange += decision.BytesAdded - decision.BytesRemoved;
+
+                // The group of a deleted file can be gone from the repository after an earlier attempt. That the chain holds it is then all that matters, and
+                // if it does not, nothing ever referenced the file: its add was rolled back. A file of which only a variant changed is old, and has no record.
+                if (file.Kind is not { } kind || !(IsInRepository(decision) || (kind is ChangeSetLineKind.Deleted && decision.IsHeldByChain)))
+                    continue;
+
+                if (!decision.IsHeldByChain)
+                    writer.Write(ManifestLine.Added(run, file.FileGuid, decision.ChainBytes));
+
+                if (kind is ChangeSetLineKind.Deleted)
+                    writer.Write(ManifestLine.Deleted(run, file.FileGuid, decision.ChainBytes));
+
+                // A report that the file is there or is deleted ends that it was indeterminate, as its resolution does.
+                if (kind is ChangeSetLineKind.Resolved || (kind is not ChangeSetLineKind.Indeterminate && marked.Contains(file.FileGuid)))
+                    writer.Write(ManifestLine.Resolved(run, file.FileGuid));
+            }
+
+            writer.Complete(bytesChange);
+        }
+
+        return plan;
+    }
+
+    private async ValueTask<HashSet<Guid>> ListMarkersAsync()
+    {
+        const string Prefix = BackupChainLayout.IndeterminateDirectoryKey + "/";
+        var marked = new HashSet<Guid>();
+
+        await foreach (var info in _writer.ListAsync(Prefix, _cancellationToken).ConfigureAwait(false))
+        {
+            if (BackupText.TryParseFileId(info.Key.AsSpan(Prefix.Length), out var fileGuid))
+                marked.Add(fileGuid);
+        }
+
+        return marked;
+    }
+
+    // Copies the groups of the change set, puts the markers of its indeterminate files, which the commit of the manifest flushes, and returns the manifest. Its
+    // records are those of the plan, with the sizes that the groups came to have.
+    private async ValueTask<IAbsoluteFilePath> CopyAsync(BackupWorkFiles files, ChangeSetHeader header, ApplyPlan plan)
+    {
+        var indeterminate = new List<Guid>();
+        var batch = new List<GroupCopy>();
+        long batchBytes = 0;
+        long bytesChange = 0;
+
+        var stream = files.Create(out var manifest);
+
+        await using (stream.ConfigureAwait(false))
+        {
+            using var writer = new ManifestWriter(stream, GetManifestHeader(header));
+
+            var planStream = BackupWorkFiles.OpenRead(plan.File);
+            await using var disposePlanStream = planStream.ConfigureAwait(false);
+            using var planReader = ManifestReader.Open(planStream);
+            bool hasRecord = planReader.TryRead(out var record);
+
+            foreach (var file in BackupChangedFile.ReadAll(GetChangeSetFile(header.Reference.Run)))
+            {
+                List<ManifestLine>? records = null;
+
+                while (hasRecord && record.FileGuid == file.FileGuid)
+                {
+                    (records ??= []).Add(record);
+                    hasRecord = planReader.TryRead(out record);
+                }
+
+                var decision = await DecideAsync(file).ConfigureAwait(false);
+                batch.Add(new GroupCopy(file, records ?? [], decision));
+                batchBytes += decision.BytesAdded;
+
+                ReportDamage(file, decision);
+
+                if (batch.Count >= _work.MaxBatchGroups || batchBytes >= _work.MaxBatchBytes)
+                {
+                    await CopyBatchAsync().ConfigureAwait(false);
+                    batchBytes = 0;
+                }
+            }
+
+            await CopyBatchAsync().ConfigureAwait(false);
+
+            if (hasRecord)
+                throw new InvalidDataException($"The plan of run {header.Reference.Run} names the file '{record.FileGuid}', which its change set does not.");
+
+            // An interrupted attempt has brought a part of what its plan counted.
+            writer.Complete(plan.IsNew ? bytesChange : planReader.BytesChange + bytesChange);
+
+            async ValueTask CopyBatchAsync()
+            {
+                await this.CopyBatchAsync(batch).ConfigureAwait(false);
+
+                foreach (var group in batch)
+                {
+                    bytesChange += plan.IsNew ? group.Decision.ChainBytes - group.BytesBefore : group.BytesAbovePlan;
+
+                    if (!IsInRepository(group.Decision) && !group.Decision.IsHeldByChain)
+                        continue;
+
+                    foreach (var line in group.Records)
+                        writer.Write(line.WithBytes(group.Decision.ChainBytes));
+
+                    if (group.File.Kind is ChangeSetLineKind.Indeterminate)
+                        indeterminate.Add(group.File.FileGuid);
+                }
+
+                batch.Clear();
+            }
+        }
+
+        foreach (var fileGuid in indeterminate)
+            await _writer.PutOrRepeatAsync(BackupChainLayout.GetIndeterminateKey(fileGuid), NoContent, _cancellationToken).ConfigureAwait(false);
+
+        return manifest;
+    }
+
+    // Makes the copies of some groups, stage by stage over all of them, with a flush after each stage that did something. A group of which a source file has
+    // gone since it was listed takes no part in a later stage: it is listed and decided again once the others are through.
+    private async ValueTask CopyBatchAsync(IReadOnlyList<GroupCopy> batch)
+    {
+        var groups = batch;
+
+        for (int round = 1; ; round++)
+        {
+            foreach (var stage in Enum.GetValues<BackupGroupCopyStage>())
+            {
+                if (await MakeStageAsync(groups, stage).ConfigureAwait(false))
+                    await _writer.FlushAsync(_cancellationToken).ConfigureAwait(false);
+            }
+
+            groups = [.. groups.Where(g => g.HasSourceChanged)];
+
+            if (groups.Count is 0)
+                return;
+
+            if (round is MaxRounds)
+                throw new IOException($"The files of the file ID '{groups[0].File.FileGuid}' did not stay as they were for long enough to be copied.");
+
+            foreach (var group in groups)
+            {
+                group.Decision = await DecideAsync(group.File).ConfigureAwait(false);
+                group.HasSourceChanged = false;
+            }
+        }
+    }
+
+    // Returns whether anything was put or deleted, or may have been.
+    private async ValueTask<bool> MakeStageAsync(IReadOnlyList<GroupCopy> groups, BackupGroupCopyStage stage)
+    {
+        bool isUsed = false;
+        var deleted = new List<string>();
+
+        foreach (var group in groups)
+        {
+            foreach (var operation in group.Decision.Operations)
+            {
+                if (group.HasSourceChanged)
+                    break;
+
+                if (operation.Stage != stage)
+                    continue;
+
+                isUsed = true;
+                string key = $"{BackupChainLayout.GetGroupKey(group.File.FileGuid)}/{operation.Name}";
+
+                if (operation.IsPut)
+                    group.HasSourceChanged = !await TryPutAsync(group.Decision, operation, key).ConfigureAwait(false);
+                else
+                    deleted.Add(key);
+            }
+        }
+
+        await _writer.DeleteAllAsync(deleted, _cancellationToken).ConfigureAwait(false);
+        return isUsed;
+    }
+
+    // Returns false if the source file has gone since the group was listed.
+    private async ValueTask<bool> TryPutAsync(BackupGroupCopyPlan decision, BackupGroupOperation operation, string key)
+    {
+        var content = operation.IsFromSource
+            ? new BackupContent(operation.Length, null, token => OpenSourceAsync(decision, operation, token))
+            : NoContent;
+
+        try
+        {
+            await _writer.PutOrRepeatAsync(key, content, _cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (SourceChangedException)
+        {
+            return false;
+        }
+    }
+
+    // Something else can have the file open without sharing it, which is waited for no longer than for the access to the repository.
+    private async ValueTask<Stream> OpenSourceAsync(BackupGroupCopyPlan decision, BackupGroupOperation operation, CancellationToken cancellationToken)
+    {
+        var retry = RetryTimer.Start(_owner.AccessWait, SourceRetryDelay);
+
+        while (true)
+        {
+            try
+            {
+                return decision.TryOpenSource(_owner.Layout, operation) ?? throw new SourceChangedException();
+            }
+            catch (IOException)
+            {
+                if (!await retry.TryWaitAsync(cancellationToken).ConfigureAwait(false))
+                    throw;
+            }
+        }
+    }
+
+    // Lists the group in the repository, under the file's lock, and in the chain, and decides what the chain is to get.
+    private async ValueTask<BackupGroupCopyPlan> DecideAsync(BackupChangedFile file)
+    {
+        await _source.ReadSourceAsync(_owner, file.FileGuid, _owner.AccessWait, _cancellationToken).ConfigureAwait(false);
+
+        string prefix = BackupChainLayout.GetGroupKey(file.FileGuid) + "/";
+        var held = new List<RepoGroupFile>();
+
+        await foreach (var info in _writer.ListAsync(prefix, _cancellationToken).ConfigureAwait(false))
+            held.Add(new RepoGroupFile(info.Key[prefix.Length..], info.Length));
+
+        _chain.Load(file.FileGuid, held);
+        return BackupGroupCopyPlan.Create(_source, _chain, file.VariantIds);
+    }
+
+    // Queues what is wrong with the group in the repository, for the next operation to raise. None of it stops the target.
+    private void ReportDamage(BackupChangedFile file, BackupGroupCopyPlan decision)
+    {
+        foreach (var damage in decision.Damage)
+            _owner.EnqueueGroupDamage(damage);
+
+        // The group of a deleted file can have been destroyed after an earlier attempt, and so can that of a file of which a variant changed and that was
+        // deleted later. Any other file that a change set reports is there, since only a later deletion that every target has got removes it.
+        if (decision.Outcome is BackupGroupCopyOutcome.NotFound && file.Kind is not (null or ChangeSetLineKind.Deleted))
+            _owner.EnqueueGroupDamage(RepoGroupDamage.ForMissingGroup(new FileId(file.FileGuid)));
+    }
+
+    private static bool IsInRepository(BackupGroupCopyPlan decision) => decision.Outcome is BackupGroupCopyOutcome.UpToDate or BackupGroupCopyOutcome.Copy;
+
+    // A plan as a local file, and whether this attempt made it, so that nothing of it had been copied before.
+    private readonly record struct ApplyPlan(IAbsoluteFilePath File, bool IsNew);
+
+    // The copy of one group of a batch.
+    private sealed class GroupCopy(BackupChangedFile file, IReadOnlyList<ManifestLine> records, BackupGroupCopyPlan decision)
+    {
+        public BackupChangedFile File { get; } = file;
+
+        // What the plan of the apply says of the file.
+        public IReadOnlyList<ManifestLine> Records { get; } = records;
+
+        // The size of the group in the chain when this attempt found it.
+        public long BytesBefore { get; } = decision.ChainBytes - decision.BytesAdded + decision.BytesRemoved;
+
+        // The newest decision.
+        public BackupGroupCopyPlan Decision { get; set; } = decision;
+
+        public bool HasSourceChanged { get; set; }
+
+        // By how much the group came to be larger than the plan of the apply says, where it has a record with a size.
+        public long BytesAbovePlan
+        {
+            get {
+                foreach (var record in Records)
+                {
+                    if (record.Kind is not ManifestLineKind.Resolved)
+                        return Decision.ChainBytes - record.Bytes;
+                }
+
+                return 0;
+            }
+        }
+    }
+
+#pragma warning disable RCS1194 // Implement exception constructors
+
+    // Goes from the opening of a source file through the target to the put that asked for it. A target hands on what the content throws.
+    private sealed class SourceChangedException : Exception;
+}

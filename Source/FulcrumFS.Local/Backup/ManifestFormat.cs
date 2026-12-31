@@ -13,6 +13,7 @@ namespace FulcrumFS.Backup;
 /// <see cref="BackupLineFormat"/> says what this format has in common with that of a change set. The lines:</para>
 /// <code>
 /// FULCRUMFS MANIFEST 1
+/// chain 2f6a1d08-94c7-4b3e-8a15-c0d7e95b6f21                    the chain that the manifest is of
 /// id 7c1e0a52-3f5b-4a86-9d0e-2b6c8f1a4e73
 /// runs 0000000042 0000000042
 /// previous 0000000041 5b0d93c4-8e17-4f2a-b6d3-90c1e7a2f458     or: previous none
@@ -42,6 +43,11 @@ internal static class ManifestFormat
     public const string Title = "FULCRUMFS MANIFEST";
 
     /// <summary>
+    /// The name of the header line with the ID of the chain.
+    /// </summary>
+    public const string ChainName = "chain";
+
+    /// <summary>
     /// The name of the line before the trailer.
     /// </summary>
     public const string BytesName = "bytes";
@@ -54,10 +60,10 @@ internal static class ManifestFormat
     /// </summary>
     public static string GetHeader(ManifestHeader header)
     {
-        string start = string.Create(
-            CultureInfo.InvariantCulture, $"{Title} {BackupLineFormat.Version}\nid {header.Newest.Id:D}\nruns {header.FirstRun:D10} {header.LastRun:D10}\n");
+        string start = string.Create(CultureInfo.InvariantCulture, $"{Title} {BackupLineFormat.Version}\n{ChainName} {header.ChainId:D}\n");
+        string runs = string.Create(CultureInfo.InvariantCulture, $"id {header.Newest.Id:D}\nruns {header.FirstRun:D10} {header.LastRun:D10}\n");
 
-        return start + BackupLineFormat.GetPreviousLine(header.Previous) + BackupLineFormat.GetTimesLines(header.Times);
+        return start + runs + BackupLineFormat.GetPreviousLine(header.Previous) + BackupLineFormat.GetTimesLines(header.Times);
     }
 
     /// <summary>

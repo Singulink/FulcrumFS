@@ -515,6 +515,19 @@ public sealed class RestoreEvaluatorTests
         Should.Throw<NotSupportedException>(() => h.NewEvaluator(_span).AddManifest("x", new MemoryStream("FULCRUMFS MANIFEST 2\n"u8.ToArray())));
     }
 
+    // The manifests of two chains of one repository have the same runs and the same change sets, and only their first line tells them apart.
+    [TestMethod]
+    public void ManifestOfAnotherChain_IsRefusedAndNamed()
+    {
+        var h = new RestoreTestHarness();
+        var other = Guid.NewGuid();
+        byte[] manifest = Write(new ManifestHeader(other, Reference(2), 2, Reference(1), Times(2)), []);
+
+        var ex = Should.Throw<InvalidDataException>(() => h.NewEvaluator(_span).AddManifest("x", new MemoryStream(manifest)));
+        ex.Message.ShouldContain("'x'");
+        ex.Message.ShouldContain($"{other}");
+    }
+
     [TestMethod]
     public async Task GroupsThatAreNotInOrder_FailTheReading()
     {

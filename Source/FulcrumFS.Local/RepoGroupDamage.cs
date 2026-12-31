@@ -28,6 +28,12 @@ internal enum RepoGroupDamageKind : byte
     /// generation are leftover, which nothing reads.
     /// </summary>
     DuplicateEntry,
+
+    /// <summary>
+    /// The group of a file that is not deleted is in neither the files directory nor the retained directory. Only the work on a backup target finds it, which
+    /// goes by what a change set says of the file. The public kind <see cref="RepoCorruptionKind.MissingFile"/>.
+    /// </summary>
+    MissingGroup,
 }
 
 /// <summary>
@@ -39,7 +45,8 @@ internal enum RepoGroupDamageKind : byte
 /// <param name="FileId">The ID of the file whose group holds it.</param>
 /// <param name="VariantId">The variant whose slot holds it; <see langword="null"/> for the main file, and for a malformed alias whose name gives no
 /// variant.</param>
-/// <param name="EntryName">The name of the entry in the group: the alias, or the first of two entries in ordinal order.</param>
+/// <param name="EntryName">The name of the entry in the group: the alias, or the first of two entries in ordinal order. Empty for a group that is
+/// missing.</param>
 /// <param name="OtherEntryName">For two entries, the second in ordinal order; <see langword="null"/> otherwise.</param>
 /// <param name="SourceVariantId">For a dangling alias, the variant whose data file it names, or <see langword="null"/> for the main file.</param>
 /// <param name="SourceExtension">For a dangling alias, the extension of the data file it names, with its dot, or empty; <see langword="null"/>
@@ -65,6 +72,8 @@ internal readonly record struct RepoGroupDamage(
         RepoGroupDamageKind.DanglingAlias =>
             $"File ID '{FileId}' variant '{VariantId}' is an alias whose source ({DescribeSource(SourceVariantId)}) was not found.",
         RepoGroupDamageKind.MalformedAlias => $"File ID '{FileId}' alias marker '{EntryName}' is malformed; treating as nonexistent.",
+        RepoGroupDamageKind.MissingGroup =>
+            $"File ID '{FileId}' has no files in the repository, although it was added and not deleted. Its backup goes on without them.",
         _ => $"File ID '{FileId}' has multiple files mapping to {DescribeSlot(VariantId)}: '{EntryName}', '{OtherEntryName}'.",
     };
 
@@ -79,11 +88,17 @@ internal readonly record struct RepoGroupDamage(
             RepoGroupDamageKind.DanglingAlias => RepoCorruptionKind.DanglingAlias,
             RepoGroupDamageKind.MalformedAlias => RepoCorruptionKind.MalformedAlias,
             RepoGroupDamageKind.DuplicateEntry => RepoCorruptionKind.DuplicateVariantEntry,
+            RepoGroupDamageKind.MissingGroup => RepoCorruptionKind.MissingFile,
             _ => throw new UnreachableException($"A kind of group damage that has no kind of corruption: {Kind}."),
         };
 
         return new RepoCorruptionInfo(kind, FileId, VariantId, Message);
     }
+
+    /// <summary>
+    /// Returns the damage of a file that is not deleted and whose group is not in the repository.
+    /// </summary>
+    public static RepoGroupDamage ForMissingGroup(FileId fileId) => new(RepoGroupDamageKind.MissingGroup, fileId, null, string.Empty);
 
     /// <summary>
     /// Returns the damage that a slot holds, or <see langword="null"/> if it holds none: a slot that is

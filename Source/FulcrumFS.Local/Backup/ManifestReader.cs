@@ -54,6 +54,7 @@ internal sealed class ManifestReader : BackupLineReader<ManifestLine>
     /// <inheritdoc/>
     protected override void ReadHeader()
     {
+        var chainId = ReadValue<Guid>(ManifestFormat.ChainName, BackupText.TryParseId);
         var id = ReadValue<Guid>("id", BackupText.TryParseId);
         var runs = ReadValue<(long First, long Last)>("runs", ManifestFormat.TryParseRuns);
         var previous = ReadValue<ChangeSetReference?>("previous", BackupLineFormat.TryParsePrevious);
@@ -62,7 +63,7 @@ internal sealed class ManifestReader : BackupLineReader<ManifestLine>
             throw Refuse("names a run that is not before those of the manifest");
 
         var times = ReadTimes();
-        Header = new ManifestHeader(new ChangeSetReference(runs.Last, id), runs.First, previous, times);
+        Header = new ManifestHeader(chainId, new ChangeSetReference(runs.Last, id), runs.First, previous, times);
     }
 
     /// <inheritdoc/>

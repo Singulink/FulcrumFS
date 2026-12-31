@@ -9,6 +9,7 @@ public sealed class ManifestTests
 {
     private const string HeaderText =
         "FULCRUMFS MANIFEST 1\n" +
+        "chain 2f6a1d08-94c7-4b3e-8a15-c0d7e95b6f21\n" +
         $"id {BackupTestSupport.IdText}\n" +
         "runs 0000000042 0000000042\n" +
         $"previous 0000000041 {BackupTestSupport.PreviousIdText}\n" +
@@ -19,7 +20,8 @@ public sealed class ManifestTests
 
     private const string BytesText = "bytes 1834211\n";
 
-    private static readonly ManifestHeader _header = new(BackupTestSupport.Reference, 42, BackupTestSupport.Previous, BackupTestSupport.Times);
+    private static readonly Guid _chainId = new("2f6a1d08-94c7-4b3e-8a15-c0d7e95b6f21");
+    private static readonly ManifestHeader _header = new(_chainId, BackupTestSupport.Reference, 42, BackupTestSupport.Previous, BackupTestSupport.Times);
     private static readonly Guid _file = BackupTestSupport.MakeFile(0x0102, 3);
 
     [TestMethod]
@@ -52,7 +54,7 @@ public sealed class ManifestTests
     [TestMethod]
     public void RoundTrip_MergedManifest_WhoseLinesComeFromSeveralRuns()
     {
-        var header = new ManifestHeader(BackupTestSupport.Reference, 7, new ChangeSetReference(6, Guid.NewGuid()), BackupTestSupport.Times);
+        var header = new ManifestHeader(_chainId, BackupTestSupport.Reference, 7, new ChangeSetReference(6, Guid.NewGuid()), BackupTestSupport.Times);
         header.LastRun.ShouldBe(42);
 
         // By file and then by run, so the first deletion of a file that is read is the earliest.
@@ -81,13 +83,13 @@ public sealed class ManifestTests
         foreach (long bytes in (long[])[0, 1, -1, long.MaxValue, long.MinValue])
         {
             // The manifest of a base, which has no line and nothing before it.
-            var first = new ManifestHeader(new(1, id), 1, null, BackupTestSupport.Times);
+            var first = new ManifestHeader(_chainId, new(1, id), 1, null, BackupTestSupport.Times);
             var read = Read(Write(first, bytes));
             read.Header.ShouldBe(first);
             read.Lines.ShouldBeEmpty();
             read.BytesChange.ShouldBe(bytes);
 
-            var last = new ManifestHeader(new(9_999_999_999, id), 1, null, BackupTestSupport.Times);
+            var last = new ManifestHeader(_chainId, new(9_999_999_999, id), 1, null, BackupTestSupport.Times);
             ManifestLine[] lines = [ManifestLine.Added(1, _file, 0), ManifestLine.Deleted(9_999_999_999, _file, long.MaxValue)];
             read = Read(Write(last, bytes, lines));
             read.Header.ShouldBe(last);
@@ -116,11 +118,14 @@ public sealed class ManifestTests
     {
         var ex = Should.Throw<InvalidDataException>(() => Read(BackupTestSupport.WithTrailer(HeaderText + line + BytesText, 1)));
 
-        ex.Message.ShouldStartWith("Line 9 ('");
+        ex.Message.ShouldStartWith("Line 10 ('");
         ex.Message.ShouldContain(problem);
     }
 
     [TestMethod]
+    [DataRow("chain ", "id 2f6a1d08-94c7-4b3e-8a15-c0d7e95b6f21")]
+    [DataRow("chain ", "chain none")]
+    [DataRow("chain ", "chain 00000000-0000-0000-0000-000000000000")]
     [DataRow("runs ", "runs 0000000042")]
     [DataRow("runs ", "runs 0000000043 0000000042")]
     [DataRow("runs ", "runs 0000000041 0000000042")]
@@ -209,7 +214,7 @@ public sealed class ManifestTests
     [TestMethod]
     public void LinesOutOfOrder_AreRefusedByTheReaderAndTheWriter()
     {
-        var header = new ManifestHeader(BackupTestSupport.Reference, 40, null, BackupTestSupport.Times);
+        var header = new ManifestHeader(_chainId, BackupTestSupport.Reference, 40, null, BackupTestSupport.Times);
         string headerText = Encoding.ASCII.GetString(Write(header, 0));
         headerText = headerText[..headerText.IndexOf("bytes ", StringComparison.Ordinal)];
 
@@ -265,7 +270,7 @@ public sealed class ManifestTests
     public void LargeManifest_IsWrittenAndReadOneLineAtATimeFromAFile()
     {
         const int Count = 200_000;
-        var header = new ManifestHeader(BackupTestSupport.Reference, 1, null, BackupTestSupport.Times);
+        var header = new ManifestHeader(_chainId, BackupTestSupport.Reference, 1, null, BackupTestSupport.Times);
         var file = DirectoryPath.GetAppBase().CombineFile($"Manifest_{Guid.NewGuid():N}.manifest", PathOptions.None);
 
         try
@@ -309,10 +314,11 @@ public sealed class ManifestTests
     {
         var times = BackupTestSupport.Times;
 
-        Should.Throw<ArgumentException>(() => new ManifestHeader(default, 1, null, times));
-        Should.Throw<ArgumentException>(() => new ManifestHeader(BackupTestSupport.Reference, 0, null, times));
-        Should.Throw<ArgumentException>(() => new ManifestHeader(BackupTestSupport.Reference, 43, null, times));
-        Should.Throw<ArgumentException>(() => new ManifestHeader(BackupTestSupport.Reference, 41, BackupTestSupport.Previous, times));
+        Should.Throw<ArgumentException>(() => new ManifestHeader(_chainId, default, 1, null, times));
+        Should.Throw<ArgumentException>(() => new ManifestHeader(Guid.Empty, BackupTestSupport.Reference, 1, null, times));
+        Should.Throw<ArgumentException>(() => new ManifestHeader(_chainId, BackupTestSupport.Reference, 0, null, times));
+        Should.Throw<ArgumentException>(() => new ManifestHeader(_chainId, BackupTestSupport.Reference, 43, null, times));
+        Should.Throw<ArgumentException>(() => new ManifestHeader(_chainId, BackupTestSupport.Reference, 41, BackupTestSupport.Previous, times));
         Should.Throw<ArgumentException>(() => ManifestLine.Added(0, _file, 0));
         Should.Throw<ArgumentException>(() => ManifestLine.Added(1, _file, -1));
         Should.Throw<ArgumentException>(() => ManifestLine.Resolved(1, Guid.Empty));

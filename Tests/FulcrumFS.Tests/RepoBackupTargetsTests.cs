@@ -163,10 +163,9 @@ public sealed class RepoBackupTargetsTests
     }
 
     [TestMethod]
-    [DataRow("work")]
     [DataRow("services")]
     [DataRow("policy")]
-    public async Task WithoutWorkOrServicesOrAPolicy_ARunStartsNothing(string missing)
+    public async Task WithoutServicesOrAPolicy_ARunStartsNothing(string missing)
     {
         var repo = new RepoOwnerTestHarness();
         await repo.CreateRepositoryAsync();
@@ -176,8 +175,7 @@ public sealed class RepoBackupTargetsTests
 
         var work = new ScriptedBackupTargetWork();
         var provider = new RecordingProvider();
-        await using var owner = repo.NewOwner(
-            backupServices: missing is "services" ? null : provider.ToServices(), backupTargetWork: missing is "work" ? null : work);
+        await using var owner = repo.NewOwner(backupServices: missing is "services" ? null : provider.ToServices(), backupTargetWork: work);
 
         await owner.OpenAsync(create: false, TestContext.CancellationToken);
         (await owner.BackupTargets.AskHighestRunsAsync(TestContext.CancellationToken)).ShouldBeEmpty();
@@ -188,14 +186,7 @@ public sealed class RepoBackupTargetsTests
             owner.StartTargetWork(run!, ChangeSet(1), ["local"]);
 
         var statuses = await owner.WaitForTargetsAsync(null, null, TestContext.CancellationToken);
-        BackupTargetState[] expected = missing switch
-        {
-            "policy" => [],
-            "services" => [BackupTargetState.NotProvided],
-            _ => [BackupTargetState.Behind],
-        };
-
-        statuses.Select(s => s.State).ShouldBe(expected);
+        statuses.Select(s => s.State).ShouldBe(missing is "policy" ? [] : [BackupTargetState.NotProvided]);
         (work.Passes.Count, provider.Requests.Count, owner.BackupTargets.IsWorkDue).ShouldBe((0, 0, false));
     }
 

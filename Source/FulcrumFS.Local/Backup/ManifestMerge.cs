@@ -11,7 +11,9 @@ namespace FulcrumFS.Backup;
 /// <para>
 /// The merge owns the streams of the manifests and disposes them with itself. The type is not thread-safe.</para>
 /// </remarks>
-internal sealed class ManifestMerge(int bufferSize) : IDisposable
+/// <param name="chainId">The ID of the chain whose manifests are merged.</param>
+/// <param name="bufferSize">The number of bytes of each manifest that are held in memory at once.</param>
+internal sealed class ManifestMerge(Guid chainId, int bufferSize) : IDisposable
 {
     private readonly List<Source> _sources = [];
 
@@ -40,7 +42,7 @@ internal sealed class ManifestMerge(int bufferSize) : IDisposable
             if (_oldest is null || _newest is null)
                 throw new InvalidOperationException("No manifest was added.");
 
-            return new ManifestHeader(_newest.Newest, _oldest.FirstRun, _oldest.Previous, _newest.Times);
+            return new ManifestHeader(chainId, _newest.Newest, _oldest.FirstRun, _oldest.Previous, _newest.Times);
         }
     }
 
@@ -49,7 +51,7 @@ internal sealed class ManifestMerge(int bufferSize) : IDisposable
     /// </summary>
     /// <param name="name">What the manifest is called in the message of an exception that says it is damaged.</param>
     /// <param name="stream">The manifest, which the merge disposes, also if this method throws.</param>
-    /// <exception cref="InvalidDataException">The file is not a manifest or is damaged.</exception>
+    /// <exception cref="InvalidDataException">The file is not a manifest, is damaged, or is the manifest of another chain.</exception>
     /// <exception cref="NotSupportedException">The manifest is of a newer version of the format.</exception>
     /// <exception cref="IOException">The stream could not be read.</exception>
     public void Add(string name, Stream stream)
@@ -58,6 +60,9 @@ internal sealed class ManifestMerge(int bufferSize) : IDisposable
         _sources.Add(source);
 
         var header = source.Open(bufferSize);
+
+        if (header.ChainId != chainId)
+            throw new InvalidDataException($"The manifest '{name}' is of the chain '{header.ChainId}' and not of '{chainId}'.");
 
         if (_oldest is null || header.FirstRun < _oldest.FirstRun)
             _oldest = header;

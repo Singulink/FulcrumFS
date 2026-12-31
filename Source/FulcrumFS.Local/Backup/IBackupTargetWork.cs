@@ -24,7 +24,8 @@ internal interface IBackupTargetWork
     /// <param name="pass">The pass: what is to be done, and the only way to what a pass changes in the repository, which is the gate.</param>
     /// <param name="cancellationToken">The token of the pass (see <see cref="BackupTargetPass.CancellationToken"/>).</param>
     /// <returns>A task that completes once the cursor is at the last change set of the pass and the writer of the chain has been given up.</returns>
-    /// <exception cref="BackupTargetStoppedException">The chain failed the check. Nothing was written to it or trimmed from it.</exception>
+    /// <exception cref="BackupTargetStoppedException">The chain failed the check, and nothing was written to it or trimmed from it; or it turned out to have
+    /// the manifest of another change set when that of an apply was committed.</exception>
     /// <exception cref="OperationCanceledException">The pass was cancelled.</exception>
     /// <exception cref="Exception">Anything else is a failure, which a later pass tries again.</exception>
     Task MakePassAsync(BackupTarget target, BackupTargetPass pass, CancellationToken cancellationToken);

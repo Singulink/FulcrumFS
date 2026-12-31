@@ -288,7 +288,8 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
         Groups = new RepoGroups(Layout, Temp);
         Journal = new JournalEngine(Layout.Journal, this, timeProvider, options.Journal ?? new JournalEngineOptions());
         Events = new RepoEvents(this, timeProvider);
-        BackupTargets = new RepoBackupTargets(this, timeProvider, options.BackupTargetWork);
+        BackupTargets = new RepoBackupTargets(
+            this, timeProvider, options.BackupTargetWork ?? (options.BackupServices is null ? null : new BackupTargetWork(this, timeProvider)));
     }
 
     /// <summary>
@@ -600,8 +601,8 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
 
     /// <summary>
     /// Queues damage in a group that a call made from inside one of a run's own callbacks found, for the run to raise once it has passed its turn on
-    /// (see <see cref="RepoEvents.RaiseOwnCorruption"/>). The same damage is queued once while it is queued. It never throws and runs nothing of the
-    /// application.
+    /// (see <see cref="RepoEvents.RaiseOwnCorruption"/>), or that the work on a backup target found, for the next operation to raise. The same damage is
+    /// queued once while it is queued. It never throws and runs nothing of the application.
     /// </summary>
     public void EnqueueGroupDamage(RepoGroupDamage damage) => EnqueueFileNotice(RepoOwnerNotice.ForDamagedGroup(damage));
 

@@ -48,9 +48,9 @@ internal enum RepoOwnerNoticeKind
     DamagedCleanupJournal,
 
     /// <summary>
-    /// A call found damage in a group: a dangling or malformed alias, or two entries of one variant. <see cref="RepoOwnerNotice.GroupDamage"/> says
-    /// what and where. It is the call's own event, which the call raises at its end (see <see cref="RepoEvents.RaiseOwnCorruption"/>), and it is queued
-    /// only by a call made from inside one of a run's own callbacks, where no handler may run.
+    /// A call or the work on a backup target found damage in a group: a dangling or malformed alias, two entries of one variant, or no group where one has
+    /// to be. <see cref="RepoOwnerNotice.GroupDamage"/> says what and where. That of a call is the call's own event, which the call raises at its end (see
+    /// <see cref="RepoEvents.RaiseOwnCorruption"/>), and it is queued only by a call made from inside one of a run's own callbacks, where no handler may run.
     /// </summary>
     DamagedGroup,
 }
@@ -58,7 +58,7 @@ internal enum RepoOwnerNoticeKind
 /// <summary>
 /// Something the owner found in the middle of its own work that the repository turns into an event later: what a session start found, the
 /// reports of a file of the journal that holds damage, and the housekeeping that is overdue under the manual schedule; and damage in a group that a
-/// call made from inside one of a run's own callbacks found (see <see cref="RepoOwnerNoticeKind.DamagedGroup"/>).
+/// call made from inside one of a run's own callbacks or the work on a backup target found (see <see cref="RepoOwnerNoticeKind.DamagedGroup"/>).
 /// </summary>
 /// <remarks>
 /// <para>

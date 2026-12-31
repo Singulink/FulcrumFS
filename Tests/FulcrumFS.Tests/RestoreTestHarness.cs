@@ -9,6 +9,9 @@ internal sealed class RestoreTestHarness
     // Two manifests are open at once, and the buffer of each is as small as it can be.
     public static readonly RestoreEvaluatorOptions Smallest = new() { MaxOpenManifests = 2, BufferSize = BackupLineFormat.MinBufferSize };
 
+    // The chain that every manifest is of.
+    public static readonly Guid ChainId = new("2f6a1d08-94c7-4b3e-8a15-c0d7e95b6f21");
+
     private static readonly DateTime _start = new(2026, 11, 11, 0, 0, 0, DateTimeKind.Utc);
 
     public RestoreTestHarness()
@@ -37,7 +40,7 @@ internal sealed class RestoreTestHarness
     public static ManifestHeader Header(long firstRun, long lastRun, BackupRunTimes? times = null)
     {
         var previous = firstRun > 1 ? Reference(firstRun - 1) : (ChangeSetReference?)null;
-        return new ManifestHeader(Reference(lastRun), firstRun, previous, times ?? Times(lastRun));
+        return new ManifestHeader(ChainId, Reference(lastRun), firstRun, previous, times ?? Times(lastRun));
     }
 
     public static ManifestHeader Header(long run) => Header(run, run);
@@ -49,7 +52,7 @@ internal sealed class RestoreTestHarness
     {
         var policy = new BackupPolicy(TimeSpan.FromDays(90), "local") { TimeValidation = validation, AllowedClockOffset = TimeSpan.FromMinutes(5) };
 
-        return new BackupChainInfoFile(Guid.NewGuid(), Guid.NewGuid(), BackupTargetContent.AllFiles, policy)
+        return new BackupChainInfoFile(ChainId, Guid.NewGuid(), BackupTargetContent.AllFiles, policy)
         {
             FirstRestorableRun = firstRestorableRun,
             AsOf = Reference(asOf),
@@ -96,7 +99,7 @@ internal sealed class RestoreTestHarness
 
     public RestoreEvaluator NewEvaluator(RestoreSpan span, RestoreEvaluatorOptions? options = null, CancellationToken cancellationToken = default)
     {
-        return new RestoreEvaluator(span, Markers, Directory, options ?? new RestoreEvaluatorOptions(), cancellationToken);
+        return new RestoreEvaluator(ChainId, span, Markers, Directory, options ?? new RestoreEvaluatorOptions(), cancellationToken);
     }
 
     // The results for the chain. Nothing is left in the directory afterwards.

@@ -27,6 +27,7 @@ namespace FulcrumFS.Backup;
 /// </remarks>
 internal sealed class RestoreEvaluator : IDisposable
 {
+    private readonly Guid _chainId;
     private readonly RestoreSpan _span;
     private readonly Guid[] _markers;
     private readonly IAbsoluteDirectoryPath _tempDirectory;
@@ -45,6 +46,7 @@ internal sealed class RestoreEvaluator : IDisposable
     /// <summary>
     /// Initializes a new instance of the <see cref="RestoreEvaluator"/> class. Nothing is created yet.
     /// </summary>
+    /// <param name="chainId">The ID of the chain, which each of its manifests must name.</param>
     /// <param name="span">The runs of the restore.</param>
     /// <param name="markers">The <see cref="FileId.Guid"/> of each file that the chain holds an indeterminate marker for, in any order. They are listed by
     /// file ID and not in the order of the groups (see <see cref="BackupFileOrder"/>), so they are held and sorted.</param>
@@ -52,20 +54,22 @@ internal sealed class RestoreEvaluator : IDisposable
     /// <param name="options">The bounds on what is open and held in memory at once.</param>
     /// <param name="cancellationToken">The token that every call on the evaluator observes.</param>
     public RestoreEvaluator(
-        RestoreSpan span, IEnumerable<Guid> markers, IAbsoluteDirectoryPath tempDirectory, RestoreEvaluatorOptions options, CancellationToken cancellationToken)
+        Guid chainId, RestoreSpan span, IEnumerable<Guid> markers, IAbsoluteDirectoryPath tempDirectory, RestoreEvaluatorOptions options,
+        CancellationToken cancellationToken)
     {
         if (span == default)
             throw new ArgumentException("The default value is not a span.", nameof(span));
 
         options.Validate();
 
+        _chainId = chainId;
         _span = span;
         _markers = [.. markers];
         _markers.AsSpan().Sort(BackupFileOrder.Compare);
         _tempDirectory = tempDirectory;
         _options = options;
         _cancellationToken = cancellationToken;
-        _merge = new ManifestMerge(options.BufferSize);
+        _merge = new ManifestMerge(chainId, options.BufferSize);
     }
 
     /// <summary>
@@ -79,7 +83,8 @@ internal sealed class RestoreEvaluator : IDisposable
     /// </summary>
     /// <param name="name">What the manifest is called in the message of an exception that says it is damaged, such as its key.</param>
     /// <param name="stream">The manifest, which the evaluator reads from its current position and disposes, also if this method throws.</param>
-    /// <exception cref="InvalidDataException">The file is not a manifest or is damaged, or one that was added before is damaged.</exception>
+    /// <exception cref="InvalidDataException">The file is not a manifest, is damaged or is the manifest of another chain, or one that was added before is
+    /// damaged.</exception>
     /// <exception cref="NotSupportedException">The manifest is of a newer version of the format.</exception>
     /// <exception cref="IOException">A manifest could not be read, or a temporary file could not be written.</exception>
     /// <exception cref="InvalidOperationException">The results have been asked for.</exception>
@@ -272,7 +277,7 @@ internal sealed class RestoreEvaluator : IDisposable
         }
 
         _merge.Dispose();
-        _merge = new ManifestMerge(_options.BufferSize);
+        _merge = new ManifestMerge(_chainId, _options.BufferSize);
     }
 
     private void EnsureAdding()

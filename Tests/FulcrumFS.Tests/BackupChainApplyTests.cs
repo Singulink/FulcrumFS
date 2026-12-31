@@ -1,0 +1,523 @@
+using FulcrumFS.Backup;
+using static FulcrumFS.BackupApplyTestHarness;
+
+namespace FulcrumFS;
+
+// The apply of change sets to the chain of a target (the plan's 10.3): what each kind of line brings to the chain and to the manifest, the markers of the files
+// that are indeterminate, and the order of the calls. What an interruption leaves is in the BackupChainInterruptionTests.
+[PrefixTestClass]
+public sealed class BackupChainApplyTests
+{
+    public required TestContext TestContext { get; set; }
+
+    private static Guid File(ushort shard) => BackupTestSupport.MakeFile(shard, shard);
+
+    // --- The lines ---
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task EveryKindOfLine_BringsWhatItSaysToTheChainAndTheManifest(bool isFileSystem)
+    {
+        await using var h = await CreateAsync(isFileSystem);
+
+        var added = File(1);
+        var indeterminate = File(2);
+        var resolved = File(3);
+        var addedAndHeld = h.AddToBase(4, "$main.txt=held");
+        var deleted = h.AddToBase(5, "$main.txt=deleted");
+        var deletedAndStuck = h.AddToBase(6, "$main.txt=stuck");
+        var deletedAndGone = h.AddToBase(7, "$main.txt=gone!");
+        var deletedAndNeverHeld = File(8);
+        var deletedAndUnknown = File(9);
+        var changed = h.AddToBase(10, "$main.txt=main", "thumb.png=1");
+        var untouched = h.AddToBase(11, "$main.txt=untouched");
+
+        await h.MakeBaseAsync();
+
+        h.SetGroup(added, RepoGroupPlace.Files, "$main.txt=added", "thumb.png=t");
+        h.SetGroup(indeterminate, RepoGroupPlace.Files, "$main.txt=perhaps");
+        h.SetGroup(resolved, RepoGroupPlace.Files, "$main.txt=resolved");
+        h.SetGroup(deleted, RepoGroupPlace.Retained, "$main.txt=deleted", "thumb.png=late");
+        h.SetGroup(deletedAndStuck, RepoGroupPlace.Files, "$main.txt=stuck", "$deleted");
+        h.RemoveGroup(deletedAndGone);
+        h.SetGroup(deletedAndNeverHeld, RepoGroupPlace.Retained, "$main.txt=short life");
+        h.SetGroup(changed, RepoGroupPlace.Files, "$main.txt=main", "thumb@1.png=22");
+
+        // It is not in the change set, so the chain does not get to know.
+        h.SetGroup(untouched, RepoGroupPlace.Files, "$main.txt=untouched", "thumb.png=new");
+
+        h.Seal(
+            ChangeSetLine.Added(added),
+            ChangeSetLine.VariantChanged(added, "thumb"),
+            ChangeSetLine.Indeterminate(indeterminate),
+            ChangeSetLine.Resolved(resolved),
+            ChangeSetLine.Added(addedAndHeld),
+            ChangeSetLine.Deleted(deleted),
+            ChangeSetLine.VariantChanged(deleted, "thumb"),
+            ChangeSetLine.Deleted(deletedAndStuck),
+            ChangeSetLine.Deleted(deletedAndGone),
+            ChangeSetLine.Deleted(deletedAndNeverHeld),
+            ChangeSetLine.Deleted(deletedAndUnknown),
+            ChangeSetLine.VariantChanged(changed, "thumb"));
+
+        string repository = h.DescribeRepository();
+        var chain = await h.ApplyAllAsync();
+
+        var groups = GroupsOf(chain);
+        groups.Keys.Order().ShouldBe(h.Base.Keys.Concat([added, indeterminate, resolved, deletedAndNeverHeld]).Order());
+        Show(added).ShouldBe("$main.txt=added thumb.png=t");
+        Show(indeterminate).ShouldBe("$main.txt=perhaps");
+        Show(resolved).ShouldBe("$main.txt=resolved");
+        Show(addedAndHeld).ShouldBe("$main.txt=held");
+        Show(deleted).ShouldBe("$main.txt=deleted thumb.png=late");
+        Show(deletedAndStuck).ShouldBe("$main.txt=stuck");
+        Show(deletedAndGone).ShouldBe("$main.txt=gone!");
+        Show(deletedAndNeverHeld).ShouldBe("$main.txt=short life");
+        Show(changed).ShouldBe("$main.txt=main thumb@1.png=22");
+        Show(untouched).ShouldBe("$main.txt=untouched");
+
+        var (header, lines, bytes) = ManifestOf(chain, 2);
+        header.ShouldBe(new ManifestHeader(h.Address.ChainId, Reference(2), 2, Reference(1), Times(2)));
+
+        lines.ShouldBe(
+        [
+            ManifestLine.Added(2, added, 6),
+            ManifestLine.Added(2, indeterminate, 7),
+            ManifestLine.Added(2, resolved, 8),
+            ManifestLine.Resolved(2, resolved),
+            ManifestLine.Deleted(2, deleted, 11),
+            ManifestLine.Deleted(2, deletedAndStuck, 5),
+            ManifestLine.Deleted(2, deletedAndGone, 5),
+            ManifestLine.Added(2, deletedAndNeverHeld, 10),
+            ManifestLine.Deleted(2, deletedAndNeverHeld, 10),
+        ]);
+
+        bytes.ShouldBe(6 + 7 + 8 + 4 + 10 + 1);
+
+        MarkersOf(chain).ShouldBe([indeterminate]);
+        BackupsOf(chain).ShouldBe(["0000000001.manifest", "0000000002.manifest"]);
+
+        var info = await h.ReadInfoAsync();
+        (info.AsOf, info.Bytes).ShouldBe((Reference(2), groups.Values.Sum(Size)));
+        (info.FirstRestorableRun, info.Closing, info.TrimmedThrough).ShouldBe((2, null, null));
+
+        // The apply reads the repository and changes nothing in it but the cursor.
+        h.DescribeRepository().ShouldBe(repository);
+        h.TempEntries.ShouldBeEmpty();
+        h.Status.ChainBytes.ShouldBe(info.Bytes);
+        RepoOwnerTestHarness.DrainNotices(h.Owner).ShouldNotContain(n => n.Kind == RepoOwnerNoticeKind.DamagedGroup);
+
+        string Show(Guid file) => BackupGroupCopyCheck.Show(groups[file]);
+    }
+
+    // A file is indeterminate until a line of another kind says something of it. Only a line of a variant says nothing of the file itself.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task IndeterminateFile_IsMarkedUntilALineEndsIt(bool isFileSystem)
+    {
+        await using var h = await CreateAsync(isFileSystem);
+        await h.MakeBaseAsync();
+
+        Guid[] files = [File(1), File(2), File(3), File(4), File(5)];
+
+        foreach (var file in files)
+            h.SetGroup(file, RepoGroupPlace.Files, "$main.txt=main");
+
+        h.Seal(files.Select(ChangeSetLine.Indeterminate));
+        MarkersOf(await h.ApplyAllAsync()).ShouldBe(files);
+
+        h.SetGroup(files[2], RepoGroupPlace.Retained, "$main.txt=main");
+        h.SetGroup(files[3], RepoGroupPlace.Files, "$main.txt=main", "thumb.png=1");
+
+        h.Seal(
+            ChangeSetLine.Added(files[0]),
+            ChangeSetLine.Resolved(files[1]),
+            ChangeSetLine.Deleted(files[2]),
+            ChangeSetLine.VariantChanged(files[3], "thumb"),
+            ChangeSetLine.Indeterminate(files[4]));
+
+        await h.ShouldSucceedAsync();
+
+        var chain = await h.ReadChainAsync();
+        MarkersOf(chain).ShouldBe([files[3], files[4]]);
+
+        ManifestOf(chain, 3).Lines.ShouldBe(
+        [
+            ManifestLine.Resolved(3, files[0]),
+            ManifestLine.Resolved(3, files[1]),
+            ManifestLine.Deleted(3, files[2], 4),
+            ManifestLine.Resolved(3, files[2]),
+        ]);
+    }
+
+    // The rules of a group are those of BackupGroupCopyPlan, whose tests have them all. Here is that each entry of a group gets to a real chain.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Group_IsCopiedWithItsVariantsAliasesAndMarkers_AndWhatIsNoLongerInItGoes(bool isFileSystem)
+    {
+        await using var h = await CreateAsync(isFileSystem);
+
+        var file = h.AddToBase(
+            1, "$main.txt=main", "old.png=1", RepoGroupEntryName.Alias("same", 0, null, 0, ".txt"), RepoGroupEntryName.Alias("other", 0, "old", 0, ".png"));
+
+        await h.MakeBaseAsync();
+
+        // The variant of the alias is retired and its file goes on backing another alias, a variant was replaced, and leftovers are still there.
+        var group = BackupGroupModel.Create(
+            "$main.txt=main",
+            "old.png=1",
+            RepoGroupEntryName.DeleteMarker("old", 0),
+            RepoGroupEntryName.Alias("other", 0, "old", 0, ".png"),
+            "same.png=22",
+            "same@1.jpg=333",
+            "gone.png=4444",
+            RepoGroupEntryName.DeleteMarker("gone", 0),
+            "nobody knows this");
+
+        h.SetGroup(file, RepoGroupPlace.Files, group);
+        h.Seal(ChangeSetLine.VariantChanged(file, "old"), ChangeSetLine.VariantChanged(file, "same"));
+
+        var chain = await h.ApplyAllAsync();
+        var copy = GroupsOf(chain)[file];
+
+        copy.Files.ShouldBe(BackupGroupCopyCheck.CarryOut(
+            BackupGroupCopyCheck.Decide(group, h.Base[file], "old", "same"), group, h.Base[file]).Files);
+
+        (copy.Read("old"), copy.Read("other"), copy.Read("same"), copy.Read("gone")).ShouldBe((null, "1", "333", null));
+        ManifestOf(chain, 2).Lines.ShouldBeEmpty();
+        (await h.ReadInfoAsync()).Bytes.ShouldBe(Size(copy));
+    }
+
+    // A variant that was replaced by one of the same length and name is put again only because a line names it.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ChangedVariantOfTheSameNameAndLength_IsPutAgain(bool isFileSystem)
+    {
+        await using var h = await CreateAsync(isFileSystem);
+        var named = h.AddToBase(1, "$main.txt=main", "thumb.png=1");
+        var notNamed = h.AddToBase(2, "$main.txt=main", "thumb.png=1");
+        await h.MakeBaseAsync();
+
+        h.SetGroup(named, RepoGroupPlace.Files, "$main.txt=main", "thumb.png=2");
+        h.SetGroup(notNamed, RepoGroupPlace.Files, "$main.txt=main", "thumb.png=2");
+        h.Seal(ChangeSetLine.VariantChanged(named, "thumb"), ChangeSetLine.VariantChanged(notNamed, "large"));
+
+        var groups = GroupsOf(await h.ApplyAllAsync());
+        (groups[named].Read("thumb"), groups[notNamed].Read("thumb")).ShouldBe(("2", "1"));
+    }
+
+    // --- Damage in the repository ---
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DamageInTheRepository_IsReported_AndDoesNotStopTheTarget(bool isFileSystem)
+    {
+        await using var h = await CreateAsync(isFileSystem);
+
+        string alias = RepoGroupEntryName.Alias("thumb", 1, "large", 0, ".png");
+        var damaged = h.AddToBase(1, "$main.txt=main", "thumb.png=1");
+        var twoMains = File(2);
+        var noMain = File(3);
+        var missing = File(4);
+        var missingAndHeld = h.AddToBase(5, "$main.txt=held");
+        var healthy = File(6);
+        await h.MakeBaseAsync();
+
+        h.SetGroup(damaged, RepoGroupPlace.Files, "$main.txt=main", "thumb.png=1", alias);
+        h.SetGroup(twoMains, RepoGroupPlace.Files, "$main.jpg=11", "$main.txt=2");
+        h.SetGroup(noMain, RepoGroupPlace.Files, "thumb.png=1");
+        h.SetGroup(healthy, RepoGroupPlace.Files, "$main.txt=main");
+        h.RemoveGroup(missingAndHeld);
+
+        h.Seal(
+            ChangeSetLine.VariantChanged(damaged, "thumb"),
+            ChangeSetLine.Added(twoMains),
+            ChangeSetLine.Added(noMain),
+            ChangeSetLine.Added(missing),
+            ChangeSetLine.Resolved(missingAndHeld),
+            ChangeSetLine.Added(healthy));
+
+        var chain = await h.ApplyAllAsync();
+        var groups = GroupsOf(chain);
+
+        // What the chain holds of a damaged variant stays, and so does its copy of a file that the repository has lost.
+        BackupGroupCopyCheck.Show(groups[damaged]).ShouldBe("$main.txt=main thumb.png=1");
+        BackupGroupCopyCheck.Show(groups[twoMains]).ShouldBe("$main.jpg=11 $main.txt=2");
+        BackupGroupCopyCheck.Show(groups[missingAndHeld]).ShouldBe("$main.txt=held");
+        groups.Keys.Order().ShouldBe(new[] { damaged, twoMains, missingAndHeld, healthy }.Order());
+        ManifestOf(chain, 2).Lines.ShouldBe([ManifestLine.Added(2, twoMains, 3), ManifestLine.Added(2, healthy, 4)]);
+
+        var notices = RepoOwnerTestHarness.DrainNotices(h.Owner).Where(n => n.Kind is RepoOwnerNoticeKind.DamagedGroup).Select(n => n.GroupDamage!.Value);
+
+        notices.ShouldBe(
+        [
+            new(RepoGroupDamageKind.DanglingAlias, new FileId(damaged), "thumb", alias, null, "large", ".png"),
+            new(RepoGroupDamageKind.DuplicateEntry, new FileId(twoMains), null, "$main.jpg", "$main.txt"),
+            RepoGroupDamage.ForMissingGroup(new FileId(missing)),
+            RepoGroupDamage.ForMissingGroup(new FileId(missingAndHeld)),
+        ]);
+    }
+
+    [TestMethod]
+    public async Task DamageThatAnApplyFinds_IsRaisedByTheEventOfTheRepository()
+    {
+        await using var h = await CreateAsync();
+        await h.MakeBaseAsync();
+        h.Seal(ChangeSetLine.Added(File(1)));
+        await h.ApplyAllAsync();
+
+        var raised = new List<RepoCorruptionInfo>();
+        h.Owner.Events.CorruptionDetected += raised.Add;
+        h.Owner.Events.RaiseQueued();
+
+        var info = raised.ShouldHaveSingleItem();
+        (info.Kind, info.FileId, info.VariantId).ShouldBe((RepoCorruptionKind.MissingFile, new FileId(File(1)), null));
+        info.Message.ShouldContain(File(1).ToString());
+    }
+
+    // --- Several change sets ---
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task SeveralChangeSets_AreAppliedInOrder_AndNoneAfterTheLastOneOfThePass(bool isFileSystem)
+    {
+        await using var h = await CreateAsync(isFileSystem);
+        await h.MakeBaseAsync();
+
+        for (int i = 1; i <= 4; i++)
+        {
+            h.SetGroup(File((ushort)i), RepoGroupPlace.Files, $"$main.txt={new string('x', i)}");
+            h.Seal(ChangeSetLine.Added(File((ushort)i)));
+        }
+
+        // A change set of a run that has not completed its steps is on disk and left alone.
+        await h.OpenOwnerAsync();
+        (await h.PassAsync(4)).AppliedThroughRun.ShouldBe(4);
+        h.ReadCursor().AsOf.ShouldBe(Reference(4));
+
+        var chain = await h.ReadChainAsync();
+        BackupsOf(chain).ShouldBe(["0000000001.manifest", "0000000002.manifest", "0000000003.manifest", "0000000004.manifest"]);
+        GroupsOf(chain).Keys.ShouldBe([File(1), File(2), File(3)], ignoreOrder: true);
+        ((await h.ReadInfoAsync()).AsOf, (await h.ReadInfoAsync()).Bytes).ShouldBe((Reference(4), 6));
+
+        for (int run = 2; run <= 4; run++)
+        {
+            var (header, lines, _) = ManifestOf(chain, run);
+            (header.Newest, header.Previous).ShouldBe((Reference(run), Reference(run - 1)));
+            lines.ShouldBe([ManifestLine.Added(run, File((ushort)(run - 1)), run - 1)]);
+        }
+
+        await h.ShouldSucceedAsync(5);
+        GroupsOf(await h.ReadChainAsync()).Count.ShouldBe(4);
+    }
+
+    // The runs of a repository are not numbered without gaps: a run with nothing to report seals nothing, and another chain can have taken a number.
+    [TestMethod]
+    public async Task RunNumbersWithGaps_AreFollowedByTheChangeSetsThemselves()
+    {
+        await using var h = await CreateAsync();
+        await h.MakeBaseAsync();
+        h.SetGroup(File(1), RepoGroupPlace.Files, "$main.txt=1");
+        h.WriteChangeSet(new ChangeSetHeader(Reference(5), Reference(1), Times(5)), ChangeSetLine.Added(File(1)));
+        h.WriteChangeSet(new ChangeSetHeader(Reference(9), Reference(5), Times(9)));
+
+        await h.OpenOwnerAsync();
+        await h.ShouldSucceedAsync(9);
+
+        BackupsOf(await h.ReadChainAsync()).ShouldBe(["0000000001.manifest", "0000000005.manifest", "0000000009.manifest"]);
+    }
+
+    // More groups than one batch takes, whose copies need every stage.
+    [TestMethod]
+    [DataRow(1)]
+    [DataRow(3)]
+    [DataRow(100)]
+    public async Task BatchesOfAnySize_BringTheSame(int size)
+    {
+        await using var h = await CreateAsync();
+        var lines = new List<ChangeSetLine>();
+
+        for (ushort i = 1; i <= 10; i++)
+        {
+            var file = h.AddToBase(i, "$main.txt=main", "a.png=1", RepoGroupEntryName.Alias("b", 0, "a", 0, ".png"), "c.png=3");
+            lines.AddRange([ChangeSetLine.VariantChanged(file, "a"), ChangeSetLine.VariantChanged(file, "b"), ChangeSetLine.VariantChanged(file, "c")]);
+        }
+
+        await h.MakeBaseAsync();
+
+        foreach (var file in h.Base.Keys)
+            h.SetGroup(file, RepoGroupPlace.Files, "$main.txt=main", "a@1.png=22", RepoGroupEntryName.Alias("c", 1, "a", 1, ".png"));
+
+        h.Seal(lines);
+        h.MaxBatchGroups = size;
+
+        int flushes = 0;
+        h.Fake.Calling = call =>
+        {
+            flushes += call.Operation is FakeBackupOperation.Flush ? 1 : 0;
+            return Task.CompletedTask;
+        };
+
+        var chain = await h.ApplyAllAsync();
+
+        foreach (var group in GroupsOf(chain).Values)
+            BackupGroupCopyCheck.Show(group).ShouldBe("$main.txt=main a@1.png=22 c@1.a@1.png.alias");
+
+        // A flush for each stage that a batch has something for: the data files, the aliases, and the removals of aliases and of data files.
+        flushes.ShouldBe(4 * (int)Math.Ceiling(10.0 / size));
+    }
+
+    // --- The order of the calls ---
+
+    [TestMethod]
+    public async Task Pass_MakesItsCallsInTheOrderThatTheChainNeeds()
+    {
+        await using var h = await CreateAsync();
+        var resolved = h.AddToBase(1, "$main.txt=main");
+        var added = File(2);
+        await h.MakeBaseAsync(new FakeBackupTarget(1) { Visibility = FakeBackupVisibility.AtFlush });
+        h.Seal(ChangeSetLine.Indeterminate(resolved));
+        await h.ApplyAllAsync();
+
+        h.SetGroup(added, RepoGroupPlace.Files, "$main.txt=main", RepoGroupEntryName.Alias("thumb", 0, null, 0, ".txt"));
+        h.Seal(ChangeSetLine.Resolved(resolved), ChangeSetLine.Indeterminate(added));
+
+        var calls = new List<string>();
+
+        h.Fake.Calling = call =>
+        {
+            string cursor = $"cursor {h.ReadCursor().AsOf.Run}";
+            string? key = call.Key?.Replace(BackupChainLayout.GetGroupKey(added), "ADDED").Replace(added.ToString(), "ID");
+            calls.Add($"{call.Operation} {key}, {cursor}".Replace(" ,", ","));
+            return Task.CompletedTask;
+        };
+
+        await h.ShouldSucceedAsync();
+
+        string group = BackupChainLayout.GetGroupKey(resolved) + "/";
+
+        calls.ShouldBe(
+        [
+            "OpenWriter, cursor 2",
+            "OpenRead chain.info, cursor 2",
+            "List backups/, cursor 2",
+            "OpenRead backups/0000000003.plan, cursor 2",
+            "List indeterminate/, cursor 2",
+            $"List {group}, cursor 2",
+            "List ADDED/, cursor 2",
+            "Commit backups/0000000003.plan, cursor 2",
+            $"List {group}, cursor 2",
+            "List ADDED/, cursor 2",
+            "Put ADDED/$main.txt, cursor 2",
+            "Flush, cursor 2",
+            "Put ADDED/thumb.$main.txt.alias, cursor 2",
+            "Flush, cursor 2",
+            "Put indeterminate/ID, cursor 2",
+            "Commit backups/0000000003.manifest, cursor 2",
+            "Delete, cursor 2",
+            "Commit chain.info, cursor 2",
+        ]);
+
+        h.ReadCursor().AsOf.ShouldBe(Reference(3));
+    }
+
+    // --- What the status says of the chain ---
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Status_SaysHowFarTheChainIsTrimmed_UnlessTheTargetTrimsItself(bool trimsItself)
+    {
+        await using var h = await CreateAsync();
+        h.AddToBase(1, "$main.txt=main");
+        await h.MakeBaseAsync(new FakeBackupTarget(1) { IsTrimmingItself = trimsItself });
+        await h.ChangeInfoAsync(info => info with { TrimmedThrough = new BackupRunBound(1, RepoOwnerTestHarness.StartTime.UtcDateTime) });
+        await h.OpenOwnerAsync();
+
+        var status = await h.PassAsync(1);
+        (status.ChainBytes, status.TrimmedThroughRun).ShouldBe((4, trimsItself ? null : 1));
+    }
+
+    // The byte total is what the applies have counted, which is not exact. It is no reason to stop.
+    [TestMethod]
+    public async Task ByteTotalThatIsTooLow_DoesNotGoBelowZero()
+    {
+        await using var h = await CreateAsync();
+        var file = h.AddToBase(1, "$main.txt=main", "a.png=12345");
+        await h.MakeBaseAsync();
+        await h.ChangeInfoAsync(info => info with { Bytes = 2 });
+        h.SetGroup(file, RepoGroupPlace.Files, "$main.txt=main");
+        h.Seal(ChangeSetLine.VariantChanged(file, "a"));
+
+        var chain = await h.ApplyAllAsync();
+
+        GroupsOf(chain)[file].Files.Keys.ShouldBe(["$main.txt"]);
+        ManifestOf(chain, 2).BytesChange.ShouldBe(-5);
+        (await h.ReadInfoAsync()).Bytes.ShouldBe(0);
+    }
+
+    // As many keys in one call as a service takes that has a limit.
+    [TestMethod]
+    [DataRow(1000, 1)]
+    [DataRow(2001, 3)]
+    public async Task Deletion_OfManyKeys_IsMadeInCallsOfAThousand(int count, int calls)
+    {
+        await using var h = await CreateAsync();
+        await h.MakeBaseAsync();
+        int deletions = 0;
+
+        h.Fake.Calling = call =>
+        {
+            deletions += call.Operation is FakeBackupOperation.Delete ? 1 : 0;
+            return Task.CompletedTask;
+        };
+
+        await using var writer = await h.Target.OpenWriterAsync(h.Address, BackupChainOpenMode.Existing, TestContext.CancellationToken);
+        var keys = Enumerable.Range(0, count).Select(_ => BackupChainLayout.GetIndeterminateKey(Guid.NewGuid()));
+        await writer.DeleteAllAsync(keys, TestContext.CancellationToken);
+
+        deletions.ShouldBe(calls);
+    }
+
+    // --- The values of the policy ---
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ValuesOfThePolicy_AreWrittenWhereTheyDiffer_AlsoWithNothingToApply(bool isFileSystem)
+    {
+        await using var h = await CreateAsync(isFileSystem);
+        await h.MakeBaseAsync();
+        await h.OpenOwnerAsync();
+
+        var before = await h.ReadInfoAsync();
+        await h.ShouldSucceedAsync(1);
+        (await h.ReadInfoAsync()).ShouldBe(before);
+
+        await h.ChangeInfoAsync(info => info.WithPolicyValues(
+            new BackupPolicy(TimeSpan.FromDays(400), "x")
+            {
+                TimeValidation = BackupTimeValidation.ReferenceSource, AllowedClockOffset = TimeSpan.FromMinutes(9),
+            }));
+
+        var other = await h.ReadInfoAsync();
+        await h.ShouldSucceedAsync(1);
+
+        var after = await h.ReadInfoAsync();
+        after.WriteId.ShouldNotBe(other.WriteId);
+        after.ShouldBe(before with { WriteId = after.WriteId });
+
+        // With something to apply, both are written.
+        await h.ChangeInfoAsync(info => info.WithPolicyValues(new BackupPolicy(TimeSpan.FromDays(400), "x")));
+        h.Seal();
+        await h.ShouldSucceedAsync();
+        after = await h.ReadInfoAsync();
+        after.ShouldBe(before with { WriteId = after.WriteId, AsOf = Reference(2) });
+    }
+}

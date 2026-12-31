@@ -55,4 +55,10 @@ public enum RepoCorruptionKind
     /// is not damage and is not reported as this kind: a housekeeping run counts it in its result and tries it again.
     /// </remarks>
     DamagedJournalFile = 6,
+
+    /// <summary>
+    /// A file that was added and not deleted has nothing in the repository: its main file and its variants are gone. The backup of the repository found it, and
+    /// goes on without the file. What a chain of backups already holds of it stays there.
+    /// </summary>
+    MissingFile = 7,
 }
