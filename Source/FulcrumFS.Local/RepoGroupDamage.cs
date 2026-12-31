@@ -41,6 +41,12 @@ internal enum RepoGroupDamageKind : byte
     /// <see cref="RepoCorruptionKind.MissingFile"/>.
     /// </summary>
     MissingMainFile,
+
+    /// <summary>
+    /// A chain of backups has a main file at another length than the repository, or one that the repository does not have. Only the work on a backup target
+    /// finds it. The public kind <see cref="RepoCorruptionKind.BackupMismatch"/>.
+    /// </summary>
+    BackupMismatch,
 }
 
 /// <summary>
@@ -53,11 +59,16 @@ internal enum RepoGroupDamageKind : byte
 /// <param name="VariantId">The variant whose slot holds it; <see langword="null"/> for the main file, and for a malformed alias whose name gives no
 /// variant.</param>
 /// <param name="EntryName">The name of the entry in the group: the alias, or the first of two entries in ordinal order. Empty for a group or a main file that
-/// is missing.</param>
+/// is missing. For a mismatch with a backup, the main file of the chain.</param>
 /// <param name="OtherEntryName">For two entries, the second in ordinal order; <see langword="null"/> otherwise.</param>
 /// <param name="SourceVariantId">For a dangling alias, the variant whose data file it names, or <see langword="null"/> for the main file.</param>
 /// <param name="SourceExtension">For a dangling alias, the extension of the data file it names, with its dot, or empty; <see langword="null"/>
 /// otherwise.</param>
+/// <param name="Length">For a mismatch with a backup, the length of the main file in the repository, or <see langword="null"/> if it is not there;
+/// <see langword="null"/> otherwise.</param>
+/// <param name="BackupLength">For a mismatch with a backup, the length of the main file in the chain; <see langword="null"/> otherwise.</param>
+/// <param name="TargetId">For a mismatch with a backup, the ID of the target that has the chain, which whoever reports the damage gives;
+/// <see langword="null"/> otherwise.</param>
 /// <remarks>
 /// The public <see cref="RepoCorruptionInfo"/> is made from this (see <see cref="ToCorruptionInfo"/>). A read-only instance, which has no owner and so
 /// no <see cref="RepoEvents"/>, makes it in the same way from what its reads return (see <see cref="RepoGroupReader"/>).
@@ -69,7 +80,10 @@ internal readonly record struct RepoGroupDamage(
     string EntryName,
     string? OtherEntryName = null,
     string? SourceVariantId = null,
-    string? SourceExtension = null)
+    string? SourceExtension = null,
+    long? Length = null,
+    long? BackupLength = null,
+    string? TargetId = null)
 {
     /// <summary>
     /// Gets a description of the damage for a log, in the words of the corruption events of format version 2.
@@ -82,6 +96,12 @@ internal readonly record struct RepoGroupDamage(
         RepoGroupDamageKind.MissingGroup =>
             $"File ID '{FileId}' has no files in the repository, although it has to have them. The backup goes on without it.",
         RepoGroupDamageKind.MissingMainFile => $"File ID '{FileId}' has no main file in the repository. The backup goes on without it.",
+        RepoGroupDamageKind.BackupMismatch when Length is null =>
+            $"File ID '{FileId}' has the main file '{EntryName}' with {BackupLength} bytes in {DescribeBackup(TargetId)}, and the repository does not " +
+            "have it. The backup keeps it.",
+        RepoGroupDamageKind.BackupMismatch =>
+            $"File ID '{FileId}' has the main file '{EntryName}' with {Length} bytes in the repository and with {BackupLength} bytes in " +
+            $"{DescribeBackup(TargetId)}, so one of the two is damaged. The backup keeps what it has.",
         _ => $"File ID '{FileId}' has multiple files mapping to {DescribeSlot(VariantId)}: '{EntryName}', '{OtherEntryName}'.",
     };
 
@@ -97,6 +117,7 @@ internal readonly record struct RepoGroupDamage(
             RepoGroupDamageKind.MalformedAlias => RepoCorruptionKind.MalformedAlias,
             RepoGroupDamageKind.DuplicateEntry => RepoCorruptionKind.DuplicateVariantEntry,
             RepoGroupDamageKind.MissingGroup or RepoGroupDamageKind.MissingMainFile => RepoCorruptionKind.MissingFile,
+            RepoGroupDamageKind.BackupMismatch => RepoCorruptionKind.BackupMismatch,
             _ => throw new UnreachableException($"A kind of group damage that has no kind of corruption: {Kind}."),
         };
 
@@ -112,6 +133,18 @@ internal readonly record struct RepoGroupDamage(
     /// Returns the damage of a file whose group has no main file.
     /// </summary>
     public static RepoGroupDamage ForMissingMainFile(FileId fileId) => new(RepoGroupDamageKind.MissingMainFile, fileId, null, string.Empty);
+
+    /// <summary>
+    /// Returns the damage of a file whose main file in a chain of backups is not as the repository has it.
+    /// </summary>
+    /// <param name="fileId">The ID of the file.</param>
+    /// <param name="entryName">The name of the main file in the chain.</param>
+    /// <param name="length">The length of the main file of that name in the repository, or <see langword="null"/> if it has none.</param>
+    /// <param name="backupLength">The length of the main file in the chain.</param>
+    public static RepoGroupDamage ForBackupMismatch(FileId fileId, string entryName, long? length, long backupLength)
+    {
+        return new(RepoGroupDamageKind.BackupMismatch, fileId, null, entryName, Length: length, BackupLength: backupLength);
+    }
 
     /// <summary>
     /// Returns the damage that a slot holds, or <see langword="null"/> if it holds none: a slot that is
@@ -157,6 +190,8 @@ internal readonly record struct RepoGroupDamage(
     }
 
     private static string DescribeSource(string? sourceVariantId) => sourceVariantId is null ? "main file" : $"variant '{sourceVariantId}'";
+
+    private static string DescribeBackup(string? targetId) => targetId is null ? "a backup" : $"the backup on the target '{targetId}'";
 
     private static string DescribeSlot(string? variantId) => variantId is null ? "main file" : $"variant '{variantId}'";
 }

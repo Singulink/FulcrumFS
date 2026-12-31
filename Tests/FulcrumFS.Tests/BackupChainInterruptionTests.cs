@@ -382,6 +382,16 @@ public sealed class BackupChainInterruptionTests
         var retired = h.AddToBase(
             6, "$main.txt=main", "a.png=1", "d.png=4", RepoGroupEntryName.DeleteMarker("d", 0), RepoGroupEntryName.Alias("e", 0, "d", 0, ".png"));
         var shortLived = File(7);
+
+        // The numbering of "a" has begun again, so its file gets other content of the same length under the aliases of variants that are other things by now.
+        var again = h.AddToBase(
+            9,
+            "$main.txt=main",
+            "a.png=1",
+            aliasToA,
+            RepoGroupEntryName.Alias("c", 0, "a", 0, ".png"),
+            "d.png=4",
+            RepoGroupEntryName.Alias("d", 1, "a", 0, ".png"));
         var perhaps = File(8);
 
         h.SetGroup(resolved, RepoGroupPlace.Files, "$main.txt=resolved");
@@ -391,6 +401,7 @@ public sealed class BackupChainInterruptionTests
         h.SetGroup(shortLived, RepoGroupPlace.Retained, "$main.txt=short");
         h.SetGroup(replaced, RepoGroupPlace.Files, "$main.txt=main", "a@1.png=22", RepoGroupEntryName.Alias("c", 1, "a", 1, ".png"));
         h.SetGroup(retired, RepoGroupPlace.Files, "$main.txt=main", "e@1.jpg=5");
+        h.SetGroup(again, RepoGroupPlace.Files, "$main.txt=main", "a.png=2", "c@1.png=3");
 
         h.Seal(ChangeSetLine.Indeterminate(resolved), ChangeSetLine.Indeterminate(perhaps), ChangeSetLine.VariantChanged(replaced, "a"));
 
@@ -403,7 +414,11 @@ public sealed class BackupChainInterruptionTests
             ChangeSetLine.VariantChanged(replaced, "c"),
             ChangeSetLine.VariantChanged(retired, "a"),
             ChangeSetLine.VariantChanged(retired, "d"),
-            ChangeSetLine.VariantChanged(retired, "e"));
+            ChangeSetLine.VariantChanged(retired, "e"),
+            ChangeSetLine.VariantChanged(again, "a"),
+            ChangeSetLine.VariantChanged(again, "b"),
+            ChangeSetLine.VariantChanged(again, "c"),
+            ChangeSetLine.VariantChanged(again, "d"));
 
         h.Base.ShouldContainKey(untouched);
     }
@@ -451,8 +466,9 @@ public sealed class BackupChainInterruptionTests
         (asOf - cursor).ShouldBeInRange(0, 1, at);
         (newest - asOf).ShouldBeInRange(0, 1, at);
 
-        // No alias names a file that the chain does not hold.
+        // No alias names a file that the chain does not hold, and nothing is read from it that is the content of something else.
         CheckAliases(groups, at);
+        CheckContents(h, groups, at);
 
         // Nothing is in the chain that neither the base nor a plan or a manifest names.
         var recorded = BackupsOf(chain).SelectMany(b => ParseManifest(chain[$"backups/{b}"]).Lines)
@@ -468,6 +484,26 @@ public sealed class BackupChainInterruptionTests
             MarkersOf(chain).ShouldBe([File(4), File(8)], at);
 
         static long RunOf(string name) => long.Parse(name.Split('.')[0], CultureInfo.InvariantCulture);
+    }
+
+    // What a restore gets of each variant if the repository is lost now: what the base has of it, what the repository has of it, or nothing.
+    private static void CheckContents(BackupApplyTestHarness h, Dictionary<Guid, BackupGroupModel> groups, string at)
+    {
+        var none = BackupGroupModel.Create();
+
+        foreach (var (file, group) in groups)
+        {
+            var start = h.Base.GetValueOrDefault(file, none);
+
+            foreach (string variantId in group.Variants())
+            {
+                BackupGroupView.FindProblemAtStop(h.Groups[file].Files, start.Files, group.Files, variantId)
+                    .ShouldBeNull($"{variantId} in {BackupGroupCopyCheck.Show(group)}; {at}");
+            }
+
+            foreach (var (name, content) in start.Files.Where(f => BackupGroupView.IsMain(f.Key)))
+                group.Files.ShouldContainKeyAndValue(name, content, at);
+        }
     }
 
     private static void CheckAliases(Dictionary<Guid, BackupGroupModel> groups, string at)

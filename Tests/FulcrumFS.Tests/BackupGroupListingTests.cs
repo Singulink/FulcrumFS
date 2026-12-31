@@ -21,7 +21,10 @@ public sealed class BackupGroupListingTests
 
         (await listing.ReadSourceAsync(h.Owner, file.Guid, NoWait, default)).ShouldBe(RepoGroupPlace.Files);
         (listing.Place, listing.FileGuid).ShouldBe((RepoGroupPlace.Files, file.Guid));
-        listing.Files.ShouldBe(expected);
+        Listed().ShouldBe(expected);
+
+        // The time is that of the file, and is there for each one that can be copied.
+        listing.Files.Select(f => f.WriteTimeUtc).ShouldBe([TimeOf("$main.txt"), null, null, TimeOf("big.png"), null]);
 
         listing.Entries.Entries.Select(e => e.Kind).ShouldBe([
             RepoGroupEntryKind.Main, RepoGroupEntryKind.Other, RepoGroupEntryKind.DeleteMarker, RepoGroupEntryKind.Data, RepoGroupEntryKind.Alias,
@@ -31,18 +34,21 @@ public sealed class BackupGroupListingTests
         // Stuck: to a reader there is no file, and to a copy there is all of it but the marker.
         h.MarkDeleted(file);
         (await listing.ReadSourceAsync(h.Owner, file.Guid, NoWait, default)).ShouldBe(RepoGroupPlace.FilesPendingDeletion);
-        listing.Files.ShouldBe(expected);
+        Listed().ShouldBe(expected);
 
         // Retained, with the marker in it from before.
         h.MoveToRetained(file);
         (await listing.ReadSourceAsync(h.Owner, file.Guid, NoWait, default)).ShouldBe(RepoGroupPlace.Retained);
-        listing.Files.ShouldBe(expected);
+        Listed().ShouldBe(expected);
 
         // Nowhere. Nothing of the last listing is left.
         h.Layout.GetRetainedGroupDirectory(file.Guid).Delete(recursive: true);
         (await listing.ReadSourceAsync(h.Owner, file.Guid, NoWait, default)).ShouldBe(RepoGroupPlace.None);
         (listing.Files.Count, listing.Entries.Count, listing.Place).ShouldBe((0, 0, RepoGroupPlace.None));
         (await listing.ReadSourceAsync(h.Owner, FileId.CreateSequential().Guid, NoWait, default)).ShouldBe(RepoGroupPlace.None);
+
+        DateTime? TimeOf(string name) => File.GetLastWriteTimeUtc(h.Group(file).CombineFile(name, PathOptions.None).PathExport);
+        RepoGroupFile[] Listed() => [.. listing.Files.Select(f => f with { WriteTimeUtc = null })];
     }
 
     [TestMethod]
@@ -116,6 +122,30 @@ public sealed class BackupGroupListingTests
         (await listing.ReadSourceAsync(h.Owner, file.Guid, NoWait, default)).ShouldBe(RepoGroupPlace.Files);
     }
 
+    // The group is listed, and then something fails: nothing of it is left, neither in the names nor in the entries.
+    [TestMethod]
+    public async Task Read_ThatFailsPartWay_LeavesNothingOfTheListing()
+    {
+        await using var h = await RepoVariantsTestHarness.CreateAsync();
+        var file = CreateGroup(h);
+        var listing = new BackupGroupListing();
+        await listing.ReadSourceAsync(h.Owner, file.Guid, NoWait, default);
+        listing.Files.Count.ShouldBeGreaterThan(0);
+
+        listing.NamesListedHook = () =>
+        {
+            listing.Files.Count.ShouldBeGreaterThan(0);
+            throw new IOException("The volume is gone.");
+        };
+
+        await Should.ThrowAsync<IOException>(async () => await listing.ReadSourceAsync(h.Owner, file.Guid, NoWait, default));
+        (listing.Files.Count, listing.Entries.Count, listing.Place).ShouldBe((0, 0, RepoGroupPlace.None));
+
+        // The lock was given back.
+        listing.NamesListedHook = null;
+        (await listing.ReadSourceAsync(h.Owner, file.Guid, NoWait, default)).ShouldBe(RepoGroupPlace.Files);
+    }
+
     // A source file that has gone since the listing
 
     [TestMethod]
@@ -158,7 +188,7 @@ public sealed class BackupGroupListingTests
     }
 
     [TestMethod]
-    public async Task Open_AFileOfAnotherLengthUnderTheName_IsAGroupThatHasChanged()
+    public async Task Open_AnotherFileUnderTheName_IsAGroupThatHasChanged()
     {
         await using var h = await RepoVariantsTestHarness.CreateAsync();
         var file = CreateGroup(h);
@@ -170,8 +200,21 @@ public sealed class BackupGroupListingTests
 
         var plan = BackupGroupCopyPlan.Create(source, chain);
 
+        var big = plan.Operations.Single(o => o.Name is "big.png");
+        string path = h.Group(file).CombineFile("big.png").PathExport;
+        Read(plan, h, big).ShouldBe("large");
+
         h.WriteEntry(file, "big.png", "of another length");
-        Read(plan, h, plan.Operations.Single(o => o.Name is "big.png")).ShouldBeNull();
+        File.SetLastWriteTimeUtc(path, big.WriteTimeUtc!.Value);
+        Read(plan, h, big).ShouldBeNull();
+
+        // Of the same length, a moment later.
+        h.WriteEntry(file, "big.png", "LARGE");
+        File.SetLastWriteTimeUtc(path, big.WriteTimeUtc.Value.AddMilliseconds(1));
+        Read(plan, h, big).ShouldBeNull();
+
+        File.SetLastWriteTimeUtc(path, big.WriteTimeUtc.Value);
+        Read(plan, h, big).ShouldBe("LARGE");
 
         // What does not come from the source is not opened.
         Should.Throw<ArgumentException>(() => plan.TryOpenSource(h.Layout, plan.Operations.First(o => !o.IsFromSource)));

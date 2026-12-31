@@ -33,6 +33,12 @@ internal sealed class BackupGroupListing
     public RepoGroupListing Entries { get; } = new();
 
     /// <summary>
+    /// Gets or sets the test hook that is called once the names of a group of the repository are there and nothing else of the listing is, so that a test can
+    /// have the listing fail. <see langword="null"/> in all production use.
+    /// </summary>
+    internal Action? NamesListedHook { get; set; }
+
+    /// <summary>
     /// Takes the lock of a file, lists its group in the repository as <see cref="ReadSourceLocked"/> does and gives the lock back.
     /// </summary>
     /// <param name="owner">The owner of the repository.</param>
@@ -49,18 +55,29 @@ internal sealed class BackupGroupListing
 
     /// <summary>
     /// MUST BE CALLED WITH THE FILE'S LOCK HELD. Lists the group of a file in the repository, wherever it is (see
-    /// <see cref="RepoGroups.ListForCopyLocked"/>).
+    /// <see cref="RepoGroups.ListForCopyLocked"/>), with the lengths and write times of its main files and data files as the files themselves
+    /// have them. If it fails, the listing is empty.
     /// </summary>
     /// <exception cref="IOException">The group could not be listed, or could not be looked for.</exception>
     public RepoGroupPlace ReadSourceLocked(RepoLayout layout, Guid fileGuid)
     {
-        // Nothing of the last listing is left if this one fails.
         Load(fileGuid, []);
 
-        var place = RepoGroups.ListForCopyLocked(layout, fileGuid, _files);
-        ReadEntries();
+        try
+        {
+            var place = RepoGroups.ListForCopyLocked(layout, fileGuid, _files);
+            NamesListedHook?.Invoke();
+            ReadEntries();
+            ReadDataFiles(place is RepoGroupPlace.Retained ? layout.GetRetainedGroupDirectory(fileGuid) : layout.GetGroupDirectory(fileGuid));
 
-        return Place = place;
+            return Place = place;
+        }
+        catch
+        {
+            // Nothing of what was listed before it failed is left.
+            Load(fileGuid, []);
+            throw;
+        }
     }
 
     /// <summary>
@@ -90,6 +107,26 @@ internal sealed class BackupGroupListing
         }
 
         return -1;
+    }
+
+    // Reads the length and the write time of the main files and the data files by the path of each, which gives what an open handle of it gives, and not from
+    // the enumeration of the directory: NTFS keeps a copy of both in the entry of the directory that can be behind. Without its time a file could not be told
+    // from another one that gets its name, so one that cannot be looked at fails the listing. Nothing removes a file while the lock is held.
+    private void ReadDataFiles(IAbsoluteDirectoryPath group)
+    {
+        for (int i = 0; i < _files.Count; i++)
+        {
+            if (Entries[i].Kind is not (RepoGroupEntryKind.Main or RepoGroupEntryKind.Data))
+                continue;
+
+            var file = group.CombineFile(_files[i].Name, PathOptions.None);
+            var info = new FileInfo(file.PathExport);
+
+            if (!info.Exists)
+                throw new FileNotFoundException($"The file '{file.PathDisplay}' was listed and could not be looked at.", file.PathExport);
+
+            _files[i] = _files[i] with { Length = info.Length, WriteTimeUtc = info.LastWriteTimeUtc };
+        }
     }
 
     private void ReadEntries()

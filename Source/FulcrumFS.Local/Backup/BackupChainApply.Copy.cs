@@ -203,7 +203,7 @@ internal sealed partial class BackupChainApply
                 return;
 
             if (round is MaxRounds)
-                throw new IOException($"The files of the file ID '{groups[0].File.FileGuid}' did not stay as they were for long enough to be copied.");
+                throw CreateNeverSteadyException(groups[0].File);
 
             foreach (var group in groups)
             {
@@ -280,26 +280,44 @@ internal sealed partial class BackupChainApply
         }
     }
 
-    // Lists the group in the repository, under the file's lock, and in the chain, and decides what the chain is to get.
+    // Lists the group in the repository, under the file's lock, and in the chain, and decides what the chain is to get. A group of which a file has gone
+    // while it was compared is listed again.
     private async ValueTask<BackupGroupCopyPlan> DecideAsync(BackupChangedFile file)
     {
-        await _source.ReadSourceAsync(_owner, file.FileGuid, _owner.AccessWait, _cancellationToken).ConfigureAwait(false);
-
         string prefix = BackupChainLayout.GetGroupKey(file.FileGuid) + "/";
-        var held = new List<RepoGroupFile>();
 
-        await foreach (var info in _writer.ListAsync(prefix, _cancellationToken).ConfigureAwait(false))
-            held.Add(new RepoGroupFile(info.Key[prefix.Length..], info.Length));
+        for (int round = 1; ; round++)
+        {
+            await _source.ReadSourceAsync(_owner, file.FileGuid, _owner.AccessWait, _cancellationToken).ConfigureAwait(false);
+            var held = new List<RepoGroupFile>();
 
-        _chain.Load(file.FileGuid, held);
-        return BackupGroupCopyPlan.Create(_source, _chain, file.VariantIds);
+            await foreach (var info in _writer.ListAsync(prefix, _cancellationToken).ConfigureAwait(false))
+                held.Add(new RepoGroupFile(info.Key[prefix.Length..], info.Length));
+
+            _chain.Load(file.FileGuid, held);
+            var plan = BackupGroupCopyPlan.Create(_source, _chain, file.VariantIds);
+
+            if (plan.FilesToCompare.Count is 0)
+                return plan;
+
+            if (await FindSameFilesAsync(plan, prefix).ConfigureAwait(false) is { } sameFiles)
+                return BackupGroupCopyPlan.Create(_source, _chain, file.VariantIds, sameFiles);
+
+            if (round is MaxRounds)
+                throw CreateNeverSteadyException(file);
+        }
+    }
+
+    private static IOException CreateNeverSteadyException(BackupChangedFile file)
+    {
+        return new IOException($"The files of the file ID '{file.FileGuid}' did not stay as they were for long enough to be copied.");
     }
 
     // Adds what is wrong with the group in the repository by its last decision, which is reported and does not stop the target. Returns whether the file was left
     // out for it.
-    private static bool FindDamage(GroupCopy group, List<RepoGroupDamage> found)
+    private bool FindDamage(GroupCopy group, List<RepoGroupDamage> found)
     {
-        found.AddRange(group.Decision.Damage);
+        found.AddRange(group.Decision.Damage.Select(d => d.Kind is RepoGroupDamageKind.BackupMismatch ? d with { TargetId = _pass.TargetId } : d));
         var fileId = new FileId(group.File.FileGuid);
 
         switch (group.Decision.Outcome)

@@ -41,8 +41,8 @@ internal enum BackupGroupCopyOutcome
 /// difference what line of a change set names the group, nor whether the group is in the files directory, stuck there or in the retained directory:</para>
 /// <list type="table">
 /// <listheader><term>The slot in the source</term><description>What the chain holds of it</description></listheader>
-/// <item><term>The main file</term><description>It.</description></item>
-/// <item><term>Two main files</term><description>Both, and all of them if there are more. Reported.</description></item>
+/// <item><term>The main file</term><description>It, unless the chain has a file of that name already.</description></item>
+/// <item><term>Two main files</term><description>Both, and all of them if there are more, in the same way. Reported.</description></item>
 /// <item><term>No main file</term><description>The group is not copied (<see cref="BackupGroupCopyOutcome.NoMainFile"/>).</description></item>
 /// <item><term>A data file</term><description>It.</description></item>
 /// <item><term>An alias whose data file is there</term><description>The alias, and that data file.</description></item>
@@ -52,20 +52,34 @@ internal enum BackupGroupCopyOutcome
 /// chain holds of the variant already, with the data files that its aliases name. Nothing of the slot is put. Reported.</description></item>
 /// </list>
 /// <para>
-/// <b>A data file is put</b> if the chain does not have it, if its length there is another, or if a <c>V</c> line names its variant: a name can come back with
-/// other content. <b>Aliases and delete markers are put empty</b> and only if the chain does not have them, since the name says all.</para>
+/// <b>A main file is put only if the chain has none of that name, and none is ever replaced or removed.</b> It never changes, so a difference is damage on one
+/// of the two sides, and nothing here tells on which. One of the chain that has another length than the source's, or that the source does not have, is reported
+/// (<see cref="RepoGroupDamageKind.BackupMismatch"/>).</para>
+/// <para>
+/// <b>The data file of a variant is put</b> if the chain does not have it, if its length there is another, or if it can have changed, since a name can come
+/// back with other content: a <c>V</c> line names its variant, or a live variant is read from it in the source and not in the chain. The second is for a change
+/// that a later change set reports and that the listing shows already: a variant can then be late in the chain, and be read as what the chain had of it, but it
+/// is never read as what the file was before. <b>Aliases and delete markers are put empty</b> and only if the chain does not have them, since the name says
+/// all.</para>
+/// <para>
+/// <b>No variant ever has the content of another,</b> wherever the copy stops. An alias of the chain that does not stay goes before the data file that it names
+/// is replaced, so its variant is missing until its own entry is there.</para>
 /// <para>
 /// <b>Delete markers.</b> The chain gets a marker of the source while it hides a data file that the chain holds. A variant that the source does not have must
 /// not be there to a reader of the chain either, at the end or if the copy stops at any point, unless the chain shows it from before and has not lost it yet.
 /// So where that takes a marker that the source does not have, one is made, at the highest generation it has to hide: above a data file that is held only
-/// because an alias of a damaged variant rests on it, and for the length of the copy where two generations of a variant are removed, of which the lower would
-/// come up when the higher goes first.</para>
+/// because an alias of a damaged variant rests on it, and for the length of the copy where what goes would leave a lower generation of its variant to be
+/// read.</para>
 /// <para>
 /// <b>What stays for a damaged variant gives way to what is live.</b> An alias that the chain holds stays only if the data file it names is there, is not
-/// replaced by this copy, and does not get in the way of what the source has in the slot of that file.</para>
+/// replaced by this copy, and does not get in the way of what the source has in the slot of that file. <b>The variant is then hidden,</b> and so it is wherever
+/// the entry that the chain shows of it is not kept as it is: it reads as before or not at all, and never as an older generation or as one of two entries.
+/// Whether a file that can have changed is really another decides whether something can stay, so the caller compares the few files on which that turns (see
+/// <see cref="FilesToCompare"/>).</para>
 /// <para>
-/// <b>Everything else in the chain's copy is deleted,</b> but for the checksum markers, which are the target's own and go with their data files
-/// (<see cref="BackupChecksumMarker"/>). They are left out of every figure here.</para>
+/// <b>Every other entry of a variant in the chain's copy is deleted.</b> Names that the repository does not know are left where they are, and so are the
+/// checksum markers, which are the target's own and go with their data files (<see cref="BackupChecksumMarker"/>). The markers are left out of every figure
+/// here.</para>
 /// </remarks>
 internal sealed class BackupGroupCopyPlan
 {
@@ -78,7 +92,8 @@ internal sealed class BackupGroupCopyPlan
         long bytesAdded,
         long bytesRemoved,
         long chainBytes,
-        IReadOnlyList<RepoGroupDamage> damage)
+        IReadOnlyList<RepoGroupDamage> damage,
+        IReadOnlyList<string> filesToCompare)
     {
         FileGuid = fileGuid;
         Place = place;
@@ -89,6 +104,7 @@ internal sealed class BackupGroupCopyPlan
         BytesRemoved = bytesRemoved;
         ChainBytes = chainBytes;
         Damage = damage;
+        FilesToCompare = filesToCompare;
     }
 
     /// <summary>
@@ -107,8 +123,8 @@ internal sealed class BackupGroupCopyPlan
     public BackupGroupCopyOutcome Outcome { get; }
 
     /// <summary>
-    /// Gets a value indicating whether the chain held the group when it was listed: whether it had a main file of the source at the source's length. Where
-    /// the source has no main file or is gone, whether it had any main file.
+    /// Gets a value indicating whether the chain held the group when it was listed: whether it had a main file of it, whatever its name and length. A file is
+    /// visible in a chain only once it is complete, so another length never means a copy that was cut short.
     /// </summary>
     public bool IsHeldByChain { get; }
 
@@ -140,9 +156,18 @@ internal sealed class BackupGroupCopyPlan
     public long ChainBytes { get; }
 
     /// <summary>
-    /// Gets the damage that the source group holds, to be reported: that of the main file first, and the rest in the order of the names.
+    /// Gets the damage to be reported: what the source group holds, that of the main file first and the rest in the order of the names, and then the main files
+    /// of the chain that are not as the source has them.
     /// </summary>
     public IReadOnlyList<RepoGroupDamage> Damage { get; }
+
+    /// <summary>
+    /// Gets the names of the data files that the plan puts and that need not be put if their content is the same in the chain, which has them at the same
+    /// length: those that a variant is newly read from, and those that a variant is read from in the chain which is damaged in the source, and whose last good
+    /// copy goes if the content is another. The caller that can compare them passes the names of those that are the same to <see cref="Create"/>. A plan that is carried
+    /// out without that takes them for changed: they are put again, and the damaged variant is missing. Most often empty.
+    /// </summary>
+    public IReadOnlyList<string> FilesToCompare { get; }
 
     /// <summary>
     /// Decides the copy of a group.
@@ -152,20 +177,26 @@ internal sealed class BackupGroupCopyPlan
     /// <param name="chain">The files that the chain holds of the group: complete and durable ones only, as a target lists them.</param>
     /// <param name="changedVariantIds">The normalized IDs of the variants that the <c>V</c> lines of the change set name for the file, or
     /// <see langword="null"/> for none.</param>
+    /// <param name="sameFiles">The names of the data files that are known to have the same content in the source and in the chain (see
+    /// <see cref="FilesToCompare"/>), or <see langword="null"/> for none. They are not put, whatever is said of their variants.</param>
     /// <exception cref="ArgumentException">The listings are of different files.</exception>
-    public static BackupGroupCopyPlan Create(BackupGroupListing source, BackupGroupListing chain, IReadOnlyCollection<string>? changedVariantIds = null)
+    public static BackupGroupCopyPlan Create(
+        BackupGroupListing source,
+        BackupGroupListing chain,
+        IReadOnlyCollection<string>? changedVariantIds = null,
+        IReadOnlyCollection<string>? sameFiles = null)
     {
-        return new BackupGroupCopyPlanner(source, chain, changedVariantIds).Create();
+        return new BackupGroupCopyPlanner(source, chain, changedVariantIds, sameFiles).Create();
     }
 
     /// <summary>
     /// Opens the source file of an operation that is <see cref="BackupGroupOperation.IsFromSource"/>, or returns <see langword="null"/> if the group has changed
-    /// since it was listed: the file is gone, by a tidy or because its group was moved, or another file of another length has its name. The caller then lists
+    /// since it was listed: the file is gone, by a tidy or because its group was moved, or another file has its name. The caller then lists
     /// the group and the chain again and decides again, and makes nothing more of this plan. The file's lock is not needed.
     /// </summary>
     /// <remarks>
-    /// A file of the same length that took the name of another is not told apart. The operation that made it left a touch, so a later run names the variant and
-    /// the file is put again.
+    /// Another file is known by its length and its write time, as in an add of a variant (see <see cref="RepoVariantAdd"/>): a data file is never written again
+    /// once it is in its group. Both are of the file that is open, so what is read from it is what was listed, whatever has the name by then.
     /// </remarks>
     /// <exception cref="IOException">The file is there and could not be opened.</exception>
     public FileStream? TryOpenSource(RepoLayout layout, BackupGroupOperation operation)
@@ -186,10 +217,19 @@ internal sealed class BackupGroupCopyPlan
             return null;
         }
 
-        if (stream.Length == operation.Length)
-            return stream;
+        bool isSame = false;
 
-        stream.Dispose();
-        return null;
+        try
+        {
+            isSame = stream.Length == operation.Length &&
+                (operation.WriteTimeUtc is not { } writeTime || File.GetLastWriteTimeUtc(stream.SafeFileHandle) == writeTime);
+        }
+        finally
+        {
+            if (!isSame)
+                stream.Dispose();
+        }
+
+        return isSame ? stream : null;
     }
 }

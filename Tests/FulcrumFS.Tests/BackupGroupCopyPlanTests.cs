@@ -1,3 +1,4 @@
+using System.Globalization;
 using FulcrumFS.Backup;
 
 namespace FulcrumFS;
@@ -93,11 +94,11 @@ public sealed class BackupGroupCopyPlanTests
 
     [TestMethod]
     [DataRow("$main.txt=main", true)]
-    [DataRow("$main.txt=mai", false)]
-    [DataRow("$main.jpg=main", false)]
+    [DataRow("$main.txt=mai", true)]
+    [DataRow("$main.jpg=main", true)]
     [DataRow("thumb.png=one", false)]
     [DataRow("", false)]
-    public void IsHeldByChain_IsTheMainFileAtItsLength(string chain, bool expected)
+    public void IsHeldByChain_IsAnyMainFile(string chain, bool expected)
     {
         BackupGroupCopyCheck.Decide(Parse("$main.txt=main thumb.png=one"), Parse(chain)).IsHeldByChain.ShouldBe(expected);
     }
@@ -116,7 +117,7 @@ public sealed class BackupGroupCopyPlanTests
     [TestMethod]
     [DataRow("the same", "$main.txt=main a.png=one", "$main.txt=main a.png=one", "", "")]
     [DataRow("a data file of another length", "$main.txt=main a.png=one", "$main.txt=main a.png=on", "", "D+ a.png")]
-    [DataRow("a main file of another length", "$main.txt=main", "$main.txt=mai", "", "D+ $main.txt")]
+    [DataRow("a main file of another length", "$main.txt=main", "$main.txt=mai", "", "")]
     [DataRow("the same length and a V line", "$main.txt=main a.png=new b.png=one", "$main.txt=main a.png=old b.png=one", "a", "D+ a.png")]
     [DataRow("a V line for an alias", "$main.txt=main a.$main.txt.alias", "$main.txt=main a.$main.txt.alias", "a", "")]
     [DataRow(
@@ -157,12 +158,94 @@ public sealed class BackupGroupCopyPlanTests
         "$main.txt=main a@2.del a@2.png=old b.a@2.png.alias",
         "a b",
         "D+ a.png|A- b.a@2.png.alias|D- a@2.png|M- a@2.del")]
-    [DataRow("another main file", "$main.txt=main", "$main.jpg=other $main.txt=main", "", "D- $main.jpg")]
-    [DataRow("another main file only", "$main.txt=main", "$main.jpg=other", "", "D+ $main.txt|D- $main.jpg")]
-    [DataRow("what does not belong there", "$main.txt=main", "$main.txt=main $deleted a.b.rebase Thumbs.db=x", "", "D- $deleted|D- Thumbs.db|D- a.b.rebase")]
+    [DataRow("another main file", "$main.txt=main", "$main.jpg=other $main.txt=main", "", "")]
+    [DataRow("another main file only", "$main.txt=main", "$main.jpg=other", "", "D+ $main.txt")]
+    [DataRow("names that nobody knows", "$main.txt=main", "$main.txt=main $deleted a.b.rebase Thumbs.db=x", "", "")]
     public void AgainstWhatTheChainHas(string what, string source, string chain, string changed, string expected)
     {
         Check(source, chain, expected, changed, what);
+    }
+
+    // A main file never changes, so one that differs is damage on one of the two sides, and the good copy can be the chain's.
+    [TestMethod]
+    [DataRow("nothing there", "$main.txt=main", "", "D+ $main.txt", "")]
+    [DataRow("the same", "$main.txt=main", "$main.txt=main", "", "")]
+    [DataRow("the source is short", "$main.txt=mai", "$main.txt=main", "", "$main.txt 3 4")]
+    [DataRow("the chain is short", "$main.txt=main", "$main.txt=mai", "", "$main.txt 4 3")]
+    [DataRow("one more in the chain", "$main.txt=main", "$main.jpg=other $main.txt=main", "", "$main.jpg - 5")]
+    [DataRow("only another one in the chain", "$main.txt=main", "$main.jpg=other", "D+ $main.txt", "$main.jpg - 5")]
+    [DataRow("only one of two in the chain", "$main.jpg=other $main.txt=main", "$main.txt=main", "D+ $main.jpg", "$main.jpg $main.txt")]
+    [DataRow("two of other lengths", "$main.jpg=other $main.txt=main", "$main.jpg=o $main.txt=m", "", "$main.jpg $main.txt|$main.jpg 5 1|$main.txt 4 1")]
+    [DataRow("no main file in the source", "a.png=one", "$main.txt=main", "", "")]
+    public void MainFile_IsPutOnlyWhereTheChainHasNone_AndADifferenceIsReported(string what, string source, string chain, string expected, string damage)
+    {
+        // An alias of the main file is there as well, and a V line that names its variant.
+        var plan = BackupGroupCopyCheck.Decide(Parse($"{source} z.$main.txt.alias"), Parse($"{chain} z.$main.txt.alias"), "z");
+
+        BackupGroupCopyCheck.Describe(plan).ShouldBe(expected.Split('|', StringSplitOptions.RemoveEmptyEntries), what);
+        plan.IsHeldByChain.ShouldBe(chain.Length > 0, what);
+
+        string.Join('|', plan.Damage.Where(d => d.VariantId is null).Select(d => d.Kind is RepoGroupDamageKind.BackupMismatch
+            ? $"{d.EntryName} {d.Length?.ToString(CultureInfo.InvariantCulture) ?? "-"} {d.BackupLength}"
+            : $"{d.EntryName} {d.OtherEntryName}")).ShouldBe(damage, what);
+    }
+
+    [TestMethod]
+    public void MainFileThatDiffers_IsReportedWithBothLengths()
+    {
+        var damage = BackupGroupCopyCheck.Decide(Parse("$main.txt=mai"), Parse("$main.jpg=other $main.txt=main")).Damage;
+
+        damage.Select(d => d.ToCorruptionInfo().Kind).ShouldBe([RepoCorruptionKind.BackupMismatch, RepoCorruptionKind.BackupMismatch]);
+        damage[0].Message.ShouldSatisfyAllConditions(m => m.ShouldContain("'$main.jpg' with 5 bytes in a backup"), m => m.ShouldContain("does not have it"));
+        damage[1].Message.ShouldContain("'$main.txt' with 3 bytes in the repository and with 4 bytes in a backup");
+    }
+
+    // The data file under an alias that does not stay gets other content
+
+    [TestMethod]
+    [DataRow("the variant was retired", "a.png=new", "a.png=old b.a.png.alias", "a- b.a.png.alias|D+ a.png")]
+    [DataRow("it was replaced", "a.png=new b@1.png=two", "a.png=old b.a.png.alias", "a- b.a.png.alias|D+ a.png|D+ b@1.png")]
+    [DataRow("it was retired and added again", "a.png=new b.png=two", "a.png=old b.a.png.alias", "a- b.a.png.alias|D+ a.png|D+ b.png")]
+    [DataRow("it is that alias again", "a.png=new b.a.png.alias", "a.png=old b.a.png.alias", "D+ a.png")]
+    [DataRow(
+        "an older generation of a retired variant would come up",
+        "a.png=new",
+        "a.png=old b.png=x b@1.a.png.alias",
+        "M+ b@1.del|a- b@1.a.png.alias|D+ a.png|D- b.png|M- b@1.del")]
+    [DataRow(
+        "an older generation of a replaced variant would come up",
+        "a.png=new b@2.png=two",
+        "a.png=old b.png=x b@1.a.png.alias",
+        "M+ b@1.del|a- b@1.a.png.alias|D+ a.png|D+ b@2.png|D- b.png|M- b@1.del")]
+    [DataRow(
+        "an older generation stays for another alias",
+        "a.png=new b.png=x b@1.del c.b.png.alias",
+        "a.png=old b.png=x b@1.a.png.alias c.b.png.alias",
+        "M+ b@1.del|a- b@1.a.png.alias|D+ a.png|D+ b.png")]
+    public void AliasOverAFileThatIsReplaced_GoesFirst(string what, string source, string chain, string expected)
+    {
+        Check($"$main.txt=main {source}", $"$main.txt=main {chain}", expected, "a b", what);
+    }
+
+    // The name can have come back with other content, and only a later change set says so. What is read from the file already is no worse for it.
+    [TestMethod]
+    [DataRow("a new alias", "a.png=new b.a.png.alias", "a.png=old", "D+ a.png|A+ b.a.png.alias")]
+    [DataRow("a new alias over a retired variant", "a.png=new a.del b.a.png.alias", "a.png=old", "M+ a.del|D+ a.png|A+ b.a.png.alias")]
+    [DataRow("the variant was retired in the chain", "a.png=new", "a.png=old a.del c.a.png.alias", "a- c.a.png.alias|D+ a.png|M- a.del")]
+    [DataRow("the chain has a later generation", "a.png=new", "a.png=old a@1.png=two", "D+ a.png|D- a@1.png")]
+    [DataRow("read from it already", "a.png=new b.a.png.alias", "a.png=old b.a.png.alias", "")]
+    [DataRow("a damaged variant is not read from it", "a.png=new b@1.a.png.alias b@1.x.alias", "a.png=old", "")]
+    public void DataFileThatAVariantIsNewlyReadFrom_IsPutAgainUnlessItIsTheSame(string what, string source, string chain, string expected)
+    {
+        var (from, to) = (Parse($"$main.txt=main {source}"), Parse($"$main.txt=main {chain}"));
+        var plan = BackupGroupCopyCheck.DecideWithoutChecksums(from, to);
+
+        BackupGroupCopyCheck.Describe(plan).ShouldBe(expected.Split('|', StringSplitOptions.RemoveEmptyEntries), what);
+        plan.FilesToCompare.ShouldBe(expected.Contains("D+", StringComparison.Ordinal) ? ["a.png"] : [], what);
+
+        // The same content, which the target can tell.
+        to.Files["a.png"] = "new";
+        BackupGroupCopyCheck.Describe(BackupGroupCopyCheck.Decide(from, to)).ShouldNotContain("D+ a.png", what);
     }
 
     [TestMethod]
@@ -238,16 +321,62 @@ public sealed class BackupGroupCopyPlanTests
     public void DamagedVariant_GivesWayToWhatIsLive()
     {
         // The name of the file that it rests on has come back with other content.
-        Check("$main.txt=main b.png=new a.x.alias", "$main.txt=main b.png=old a.b.png.alias", "D+ b.png|A- a.b.png.alias", "b");
+        Check("$main.txt=main b.png=new a.x.alias", "$main.txt=main b.png=old a.b.png.alias", "a- a.b.png.alias|D+ b.png", "b");
 
         // The file it rests on would be read in place of the live one, or beside it.
         Check("$main.txt=main b.png=new a.x.alias", "$main.txt=main b@3.png=old a.b@3.png.alias", "D+ b.png|A- a.b@3.png.alias|D- b@3.png", "b");
         Check("$main.txt=main b.jpg=new a.x.alias", "$main.txt=main b.png=old a.b.png.alias", "D+ b.jpg|A- a.b.png.alias|D- b.png", "b");
-        Check("$main.txt=main a.x.alias", "$main.jpg=other $main.txt=main a.$main.jpg.alias", "A- a.$main.jpg.alias|D- $main.jpg");
+        Check("$main.txt=main a.x.alias", "$main.jpg=other $main.txt=main a.$main.jpg.alias", string.Empty);
 
-        // Without the V line, which a later change set brings, a copy that is stopped before it deletes the alias cannot tell any more and leaves it.
-        var plan = BackupGroupCopyCheck.Decide(Parse("$main.txt=main b.png=longer a.x.alias"), Parse("$main.txt=main b.png=old a.b.png.alias"));
-        BackupGroupCopyCheck.Describe(plan).ShouldBe(["D+ b.png", "A- a.b.png.alias"]);
+        // The length tells it as well, without a V line.
+        Check("$main.txt=main b.png=longer a.x.alias", "$main.txt=main b.png=old a.b.png.alias", "a- a.b.png.alias|D+ b.png");
+    }
+
+    // What the chain shows of a damaged variant goes or gets other content, and something else is there of the variant: it is hidden, for good.
+    [TestMethod]
+    [DataRow(
+        "an older generation that another alias names",
+        "a.png=older a@1.x.alias b.png=new c.a.png.alias",
+        "a.png=older a@1.b.png.alias b.png=old c.a.png.alias",
+        "M+ a.del|a- a@1.b.png.alias|D+ b.png")]
+    [DataRow("one of two entries that another alias names", "a.gif=1 a.png=new b.a.png.alias", "a.png=old b.a.png.alias", "M+ a.del|D+ a.png")]
+    [DataRow(
+        "an older generation that only the chain has",
+        "a@1.x.alias b.png=new",
+        "a.png=older a@1.b.png.alias b.png=old",
+        "M+ a.del|a- a@1.b.png.alias|D+ b.png")]
+    [DataRow(
+        "two aliases of which each is over a file that is replaced",
+        "a@2.x.alias b.png=new c.png=new",
+        "a.png=older a@1.b.png.alias a@2.c.png.alias b.png=old c.png=c",
+        "M+ a@2.del|a- a@1.b.png.alias|a- a@2.c.png.alias|D+ b.png|D+ c.png")]
+    public void DamagedVariant_WhoseEntryIsNotKept_IsHidden(string what, string source, string chain, string expected)
+    {
+        var end = Check($"$main.txt=main {source}", $"$main.txt=main {chain}", expected, "a b c", what);
+
+        // It stays so, with the same V lines and without them.
+        BackupGroupCopyCheck.Decide(Parse($"$main.txt=main {source}"), end).Outcome.ShouldBe(BackupGroupCopyOutcome.UpToDate, what);
+    }
+
+    // A second report of a variant changes nothing if the target can tell that the content is the same. If it cannot, the alias goes: the variant is missing
+    // then, and does not have what may be the content of another.
+    [TestMethod]
+    [DataRow("an alias over it", "a.png=one b.x.alias", "a.png=one b.a.png.alias", "b", "a- b.a.png.alias|D+ a.png")]
+    [DataRow("one of its two entries", "a.gif=1 a.png=one b.a.png.alias", "a.png=one b.a.png.alias", "a", "M+ a.del|D+ a.png")]
+    public void SecondReportOfAVariant_LeavesWhatADamagedOneIsReadFrom(string what, string source, string chain, string damaged, string withoutChecksums)
+    {
+        var (from, to) = (Parse($"$main.txt=main {source}"), Parse($"$main.txt=main {chain}"));
+        Check($"$main.txt=main {source}", $"$main.txt=main {chain}", string.Empty, "a b", what).Read(damaged).ShouldBe("one", what);
+
+        var plan = BackupGroupCopyCheck.DecideWithoutChecksums(from, to, "a", "b");
+        plan.FilesToCompare.ShouldBe(["a.png"], what);
+        BackupGroupCopyCheck.Describe(plan).ShouldBe(withoutChecksums.Split('|'), what);
+        BackupGroupCopyCheck.CarryOut(plan, from, to).Read(damaged).ShouldBeNull(what);
+
+        // Nothing turns on a file of another length, or on one that nothing says has changed.
+        BackupGroupCopyCheck.DecideWithoutChecksums(from, to).FilesToCompare.ShouldBeEmpty(what);
+        BackupGroupCopyCheck.DecideWithoutChecksums(Parse($"$main.txt=main {source.Replace("one", "longer", StringComparison.Ordinal)}"), to, "a")
+            .FilesToCompare.ShouldBeEmpty(what);
     }
 
     [TestMethod]
@@ -297,7 +426,7 @@ public sealed class BackupGroupCopyPlanTests
         Check(
             "$main.txt=main a.png=one a@1.del b.a.png.alias",
             "$main.txt=main a.png=one a@1.png=two b.a.png.alias",
-            "D+ a.png|A+ a@1.del|D- a@1.png",
+            "M+ a@1.del|D+ a.png|D- a@1.png",
             "a");
     }
 

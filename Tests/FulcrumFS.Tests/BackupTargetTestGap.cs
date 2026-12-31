@@ -40,12 +40,7 @@ internal sealed partial class BackupTargetTestGap(Type testClass, string testNam
 
     private static readonly BackupTargetTestGap[] _refusedByAWriteOnceTarget =
     [
-        ForApply("a main file of another length", "Put $main.txt", "an apply never replaces a main file"),
-        ForApply("a main file with another extension", "DeleteKey $main.txt", "an apply never removes a main file"),
-        ForApply("one main file where the chain has two", "DeleteKey $main.jpg", "an apply never removes a main file"),
         ForApply("an alias that cannot be read", "DeleteKey x.alias", "an apply leaves an alias alone that it cannot read"),
-        ForApply("a marker of format version 2", "DeleteKey a.b.rebase", "an apply leaves a marker of format version 2 alone"),
-        ForApply("a name that nobody knows", "DeleteKey thumbs.db.x", "an apply leaves a name alone that it does not know"),
     ];
 
     // Every mark that is in force.

@@ -7,12 +7,24 @@ internal static class BackupGroupCopyCheck
 {
     public static readonly Guid File = BackupTestSupport.MakeFile(0x0102);
 
+    // As the apply decides on a target that keeps checksums: the files on which the plan turns are compared.
     public static BackupGroupCopyPlan Decide(BackupGroupModel source, BackupGroupModel chain, params string[] changed)
+    {
+        var plan = DecideWithoutChecksums(source, chain, changed);
+
+        return plan.FilesToCompare.Count is 0
+            ? plan
+            : BackupGroupCopyPlan.Create(
+                source.List(File, RepoGroupPlace.Files), chain.List(File), changed, [.. plan.FilesToCompare.Where(n => source.Files[n] == chain.Files[n])]);
+    }
+
+    public static BackupGroupCopyPlan DecideWithoutChecksums(BackupGroupModel source, BackupGroupModel chain, params string[] changed)
     {
         return BackupGroupCopyPlan.Create(source.List(File, RepoGroupPlace.Files), chain.List(File), changed);
     }
 
-    // The operations as text: M, D and A for a marker that goes first, a data file, and an alias or another marker, and + or - for a put or a deletion.
+    // The operations as text: M, D and A for a marker that goes first, a data file, and an alias or another marker, and + or - for a put or a deletion. a- is
+    // the deletion of an alias before the data files.
     public static string[] Describe(BackupGroupCopyPlan plan) => [.. plan.Operations.Select(o => $"{Prefix(o.Stage)} {o.Name}")];
 
     // Decides a copy, carries it out and returns what the chain holds then. On the way it stops the copy at every point at which it can stop, which is after
@@ -26,7 +38,7 @@ internal static class BackupGroupCopyCheck
         string because = $"source: {Show(source)}; chain: {Show(chain)}; changed: {string.Join(' ', changed)}; plan: {string.Join(", ", Describe(plan))}";
 
         plan.Operations.Select(o => o.Stage).ShouldBeInOrder();
-        plan.Damage.ShouldBe(ExpectedDamage(source), because);
+        plan.Damage.ShouldBe(ExpectedDamage(source, chain), because);
         (plan.BytesAdded - plan.BytesRemoved).ShouldBe(Size(end) - Size(chain), because);
         plan.ChainBytes.ShouldBe(Size(end), because);
         plan.Outcome.ShouldBe(plan.Operations.Count is 0 ? BackupGroupCopyOutcome.UpToDate : BackupGroupCopyOutcome.Copy, because);
@@ -47,7 +59,7 @@ internal static class BackupGroupCopyCheck
 
                 string at = $"{because}; stopped in {stage.Key} after {string.Join(", ", part.Select(o => o.Name))}; chain then: {Show(stopped)}";
 
-                CheckStop(stopped, chain, absent, stillShown, at);
+                CheckStop(stopped, source, chain, absent, stillShown, at);
                 CarryOut(Decide(source, stopped, [.. changed]), source, stopped).Files.ShouldBe(end.Files, at);
             }
 
@@ -59,14 +71,23 @@ internal static class BackupGroupCopyCheck
         }
 
         stillShown.ShouldBeEmpty(because);
-        end.Names.ShouldNotContain("$deleted", because);
         CheckAliases(end, because);
 
-        foreach (string variantId in source.Variants().Union(end.Variants()).Where(v => !damaged.Contains(v)))
-            end.Read(variantId).ShouldBe(source.Read(variantId), $"{variantId}; {because}");
+        // A damaged variant reads as it did at the start or not at all, and any other as in the source, by the main files that the chain has.
+        var wanted = BackupGroupView.WithMainFilesOf(source.Files, chain.Files);
 
-        foreach (var (name, content) in source.Files.Where(f => RepoGroupEntry.Parse(f.Key).Kind is RepoGroupEntryKind.Main))
-            end.Files[name].ShouldBe(content, because);
+        foreach (string variantId in source.Variants().Union(end.Variants()))
+        {
+            var got = BackupGroupView.See(end.Files, variantId);
+
+            if (!damaged.Contains(variantId))
+                got.ShouldBe(BackupGroupView.See(wanted, variantId), $"{variantId}; {because}");
+            else if (got.Kind is Seen.Live)
+                got.ShouldBe(BackupGroupView.See(chain.Files, variantId), $"{variantId}; {because}");
+        }
+
+        foreach (string name in source.Names.Where(BackupGroupView.IsMain))
+            end.Files[name].ShouldBe(wanted[name], because);
 
         Decide(source, end).Outcome.ShouldBe(BackupGroupCopyOutcome.UpToDate, $"{because}; chain at the end: {Show(end)}");
         return end;
@@ -84,9 +105,19 @@ internal static class BackupGroupCopyCheck
 
     public static string Show(BackupGroupModel model) => string.Join(' ', model.Files.Select(f => f.Value.Length is 0 ? f.Key : $"{f.Key}={f.Value}"));
 
-    private static void CheckStop(BackupGroupModel stopped, BackupGroupModel start, List<string> absent, HashSet<string> stillShown, string at)
+    private static void CheckStop(
+        BackupGroupModel stopped, BackupGroupModel source, BackupGroupModel start, List<string> absent, HashSet<string> stillShown, string at)
     {
         CheckAliases(stopped, at);
+
+        // Nothing replaces or removes a main file, or a name that the repository does not know.
+        foreach (var (name, content) in start.Files.Where(f => BackupGroupView.VariantOf(f.Key) is null))
+            stopped.Files.ShouldContainKeyAndValue(name, content, at);
+
+        var wanted = BackupGroupView.WithMainFilesOf(source.Files, start.Files);
+
+        foreach (string variantId in stopped.Variants())
+            BackupGroupView.FindProblemAtStop(wanted, start.Files, stopped.Files, variantId).ShouldBeNull($"{variantId}; {at}");
 
         foreach (string variantId in absent.Where(v => IsShown(stopped, v)))
         {
@@ -128,7 +159,7 @@ internal static class BackupGroupCopyCheck
             yield return operations[..count];
     }
 
-    private static List<RepoGroupDamage> ExpectedDamage(BackupGroupModel source)
+    private static List<RepoGroupDamage> ExpectedDamage(BackupGroupModel source, BackupGroupModel chain)
     {
         var fileId = new FileId(File);
         var entries = source.List(File).Entries;
@@ -147,6 +178,14 @@ internal static class BackupGroupCopyCheck
                 damage.Add(found);
         }
 
+        foreach (var (name, content) in chain.Files.Where(f => BackupGroupView.IsMain(f.Key)))
+        {
+            long? length = source.Files.TryGetValue(name, out string? found) ? found.Length : null;
+
+            if (length != content.Length)
+                damage.Add(RepoGroupDamage.ForBackupMismatch(fileId, name, length, content.Length));
+        }
+
         return damage;
     }
 
@@ -155,6 +194,7 @@ internal static class BackupGroupCopyCheck
     private static string Prefix(BackupGroupCopyStage stage) => stage switch
     {
         BackupGroupCopyStage.PutLeadingMarkers => "M+",
+        BackupGroupCopyStage.DeleteLeadingAliases => "a-",
         BackupGroupCopyStage.PutDataFiles => "D+",
         BackupGroupCopyStage.PutAliasesAndMarkers => "A+",
         BackupGroupCopyStage.DeleteAliases => "A-",

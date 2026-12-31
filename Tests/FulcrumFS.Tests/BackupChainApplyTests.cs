@@ -374,6 +374,153 @@ public sealed class BackupChainApplyTests
         info.Message.ShouldContain(hasGroup ? "no main file" : "no files");
     }
 
+    [TestMethod]
+    public async Task MainFileThatDiffers_IsRaisedWithBothLengths_AndTheChainKeepsWhatItHas()
+    {
+        await using var h = await CreateAsync();
+        var file = h.AddToBase(1, "$main.txt=main", "a.png=1");
+        await h.MakeBaseAsync();
+        h.SetGroup(file, RepoGroupPlace.Files, "$main.txt=mai", "a@1.png=2");
+        h.Seal(ChangeSetLine.VariantChanged(file, "a"));
+        var chain = await h.ApplyAllAsync();
+
+        // The rest of the group is copied as ever.
+        BackupGroupCopyCheck.Show(GroupsOf(chain)[file]).ShouldBe("$main.txt=main a@1.png=2");
+
+        var raised = new List<RepoCorruptionInfo>();
+        h.Owner.Events.CorruptionDetected += raised.Add;
+        h.Owner.Events.RaiseQueued();
+
+        var info = raised.ShouldHaveSingleItem();
+        (info.Kind, info.FileId, info.VariantId).ShouldBe((RepoCorruptionKind.BackupMismatch, new FileId(file), null));
+        info.Message.ShouldContain($"with 3 bytes in the repository and with 4 bytes in the backup on the target '{TargetId}'");
+    }
+
+    // A variant that is reported once more and has not changed, with a damaged one that the chain reads from its file. A target that has the checksum of the
+    // file tells that it is the same.
+    [TestMethod]
+    [DataRow("the same, with checksums", "one", "one", true)]
+    [DataRow("the same, without", "one", null, false)]
+    [DataRow("another, with checksums", "two", null, true)]
+    public async Task SecondReportOfAVariant_LeavesADamagedOneThatIsReadFromIt_IfTheContentIsKnownToBeTheSame(
+        string what, string content, string? expected, bool keepsChecksums)
+    {
+        await using var h = await CreateAsync();
+        var file = h.AddToBase(1, "$main.txt=main", "a.png=one", "b.a.png.alias");
+        await h.MakeBaseAsync(new FakeBackupTarget(1) { KeepsChecksums = keepsChecksums });
+        h.SetGroup(file, RepoGroupPlace.Files, "$main.txt=main", $"a.png={content}", "b.x.alias");
+        h.Seal(ChangeSetLine.VariantChanged(file, "a"));
+        var group = GroupsOf(await h.ApplyAllAsync())[file];
+
+        group.Read("a").ShouldBe(content, what);
+        group.Read("b").ShouldBe(expected, what);
+    }
+
+    // An alias of a file that the chain has already does not bring the file again, if the target can tell that it is the same.
+    [TestMethod]
+    [DataRow(true, 0)]
+    [DataRow(false, 1)]
+    public async Task NewAliasOfAFileThatHasNotChanged_CopiesTheFileOnlyWithoutChecksums(bool keepsChecksums, int copies)
+    {
+        await using var h = await CreateAsync();
+        var file = h.AddToBase(1, "$main.txt=main", "a.png=one");
+        await h.MakeBaseAsync(new FakeBackupTarget(1) { KeepsChecksums = keepsChecksums });
+        h.SetGroup(file, RepoGroupPlace.Files, "$main.txt=main", "a.png=one", "b.a.png.alias");
+        h.Seal(ChangeSetLine.VariantChanged(file, "b"));
+        int puts = 0;
+
+        h.Fake.Calling = call =>
+        {
+            puts += call.Operation is FakeBackupOperation.Put && call.Key!.EndsWith("/a.png", StringComparison.Ordinal) ? 1 : 0;
+            return Task.CompletedTask;
+        };
+
+        BackupGroupCopyCheck.Show(GroupsOf(await h.ApplyAllAsync())[file]).ShouldBe("$main.txt=main a.png=one b.a.png.alias");
+        puts.ShouldBe(copies);
+    }
+
+    // The file goes while the copy compares it, after the plan has been made. It is not the same then, and not another one: the group is listed again, before
+    // anything of the chain is given up.
+    [TestMethod]
+    [DataRow("the group is moved", "one", "one")]
+    [DataRow("the variant is another by now", "two", null)]
+    public async Task SourceFileThatGoesWhileItIsCompared_HasTheGroupDecidedAgain(string what, string content, string? expected)
+    {
+        await using var h = await CreateAsync();
+        var file = h.AddToBase(1, "$main.txt=main", "a.png=one", "b.a.png.alias");
+        await h.MakeBaseAsync(new FakeBackupTarget(1) { KeepsChecksums = true });
+        h.SetGroup(file, RepoGroupPlace.Files, "$main.txt=main", "a.png=one", "b.x.alias");
+        h.Seal(ChangeSetLine.VariantChanged(file, "a"));
+        int comparisons = 0;
+
+        h.Fake.Calling = call =>
+        {
+            if (IsComparison(call) && ++comparisons is 2)
+            {
+                h.SetGroup(file, RepoGroupPlace.Retained, "$main.txt=main", $"a.png={content}", "b.x.alias");
+                SetWriteTime(h, file, 5);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        var group = GroupsOf(await h.ApplyAllAsync())[file];
+
+        comparisons.ShouldBe(3, what);
+        group.Read("a").ShouldBe(content, what);
+        group.Read("b").ShouldBe(expected, what);
+    }
+
+    [TestMethod]
+    public async Task SourceFileThatIsAnotherAtEachComparison_FailsThePass_AndDoesNotGoOnForEver()
+    {
+        await using var h = await CreateAsync();
+        var file = h.AddToBase(1, "$main.txt=main", "a.png=one", "b.a.png.alias");
+        await h.MakeBaseAsync(new FakeBackupTarget(1) { KeepsChecksums = true });
+        h.SetGroup(file, RepoGroupPlace.Files, "$main.txt=main", "a.png=one", "b.x.alias");
+        h.Seal(ChangeSetLine.VariantChanged(file, "a"));
+        int comparisons = 0;
+
+        h.Fake.Calling = call =>
+        {
+            if (IsComparison(call))
+                SetWriteTime(h, file, ++comparisons);
+
+            return Task.CompletedTask;
+        };
+
+        await h.OpenOwnerAsync();
+        (await h.ShouldStopAsync(BackupTargetState.Failed)).ShouldBeOfType<IOException>().Message.ShouldContain(file.ToString());
+        comparisons.ShouldBe(16);
+
+        h.Fake.Calling = null;
+        await h.ShouldSucceedAsync();
+        GroupsOf(await h.ReadChainAsync())[file].Read("b").ShouldBe("one");
+    }
+
+    private static bool IsComparison(FakeBackupCall call)
+    {
+        return call.Operation is FakeBackupOperation.GetInfo && call.Key!.EndsWith("/a.png", StringComparison.Ordinal);
+    }
+
+    private static void SetWriteTime(BackupApplyTestHarness h, Guid file, int seconds)
+    {
+        var directory = h.Layout.GetGroupDirectory(file) is { Exists: true } group ? group : h.Layout.GetRetainedGroupDirectory(file);
+        System.IO.File.SetLastWriteTimeUtc(directory.CombineFile("a.png").PathExport, new DateTime(2027, 1, 1, 0, 0, seconds, DateTimeKind.Utc));
+    }
+
+    [TestMethod]
+    public async Task SecondReportOfAVariant_OnAFileSystemThatKeepsChecksums_LeavesADamagedOneThatIsReadFromIt()
+    {
+        await using var h = await CreateAsync(isFileSystem: true);
+        var file = h.AddToBase(1, "$main.txt=main", "a.png=one", "b.a.png.alias");
+        await h.MakeBaseAsync();
+        h.SetGroup(file, RepoGroupPlace.Files, "$main.txt=main", "a.png=one", "b.x.alias");
+        h.Seal(ChangeSetLine.VariantChanged(file, "a"));
+
+        BackupGroupCopyCheck.Show(GroupsOf(await h.ApplyAllAsync())[file]).ShouldBe("$main.txt=main a.png=one b.a.png.alias");
+    }
+
     // --- Several change sets ---
 
     [TestMethod]
@@ -663,6 +810,10 @@ public sealed class BackupChainApplyTests
             {
                 TimeValidation = BackupTimeValidation.ReferenceSource, AllowedClockOffset = TimeSpan.FromMinutes(9),
             }));
+
+        // A run looks at a target that has nothing to apply once in a session and once after a change of the policy, which are the ways in which the values
+        // of a chain come to differ. So a new session finds them.
+        await h.OpenOwnerAsync();
 
         var other = await h.ReadInfoAsync();
         await h.ShouldSucceedAsync(1);

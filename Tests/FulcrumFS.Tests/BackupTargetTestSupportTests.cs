@@ -8,7 +8,7 @@ namespace FulcrumFS;
 public sealed class BackupTargetTestSupportTests
 {
     // Whoever adds a mark or takes one away changes this, so that it is seen in the change.
-    private const int KnownGapCount = 9;
+    private const int KnownGapCount = 4;
 
     public required TestContext TestContext { get; set; }
 

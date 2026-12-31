@@ -36,6 +36,9 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
     // The groups of the chain as the base has them.
     public Dictionary<Guid, BackupGroupModel> Base { get; } = [];
 
+    // The groups of the repository as they were set last, those apart that were removed since.
+    public Dictionary<Guid, BackupGroupModel> Groups { get; } = [];
+
     public IReadOnlyList<ChangeSetHeader> ChangeSets => _changeSets;
 
     // The settings of the work of the owners that are opened from here on.
@@ -82,10 +85,21 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
 
         foreach (var (name, content) in group.Files)
             File.WriteAllText(directory.CombineFile(name, PathOptions.None).PathExport, content);
+
+        Groups[file] = group;
+    }
+
+    // What a variant operation leaves with each change that it makes, until a run has listed it.
+    public void Touch(Guid file, params string[] variantIds)
+    {
+        foreach (string variantId in variantIds)
+            Layout.Touched.TryCreate(TouchMarker.ForVariant(file, variantId));
     }
 
     public void RemoveGroup(Guid file)
     {
+        Groups.Remove(file);
+
         foreach (var directory in new[] { Layout.GetGroupDirectory(file), Layout.GetRetainedGroupDirectory(file) })
         {
             if (directory.Exists)

@@ -68,4 +68,15 @@ public enum RepoCorruptionKind
     /// included.
     /// </remarks>
     MissingFile = 7,
+
+    /// <summary>
+    /// A backup of a file has its main file at another length than the repository, or a main file that the repository does not have. A main file never changes,
+    /// so one of the two is damaged, and the repository cannot tell which. The backup keeps what it has and goes on.
+    /// <see cref="RepoCorruptionInfo.Message"/> gives the lengths and names the target of the backup.
+    /// </summary>
+    /// <remarks>
+    /// If the file in the repository is the damaged one, a restore from the backup has the good copy. If it is the one in the backup, no later backup to the
+    /// same chain mends it: a new chain of backups does.
+    /// </remarks>
+    BackupMismatch = 9,
 }

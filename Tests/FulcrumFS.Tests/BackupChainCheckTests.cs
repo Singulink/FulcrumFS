@@ -426,6 +426,9 @@ public sealed class BackupChainCheckTests
         await (await h.Target.OpenWriterAsync(h.Address, BackupChainOpenMode.Existing, TestContext.CancellationToken)).DisposeAsync();
 
         await h.ChangeInfoAsync(info => info with { Closing = new BackupChainClosing(1, null) });
+
+        // A run looks at a target that has nothing to apply once in a session, so a new one finds what the chain says now.
+        await h.OpenOwnerAsync();
         (await h.PassAsync(1)).State.ShouldBe(BackupTargetState.Stopped);
         await (await h.Target.OpenWriterAsync(h.Address, BackupChainOpenMode.Existing, TestContext.CancellationToken)).DisposeAsync();
     }

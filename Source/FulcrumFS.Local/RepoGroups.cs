@@ -86,7 +86,11 @@ internal enum RepoGroupPlace
 /// <summary>
 /// A file of a group: its name in the group and its length.
 /// </summary>
-internal readonly record struct RepoGroupFile(string Name, long Length);
+/// <param name="Name">The name.</param>
+/// <param name="Length">The length.</param>
+/// <param name="WriteTimeUtc">The write time, read from the file itself, where the listing asks for it (see <see cref="Backup.BackupGroupListing"/>);
+/// <see langword="null"/> otherwise.</param>
+internal readonly record struct RepoGroupFile(string Name, long Length, DateTime? WriteTimeUtc = null);
 
 /// <summary>
 /// The groups in the files directory of a format version 3 repository: how a reader finds one, what the whole-file delete marker does to it, and how a group

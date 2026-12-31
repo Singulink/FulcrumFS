@@ -8,6 +8,10 @@ internal sealed class BackupGroupCopyPlanner
     private readonly BackupGroupListing _source;
     private readonly BackupGroupListing _chain;
     private readonly IReadOnlyCollection<string>? _changedVariantIds;
+    private readonly IReadOnlyCollection<string>? _sameFiles;
+
+    // The data files of the source that a live variant is read from and is not read from in the chain.
+    private readonly HashSet<string> _newlyRead = new(StringComparer.Ordinal);
 
     // The variants whose slot in the source holds damage.
     private readonly HashSet<string> _damagedVariants = new(StringComparer.Ordinal);
@@ -28,7 +32,8 @@ internal sealed class BackupGroupCopyPlanner
     /// <summary>
     /// Initializes a new instance of the <see cref="BackupGroupCopyPlanner"/> class with what <see cref="BackupGroupCopyPlan.Create"/> is given.
     /// </summary>
-    public BackupGroupCopyPlanner(BackupGroupListing source, BackupGroupListing chain, IReadOnlyCollection<string>? changedVariantIds)
+    public BackupGroupCopyPlanner(
+        BackupGroupListing source, BackupGroupListing chain, IReadOnlyCollection<string>? changedVariantIds, IReadOnlyCollection<string>? sameFiles)
     {
         if (source.FileGuid != chain.FileGuid)
             throw new ArgumentException("The listings are of the groups of different files.", nameof(chain));
@@ -36,6 +41,7 @@ internal sealed class BackupGroupCopyPlanner
         _source = source;
         _chain = chain;
         _changedVariantIds = changedVariantIds;
+        _sameFiles = sameFiles;
     }
 
     /// <summary>
@@ -50,6 +56,8 @@ internal sealed class BackupGroupCopyPlanner
             return CreatePlan(BackupGroupCopyOutcome.NoMainFile);
 
         FindDamage();
+        FindMainFileMismatches();
+        FindWhatIsNewlyRead();
         HoldWhatIsLive();
         HoldWhatStays();
         PutHeld();
@@ -90,8 +98,41 @@ internal sealed class BackupGroupCopyPlanner
                 _damagedVariants.Add(entry.VariantId!);
             }
         }
+    }
 
-        void AddDamage(RepoGroupDamage damage) => (_damage ??= []).Add(damage);
+    // A main file never changes, so one that is not the same on both sides is damage on one of them, and nothing here tells on which.
+    private void FindMainFileMismatches()
+    {
+        for (int i = 0; i < _chain.Files.Count; i++)
+        {
+            if (_chain.Entries[i].Kind is not RepoGroupEntryKind.Main)
+                continue;
+
+            var (name, length, _) = _chain.Files[i];
+            long? sourceLength = _source.IndexOf(name) is >= 0 and int index ? _source.Files[index].Length : null;
+
+            if (sourceLength != length)
+                AddDamage(RepoGroupDamage.ForBackupMismatch(new FileId(_source.FileGuid), name, sourceLength, length));
+        }
+    }
+
+    private void AddDamage(RepoGroupDamage damage) => (_damage ??= []).Add(damage);
+
+    // What the chain has under the name of a data file can be from before the numbering of its variant began again. A V line says so, but it can be in a later
+    // change set than the one that is applied, while the source is listed as it is now. A variant that is read from the file in the chain already is late then,
+    // and no worse. One that is not would be read as what the file was, which may never have been its content, or no longer.
+    private void FindWhatIsNewlyRead()
+    {
+        for (int i = 0; i < _source.Entries.Count; i++)
+        {
+            if (!_source.Entries.IsFirstOfItsVariant(i))
+                continue;
+
+            string variantId = _source.Entries[i].VariantId!;
+
+            if (_source.Entries.GetSlot(variantId).DataName is { } name && _chain.Entries.GetSlot(variantId).DataName != name)
+                _newlyRead.Add(name);
+        }
     }
 
     // The main files, the live data files and aliases of the variants that are not damaged, and the data files that those aliases name.
@@ -165,14 +206,13 @@ internal sealed class BackupGroupCopyPlanner
     private bool CanRestOn(int chainIndex)
     {
         var target = _chain.Entries[chainIndex];
-        int sourceIndex = _source.IndexOf(target.Name);
 
-        if (sourceIndex >= 0 && _heldNames.Contains(target.Name) && !_staying.Contains(target.Name))
-            return !IsPut(sourceIndex);
-
-        // Another main file than those of the source.
+        // A main file is never replaced and never removed.
         if (target.VariantId is not { } variantId)
-            return false;
+            return true;
+
+        if (IsHeldAsInSource(target.Name))
+            return !IsPut(_source.IndexOf(target.Name));
 
         if (_damagedVariants.Contains(variantId))
             return true;
@@ -187,14 +227,70 @@ internal sealed class BackupGroupCopyPlanner
             _held.Add(entry);
     }
 
-    // Whether the data file of the source has to be put: the chain lacks it, has it at another length, or a V line names its variant.
+    // Whether the chain is to hold the entry for what it is in the source, and not as what stays for a damaged variant.
+    private bool IsHeldAsInSource(string name) => _heldNames.Contains(name) && !_staying.Contains(name);
+
+    // Whether the data file of the source has to be put: the chain lacks it, has it at another length, or it can have changed and is not known to have the same
+    // content. A main file is put only if the chain lacks it.
     private bool IsPut(int sourceIndex)
     {
-        var file = _source.Files[sourceIndex];
-        int chainIndex = _chain.IndexOf(file.Name);
+        string name = _source.Files[sourceIndex].Name;
 
-        return chainIndex < 0 || _chain.Files[chainIndex].Length != file.Length ||
-            (_source.Entries[sourceIndex].VariantId is { } variantId && _changedVariantIds?.Contains(variantId) is true);
+        if (_chain.IndexOf(name) < 0)
+            return true;
+
+        return _source.Entries[sourceIndex].Kind is not RepoGroupEntryKind.Main &&
+            (!HasSameLength(sourceIndex) || (CanHaveChanged(sourceIndex) && _sameFiles?.Contains(name) is not true));
+    }
+
+    private bool HasSameLength(int sourceIndex)
+    {
+        var file = _source.Files[sourceIndex];
+        return _chain.IndexOf(file.Name) is >= 0 and int chainIndex && _chain.Files[chainIndex].Length == file.Length;
+    }
+
+    // Whether a V line names the variant of the data file, or a variant is read from it that the chain does not read from it.
+    private bool CanHaveChanged(int sourceIndex)
+    {
+        var entry = _source.Entries[sourceIndex];
+        return _changedVariantIds?.Contains(entry.VariantId!) is true || _newlyRead.Contains(entry.Name);
+    }
+
+    // Whether the data file of the chain gets the content of the source's in its place.
+    private bool IsReplaced(string name) => IsHeldAsInSource(name) && _chain.IndexOf(name) >= 0 && IsPut(_source.IndexOf(name));
+
+    // Whether an alias of the chain has to go before the data files are put: its data file is replaced, and the content that comes was never that of the
+    // alias's variant. An alias that the source has as well is that of the source from then on.
+    private bool IsLeadingDeletion(RepoGroupEntry entry)
+    {
+        return entry.Kind is RepoGroupEntryKind.Alias && !_heldNames.Contains(entry.Name) && IsReplaced(entry.AliasTarget!);
+    }
+
+    // The data files that are put only because they can have changed, and for which it is worth finding out: those that a variant is newly read from, which
+    // most often have not, and those that a damaged variant is read from in the chain. If the content is the same after all, that one can stay as it is.
+    private List<string> GetFilesToCompare()
+    {
+        var names = new List<string>();
+
+        foreach (string name in _newlyRead)
+            AddIfInDoubt(name);
+
+        for (int i = 0; _damagedVariants.Count > 0 && i < _chain.Entries.Count; i++)
+        {
+            var entry = _chain.Entries[i];
+
+            if (entry.VariantId is { } variantId && _damagedVariants.Contains(variantId))
+                AddIfInDoubt(entry.Kind is RepoGroupEntryKind.Data ? entry.Name : entry.AliasTarget);
+        }
+
+        names.Sort(StringComparer.Ordinal);
+        return names;
+
+        void AddIfInDoubt(string? name)
+        {
+            if (name is not null && !names.Contains(name) && IsReplaced(name) && HasSameLength(_source.IndexOf(name)))
+                names.Add(name);
+        }
     }
 
     private void PutHeld()
@@ -219,9 +315,9 @@ internal sealed class BackupGroupCopyPlanner
             if (!IsPut(sourceIndex))
                 continue;
 
-            long length = _source.Files[sourceIndex].Length;
+            var (_, length, writeTime) = _source.Files[sourceIndex];
 
-            _operations.Add(new(BackupGroupCopyStage.PutDataFiles, entry.Name, length));
+            _operations.Add(new(BackupGroupCopyStage.PutDataFiles, entry.Name, length, writeTime));
             _bytesAdded += length;
 
             if (chainIndex >= 0)
@@ -249,19 +345,12 @@ internal sealed class BackupGroupCopyPlanner
 
     private void PlanMarkers(string variantId)
     {
-        var sourceSlot = _source.Entries.GetSlot(variantId);
+        var chainSlot = _chain.Entries.GetSlot(variantId);
         bool isDamaged = _damagedVariants.Contains(variantId);
-        bool isShown = _chain.Entries.GetSlot(variantId).Kind is not (RepoVariantSlotKind.Missing or RepoVariantSlotKind.Retired);
+        bool isShown = chainSlot.Kind is not (RepoVariantSlotKind.Missing or RepoVariantSlotKind.Retired);
 
-        // A variant that the source does not have is not to be there in the chain. Nor is a damaged one that is not there now: a data file of it that goes
-        // only because an alias names it is not what the variant is.
-        bool isToBeHidden = isDamaged ? !isShown : !sourceSlot.Exists;
-
-        // What the chain holds of the variant in the end, and the markers that can be above it: those of the source, and one that is made if they do not
-        // reach. The markers that the chain has of a damaged variant stay with the rest of it.
+        // What the chain holds of the variant in the end, and then the markers of the source.
         var entries = new List<RepoGroupEntry>();
-        int highestChainMarker = GetHighestChainMarker(variantId);
-        int highestMarker = isDamaged ? highestChainMarker : -1;
         int highestHeld = -1;
 
         foreach (var entry in _held)
@@ -275,71 +364,117 @@ internal sealed class BackupGroupCopyPlanner
 
         int heldCount = entries.Count;
 
-        if (heldCount > 0)
+        for (int i = 0; heldCount > 0 && i < _source.Entries.Count; i++)
         {
-            for (int i = 0; i < _source.Entries.Count; i++)
+            if (_source.Entries[i] is { Kind: RepoGroupEntryKind.DeleteMarker } marker && marker.VariantId == variantId)
+                entries.Add(marker);
+        }
+
+        var markers = entries.Skip(heldCount).Where(m => RepoGroupLiveness.IsHidingAny(m, entries)).ToList();
+        int highestMarker = markers.Count is 0 ? -1 : markers.Max(m => m.Generation);
+
+        // A variant that the source does not have is not to be there in the chain. A damaged one is to be read as it was at the start or not at all: once the
+        // entry that the chain shows of it goes, gets other content or has another above it, whatever else is there of it is not what the variant is.
+        bool isToBeHidden = isDamaged
+            ? !IsKept(chainSlot, highestHeld)
+            : !_source.Entries.GetSlot(variantId).Exists;
+
+        // The markers that the chain has of a damaged variant stay with the rest of it. One is made if those that are there in the end do not reach.
+        int highestChainMarker = GetHighestChainMarker(variantId);
+        int madeMarker = isToBeHidden && highestHeld > Math.Max(highestMarker, isDamaged ? highestChainMarker : -1) ? highestHeld : -1;
+
+        // What goes while something else of the variant would come up in its place is covered by a marker until it is gone. For a damaged variant that marker
+        // stays, since a copy that is gone on with cannot tell it from those that were there.
+        bool hasLeadingDeletion = HasLeadingDeletion(variantId);
+        int covered = Math.Max(madeMarker, Math.Max(highestMarker, highestChainMarker));
+
+        if (FindGenerationToCover(variantId, covered, isToBeHidden) is >= 0 and int cover)
+        {
+            if (isDamaged)
             {
-                var entry = _source.Entries[i];
-
-                if (entry.Kind is not RepoGroupEntryKind.DeleteMarker || entry.VariantId != variantId)
-                    continue;
-
-                entries.Add(entry);
-                highestMarker = Math.Max(highestMarker, entry.Generation);
+                madeMarker = cover;
             }
-
-            if (isToBeHidden && highestMarker < highestHeld)
-                entries.Add(RepoGroupEntry.Parse(RepoGroupEntryName.DeleteMarker(variantId, highestHeld)));
+            else
+            {
+                string name = RepoGroupEntryName.DeleteMarker(variantId, cover);
+                PutMarker(name, cover);
+                _operations.Add(new(BackupGroupCopyStage.DeleteMarkers, name, 0));
+            }
         }
 
-        int covered = highestChainMarker;
+        foreach (var marker in markers)
+            HoldMarker(marker.Name, marker.Generation);
 
-        for (int i = heldCount; i < entries.Count; i++)
+        if (madeMarker >= 0)
+            HoldMarker(RepoGroupEntryName.DeleteMarker(variantId, madeMarker), madeMarker);
+
+        void HoldMarker(string name, int generation)
         {
-            var marker = entries[i];
-
-            if (!RepoGroupLiveness.IsHidingAny(marker, entries))
-                continue;
-
-            _markers.Add(marker.Name);
-            covered = Math.Max(covered, marker.Generation);
-
-            if (_chain.IndexOf(marker.Name) >= 0)
-                continue;
-
-            bool isLeading = (isToBeHidden || !isShown) && IsPutUnder(marker, highestChainMarker);
-            PutMarker(isLeading ? BackupGroupCopyStage.PutLeadingMarkers : BackupGroupCopyStage.PutAliasesAndMarkers, marker.Name);
+            if (_markers.Add(name) && _chain.IndexOf(name) < 0)
+                PutMarker(name, generation);
         }
 
-        if (isToBeHidden && isShown)
-            HideWhileDeleting(variantId, covered);
+        void PutMarker(string name, int generation)
+        {
+            bool isLeading = hasLeadingDeletion || ((isToBeHidden || !isShown) && IsPutUnder(variantId, generation, highestChainMarker));
+            _operations.Add(new(isLeading ? BackupGroupCopyStage.PutLeadingMarkers : BackupGroupCopyStage.PutAliasesAndMarkers, name, 0));
+        }
     }
 
-    // Of a variant that the chain is to lose and still shows, two entries or more that no marker covers cannot be deleted as they are: whichever goes first can
-    // leave the other to be read. A marker above them is there while they are deleted, and goes last.
-    private void HideWhileDeleting(string variantId, int covered)
+    // Whether the chain goes on showing of a damaged variant what it shows now: the entry that it is read from, or the two entries for which it cannot be read.
+    // One of two can get other content, since the other is there all the while.
+    private bool IsKept(RepoVariantSlot chainSlot, int highestHeld)
+    {
+        if (chainSlot.Generation < highestHeld)
+            return false;
+
+        return chainSlot.Kind is RepoVariantSlotKind.Duplicate
+            ? _heldNames.Contains(chainSlot.Name!) && _heldNames.Contains(chainSlot.OtherName!)
+            : chainSlot.Exists && _heldNames.Contains(chainSlot.Name!) && !IsReplaced(chainSlot.DataName!);
+    }
+
+    private bool HasLeadingDeletion(string variantId)
+    {
+        for (int i = 0; i < _chain.Entries.Count; i++)
+        {
+            if (_chain.Entries[i].VariantId == variantId && IsLeadingDeletion(_chain.Entries[i]))
+                return true;
+        }
+
+        return false;
+    }
+
+    // Returns the generation that a marker has to have which covers the removal of entries of a variant from the chain, or -1 if none is needed.
+    //
+    // Of a variant that is to be hidden, two entries or more that go and that no marker covers cannot be deleted as they are: whichever goes first can leave the
+    // other to be read. Of one that the source has, what the chain shows is covered if it goes ahead of the data files, so before the entry of the source is
+    // there, and leaves another entry behind.
+    private int FindGenerationToCover(string variantId, int covered, bool isToBeHidden)
     {
         int count = 0;
-        int highest = 0;
+        int highest = -1;
+        bool isHighestLeading = false;
 
         for (int i = 0; i < _chain.Entries.Count; i++)
         {
             var entry = _chain.Entries[i];
 
-            if (entry.VariantId != variantId || entry.Kind is RepoGroupEntryKind.DeleteMarker || entry.Generation <= covered || _heldNames.Contains(entry.Name))
+            if (entry.VariantId != variantId || entry.Kind is RepoGroupEntryKind.DeleteMarker || entry.Generation <= covered)
+                continue;
+
+            if (isToBeHidden && _heldNames.Contains(entry.Name))
                 continue;
 
             count++;
-            highest = Math.Max(highest, entry.Generation);
+
+            if (entry.Generation >= highest)
+            {
+                isHighestLeading = IsLeadingDeletion(entry) || (isHighestLeading && entry.Generation == highest);
+                highest = entry.Generation;
+            }
         }
 
-        if (count < 2)
-            return;
-
-        string name = RepoGroupEntryName.DeleteMarker(variantId, highest);
-
-        PutMarker(BackupGroupCopyStage.PutAliasesAndMarkers, name);
-        _operations.Add(new(BackupGroupCopyStage.DeleteMarkers, name, 0));
+        return count >= 2 && (isToBeHidden || isHighestLeading) ? highest : -1;
     }
 
     private int GetHighestChainMarker(string variantId)
@@ -357,13 +492,13 @@ internal sealed class BackupGroupCopyPlanner
         return highest;
     }
 
-    // Whether a marker hides a data file that is put and that the chain does not have, under no marker that the chain has already.
-    private bool IsPutUnder(RepoGroupEntry marker, int highestChainMarker)
+    // Whether a marker of the generation hides a data file that is put, new or in place of another, under no marker that the chain has already.
+    private bool IsPutUnder(string variantId, int generation, int highestChainMarker)
     {
         foreach (var entry in _held)
         {
-            if (entry.Kind is RepoGroupEntryKind.Data && entry.VariantId == marker.VariantId && entry.Generation <= marker.Generation &&
-                entry.Generation > highestChainMarker && _chain.IndexOf(entry.Name) < 0)
+            if (entry.Kind is RepoGroupEntryKind.Data && entry.VariantId == variantId && entry.Generation <= generation &&
+                entry.Generation > highestChainMarker && !_staying.Contains(entry.Name) && IsPut(_source.IndexOf(entry.Name)))
             {
                 return true;
             }
@@ -372,25 +507,30 @@ internal sealed class BackupGroupCopyPlanner
         return false;
     }
 
-    private void PutMarker(BackupGroupCopyStage stage, string name) => _operations.Add(new(stage, name, 0));
-
+    // Main files stay whatever the source has, and so do names that the repository does not know, the checksum markers of the target among them.
     private void DeleteTheRest()
     {
         for (int i = 0; i < _chain.Files.Count; i++)
         {
-            var (name, length) = _chain.Files[i];
+            var (name, length, _) = _chain.Files[i];
+            var entry = _chain.Entries[i];
 
-            if (_heldNames.Contains(name) || _staying.Contains(name) || _markers.Contains(name) || IsChecksumMarker(name))
+            if (_heldNames.Contains(name) || _staying.Contains(name) || _markers.Contains(name))
                 continue;
 
-            var stage = _chain.Entries[i].Kind switch
+            BackupGroupCopyStage? stage = entry.Kind switch
             {
+                RepoGroupEntryKind.Alias when IsLeadingDeletion(entry) => BackupGroupCopyStage.DeleteLeadingAliases,
                 RepoGroupEntryKind.Alias or RepoGroupEntryKind.MalformedAlias => BackupGroupCopyStage.DeleteAliases,
+                RepoGroupEntryKind.Data => BackupGroupCopyStage.DeleteDataFiles,
                 RepoGroupEntryKind.DeleteMarker => BackupGroupCopyStage.DeleteMarkers,
-                _ => BackupGroupCopyStage.DeleteDataFiles,
+                _ => null,
             };
 
-            _operations.Add(new(stage, name, length));
+            if (stage is null)
+                continue;
+
+            _operations.Add(new(stage.Value, name, length));
             _bytesRemoved += length;
         }
     }
@@ -409,31 +549,16 @@ internal sealed class BackupGroupCopyPlanner
             _source.FileGuid,
             _source.Place,
             outcome,
-            IsHeldByChain(),
+            _chain.Entries.GetMainSlot().Kind is not RepoVariantSlotKind.Missing,
             _operations,
             _bytesAdded,
             _bytesRemoved,
             chainBytes,
-            _damage ?? (IReadOnlyList<RepoGroupDamage>)[])
+            _damage ?? (IReadOnlyList<RepoGroupDamage>)[],
+            GetFilesToCompare())
         {
             IsSourceEmpty = _source.Files.Count is 0,
         };
-    }
-
-    private bool IsHeldByChain()
-    {
-        bool hasSource = _source.Entries.GetMainSlot().Kind is not RepoVariantSlotKind.Missing;
-
-        for (int i = 0; i < _chain.Files.Count; i++)
-        {
-            if (_chain.Entries[i].Kind is not RepoGroupEntryKind.Main)
-                continue;
-
-            if (!hasSource || (_source.IndexOf(_chain.Files[i].Name) is >= 0 and int index && _source.Files[index].Length == _chain.Files[i].Length))
-                return true;
-        }
-
-        return false;
     }
 
     private static bool IsChecksumMarker(string name) => BackupChecksumMarker.TryParseName(name, out _, out _, out _);

@@ -9,10 +9,17 @@ namespace FulcrumFS.Backup;
 internal enum BackupGroupCopyStage : byte
 {
     /// <summary>
-    /// Puts the delete markers that have to be there before a data file that they hide: of a retired variant whose backing file the chain does not have yet.
-    /// Put after it, the retired variant would be there to a reader of the chain in between. Few copies have this stage.
+    /// Puts the delete markers that have to be there before one of the next two stages: above a data file that is put and that they hide, such as the backing
+    /// file of a retired variant, and above what an alias of the next stage leaves of its variant. Put later, a reader of the chain would find a variant in
+    /// between that is not there, or an older generation of it. Few copies have this stage.
     /// </summary>
     PutLeadingMarkers,
+
+    /// <summary>
+    /// Deletes the aliases that the chain is not to hold any more and whose data file is replaced in the next stage. Deleted after it, their variant would have
+    /// the content of another in between. Few copies have this stage.
+    /// </summary>
+    DeleteLeadingAliases,
 
     /// <summary>
     /// Puts the data files. The only stage that reads the source.
@@ -25,17 +32,17 @@ internal enum BackupGroupCopyStage : byte
     PutAliasesAndMarkers,
 
     /// <summary>
-    /// Deletes the aliases that the chain is not to hold any more.
+    /// Deletes the other aliases that the chain is not to hold any more.
     /// </summary>
     DeleteAliases,
 
     /// <summary>
-    /// Deletes the data files that the chain is not to hold any more, and what else is in its copy that does not belong there.
+    /// Deletes the data files of variants that the chain is not to hold any more. A main file is never one of them.
     /// </summary>
     DeleteDataFiles,
 
     /// <summary>
-    /// Deletes the delete markers that hide nothing any more.
+    /// Deletes the delete markers that hide nothing any more, and those that were put to cover this copy.
     /// </summary>
     DeleteMarkers,
 }
@@ -47,12 +54,14 @@ internal enum BackupGroupCopyStage : byte
 /// <param name="Name">The name of the entry in the group: the key relative to the key of the group (see <see cref="BackupChainLayout.GetGroupKey"/>).</param>
 /// <param name="Length">The length of the data file that is put; 0 for an alias or a delete marker that is put, which is put empty; and for a deletion the
 /// length of what is deleted.</param>
-internal readonly record struct BackupGroupOperation(BackupGroupCopyStage Stage, string Name, long Length)
+/// <param name="WriteTimeUtc">The write time that the source file had when it was listed; <see langword="null"/> for everything that does not come from the
+/// source.</param>
+internal readonly record struct BackupGroupOperation(BackupGroupCopyStage Stage, string Name, long Length, DateTime? WriteTimeUtc = null)
 {
     /// <summary>
     /// Gets a value indicating whether the operation puts the entry, in place of one of that name if the chain has it. Otherwise it deletes it.
     /// </summary>
-    public bool IsPut => Stage <= BackupGroupCopyStage.PutAliasesAndMarkers;
+    public bool IsPut => Stage is BackupGroupCopyStage.PutLeadingMarkers or BackupGroupCopyStage.PutDataFiles or BackupGroupCopyStage.PutAliasesAndMarkers;
 
     /// <summary>
     /// Gets a value indicating whether what is put is the content of the source file of that name. Every other put is of an empty entry, whose name says all,
