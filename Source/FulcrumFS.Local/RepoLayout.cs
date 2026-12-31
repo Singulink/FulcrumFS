@@ -19,7 +19,7 @@ namespace FulcrumFS;
 /// journal/waiting/    *  the day folders of the waiting files
 /// touched/            *  the touches (TouchedDirectory)
 /// retained/           *  groups removed from files/ that are not yet destroyed
-/// backup/                only with a backup policy
+/// backup/                only with a backup policy (BackupDirectory)
 /// upgrade-leftovers/     only after an upgrade from format version 1 or 2 set something aside, which nothing reads (RepoUpgrade)
 /// </code>
 /// <para>
@@ -41,8 +41,10 @@ internal sealed class RepoLayout
     /// </summary>
     public const string DeletedMarkerName = "$deleted";
 
-    // "xx/yy/" and a GUID with hyphens.
-    private const int GroupPathLength = 6 + 36;
+    /// <summary>
+    /// The number of characters of the path of a group (see <see cref="FormatGroupPath"/>): <c>xx/yy/</c> and a GUID with hyphens.
+    /// </summary>
+    internal const int GroupPathLength = 6 + 36;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="RepoLayout"/> class for the repository with the specified base directory. Nothing is read or created.
@@ -59,6 +61,7 @@ internal sealed class RepoLayout
         RetainedDirectory = baseDirectory.CombineDirectory(RetainedDirectoryName, PathOptions.None);
         Journal = new JournalDirectory(baseDirectory);
         Touched = new TouchedDirectory(baseDirectory);
+        Backup = new BackupDirectory(baseDirectory);
     }
 
     /// <summary>
@@ -110,6 +113,11 @@ internal sealed class RepoLayout
     /// Gets the touched directory.
     /// </summary>
     public TouchedDirectory Touched { get; }
+
+    /// <summary>
+    /// Gets the paths of the backup directory, which is there only with a backup policy.
+    /// </summary>
+    public BackupDirectory Backup { get; }
 
     /// <summary>
     /// Gets a value indicating whether the base directory holds an info file, which is what makes a directory a repository. One look at the file system.
@@ -333,20 +341,27 @@ internal sealed class RepoLayout
         TempDirectory.Create();
     }
 
-    private static IAbsoluteDirectoryPath GetGroupDirectory(IAbsoluteDirectoryPath root, Guid fileGuid)
+    /// <summary>
+    /// Writes the path of a group relative to the directory that holds the groups, <c>{shard}/{shard}/{file-id}</c>, which has <see cref="GroupPathLength"/>
+    /// characters: the same path as <see cref="FileId.RelativeDirectory"/> gives, without a <see cref="FileId"/> and its strings.
+    /// </summary>
+    internal static void FormatGroupPath(Guid fileGuid, Span<char> destination)
     {
-        // The same path as FileId.RelativeDirectory gives, without a FileId and its strings.
-        Span<char> path = stackalloc char[GroupPathLength];
-        var id = path[6..];
-
+        var id = destination[6..];
         fileGuid.TryFormat(id, out _, "D");
 
-        path[0] = id[9];
-        path[1] = id[10];
-        path[2] = '/';
-        path[3] = id[11];
-        path[4] = id[12];
-        path[5] = '/';
+        destination[0] = id[9];
+        destination[1] = id[10];
+        destination[2] = '/';
+        destination[3] = id[11];
+        destination[4] = id[12];
+        destination[5] = '/';
+    }
+
+    private static IAbsoluteDirectoryPath GetGroupDirectory(IAbsoluteDirectoryPath root, Guid fileGuid)
+    {
+        Span<char> path = stackalloc char[GroupPathLength];
+        FormatGroupPath(fileGuid, path);
 
         return root.CombineDirectory(path, PathFormat.Universal, PathOptions.None);
     }

@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using FulcrumFS.Backup;
 using static FulcrumFS.RepoReportTestHarness;
 
 namespace FulcrumFS;
@@ -205,7 +207,7 @@ public sealed class RepoReportTests
         h.Letters(DeletionReported(moved), Deleted(moved), Variant(moved, "a")).ShouldBe("DV");
 
         // It says nothing about the file that comes after it.
-        h.Report([DeletionReported(stuck), Added(stuck), Added(other)]).ShouldBe([new(RepoReportLineKind.Added, other)]);
+        h.Report([DeletionReported(stuck), Added(stuck), Added(other)]).ShouldBe([ChangeSetLine.Added(other)]);
     }
 
     [TestMethod]
@@ -217,7 +219,7 @@ public sealed class RepoReportTests
         // An unresolved file is reported once: a lost file that has been reported gives no candidates.
         h.ListInLostFile(listed);
 
-        h.Report([Added(other)]).ShouldBe([new(RepoReportLineKind.Added, other)]);
+        h.Report([Added(other)]).ShouldBe([ChangeSetLine.Added(other)]);
     }
 
     [TestMethod]
@@ -229,11 +231,11 @@ public sealed class RepoReportTests
 
         h.Report([Variant(file, "b"), Variant(file, longest), Variant(file, "a-1"), Deleted(file), Variant(file, "b"), Variant(file, "a_1")], Smallest).ShouldBe(
         [
-            new(RepoReportLineKind.Deleted, file),
-            new(RepoReportLineKind.VariantChanged, file, "a-1"),
-            new(RepoReportLineKind.VariantChanged, file, "a_1"),
-            new(RepoReportLineKind.VariantChanged, file, "b"),
-            new(RepoReportLineKind.VariantChanged, file, longest),
+            ChangeSetLine.Deleted(file),
+            ChangeSetLine.VariantChanged(file, "a-1"),
+            ChangeSetLine.VariantChanged(file, "a_1"),
+            ChangeSetLine.VariantChanged(file, "b"),
+            ChangeSetLine.VariantChanged(file, longest),
         ]);
     }
 
@@ -274,6 +276,50 @@ public sealed class RepoReportTests
         actual.ShouldBe(files.Select(f => new FileId(f).RelativeDirectory.PathDisplay.Replace('\\', '/')).Order(StringComparer.Ordinal));
     }
 
+    // The order of the lines of a report is the one that a change set has to have, whatever the files and the variants are.
+    [TestMethod]
+    public void Lines_AreWrittenToAChangeSetAsTheyCome_AndReadBack()
+    {
+        var h = new RepoReportTestHarness();
+        var candidates = new List<RepoReportCandidate>();
+
+        // IDs whose ordinal order is not that of a culture, or of their lengths.
+        string[] variantIds = ["a", "a-1", "a_1", "a1", "aa", "b", "0", new('x', TouchMarker.MaxVariantIdLength)];
+
+        for (int i = 0; i < 300; i++)
+        {
+            var file = h.NewFile(i % 5 is 0 ? RepoReportGroup.Retained : RepoReportGroup.InFiles);
+
+            candidates.AddRange(_fileKinds.Where((_, k) => k is not 0 && (i & (1 << k)) is not 0).Select(k => Create(k, file)));
+            candidates.AddRange(variantIds.Where((_, v) => ((i * 37) & (1 << v)) is not 0).Select(v => Variant(file, v)));
+        }
+
+        Random.Shared.Shuffle(CollectionsMarshal.AsSpan(candidates));
+
+        foreach (var options in (RepoReportOptions[])[new(), Smallest])
+        {
+            var lines = h.Report(candidates, options);
+            lines.Select(l => l.Kind).Distinct().Count().ShouldBe(5);
+
+            using var stream = new MemoryStream();
+            using var writer = new ChangeSetWriter(stream, new ChangeSetHeader(BackupTestSupport.Reference, null, BackupTestSupport.Times));
+
+            foreach (var line in lines)
+                writer.Write(line);
+
+            writer.Complete();
+            stream.Position = 0;
+
+            using var reader = ChangeSetReader.Open(stream);
+            var read = new List<ChangeSetLine>();
+
+            while (reader.TryRead(out var line))
+                read.Add(line);
+
+            read.ShouldBe(lines);
+        }
+    }
+
     [TestMethod]
     public void NoCandidates_GiveNoLines()
     {
@@ -299,7 +345,7 @@ public sealed class RepoReportTests
     public void GroupThatCannotBeLookedFor_FailsTheReport_WhichThenGivesNoEnd(bool isLarge)
     {
         var h = new RepoReportTestHarness();
-        var files = Enumerable.Range(0, 5).Select(_ => h.NewFile()).OrderBy(f => f, Comparer<Guid>.Create(RepoFileOrder.Compare)).ToList();
+        var files = Enumerable.Range(0, 5).Select(_ => h.NewFile()).OrderBy(f => f, Comparer<Guid>.Create(BackupFileOrder.Compare)).ToList();
 
         using var report = new RepoReport(h.Directory, isLarge ? Smallest : new RepoReportOptions(), CancellationToken.None);
 
@@ -312,7 +358,7 @@ public sealed class RepoReportTests
         foreach (var file in files[..^1])
         {
             report.TryRead(out var line).ShouldBeTrue();
-            line.ShouldBe(new(RepoReportLineKind.Deleted, file));
+            line.ShouldBe(ChangeSetLine.Deleted(file));
         }
 
         Should.Throw<IOException>(() => report.TryRead(out _)).Message.ShouldBe("The volume does not answer.");
@@ -341,7 +387,7 @@ public sealed class RepoReportTests
 
         // A call that was refused changes nothing.
         report.TryRead(out var line).ShouldBeTrue();
-        line.ShouldBe(new(RepoReportLineKind.Added, file));
+        line.ShouldBe(ChangeSetLine.Added(file));
         report.TryRead(out _).ShouldBeFalse();
     }
 

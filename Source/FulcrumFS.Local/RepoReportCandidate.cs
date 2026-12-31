@@ -77,12 +77,12 @@ internal readonly record struct RepoReportCandidate
     }
 
     /// <summary>
-    /// Compares two candidates in the order in which they are merged: by file, in the order of a change set (see <see cref="RepoFileOrder"/>), then by
+    /// Compares two candidates in the order in which they are merged: by file, in the order of a change set (see <see cref="BackupFileOrder"/>), then by
     /// kind, and then by variant ID. Only equal candidates compare as equal.
     /// </summary>
     public static int Compare(RepoReportCandidate x, RepoReportCandidate y)
     {
-        int result = RepoFileOrder.Compare(x.FileGuid, y.FileGuid);
+        int result = BackupFileOrder.Compare(x.FileGuid, y.FileGuid);
 
         if (result is 0)
             result = ((byte)x.Kind).CompareTo((byte)y.Kind);

@@ -26,8 +26,8 @@ namespace FulcrumFS;
 /// Beside that line, or alone, and whatever rule applied, it gets a <c>V</c> for each variant that a
 /// <see cref="RepoReportCandidateKind.VariantChanged"/> candidate names, if its group is in the files directory or the retained directory.</para>
 /// <para>
-/// <b>The order.</b> The lines come by shard and then by file ID (see <see cref="RepoFileOrder"/>). For one file the <c>V</c> lines come last, by variant
-/// ID. No line comes twice.</para>
+/// <b>The order.</b> The lines come by shard and then by file ID (see <see cref="BackupFileOrder"/>). For one file the <c>V</c> lines come last, by variant
+/// ID. No line comes twice. That is the order in which a <see cref="ChangeSetWriter"/> takes them.</para>
 /// <para>
 /// <b>Memory and files.</b> The candidates are sorted by a <see cref="RepoReportSort"/>, which holds a bounded number of them, and the lines are worked out
 /// one at a time as they are read. What that type says about its temporary files holds here: none is left once the last line has been read, a call has
@@ -116,7 +116,7 @@ internal sealed class RepoReport : IDisposable
     /// <exception cref="InvalidOperationException">The report has not been completed.</exception>
     /// <exception cref="ObjectDisposedException">The report has been disposed, or an earlier call has failed or been cancelled: what was read until then is
     /// not the whole report.</exception>
-    public bool TryRead(out RepoReportLine line)
+    public bool TryRead(out ChangeSetLine line)
     {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
 
@@ -151,7 +151,7 @@ internal sealed class RepoReport : IDisposable
     }
 
     // Goes through the candidates of the next file up to those that name a variant, which come last, and gives the line that they come to, if any.
-    private bool TryStartFile(out RepoReportLine line)
+    private bool TryStartFile(out ChangeSetLine line)
     {
         _fileGuid = _next.FileGuid;
         _isLeftOut = false;
@@ -187,11 +187,9 @@ internal sealed class RepoReport : IDisposable
         if (group is RepoReportGroup.NotFound)
             return false;
 
-        RepoReportLineKind kind;
-
         if (isDeleted)
         {
-            kind = RepoReportLineKind.Deleted;
+            line = ChangeSetLine.Deleted(_fileGuid);
         }
         else if (group is RepoReportGroup.Retained)
         {
@@ -203,21 +201,21 @@ internal sealed class RepoReport : IDisposable
             if (group is RepoReportGroup.InFilesWithoutMainFile)
                 return false;
 
-            kind = RepoReportLineKind.Indeterminate;
+            line = ChangeSetLine.Indeterminate(_fileGuid);
         }
         else
         {
-            kind = isKept ? RepoReportLineKind.Resolved : RepoReportLineKind.Added;
+            line = isKept ? ChangeSetLine.Resolved(_fileGuid) : ChangeSetLine.Added(_fileGuid);
         }
 
-        line = new RepoReportLine(kind, _fileGuid);
         return true;
     }
 
     // Goes through one candidate that names a variant of the file, and gives its line unless the file gets none or the variant has had it.
-    private bool TryReadVariant(out RepoReportLine line)
+    private bool TryReadVariant(out ChangeSetLine line)
     {
-        string? variantId = _next.VariantId;
+        // Every candidate of this kind has one.
+        string variantId = _next.VariantId!;
         ReadNext();
 
         if (_isLeftOut || variantId == _lastVariantId || GetGroup() is RepoReportGroup.NotFound)
@@ -227,7 +225,7 @@ internal sealed class RepoReport : IDisposable
         }
 
         _lastVariantId = variantId;
-        line = new RepoReportLine(RepoReportLineKind.VariantChanged, _fileGuid, variantId);
+        line = ChangeSetLine.VariantChanged(_fileGuid, variantId);
 
         return true;
     }

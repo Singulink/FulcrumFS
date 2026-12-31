@@ -1,3 +1,4 @@
+using FulcrumFS.Backup;
 using FulcrumFS.Journal;
 
 namespace FulcrumFS;
@@ -59,7 +60,7 @@ internal sealed class RepoReportTestHarness
     }
 
     // The lines that the candidates come to. Nothing is left in the directory afterwards.
-    public List<RepoReportLine> Report(IEnumerable<RepoReportCandidate> candidates, RepoReportOptions? options = null)
+    public List<ChangeSetLine> Report(IEnumerable<RepoReportCandidate> candidates, RepoReportOptions? options = null)
     {
         using var report = new RepoReport(Directory, options ?? new RepoReportOptions(), CancellationToken.None);
 
@@ -68,7 +69,7 @@ internal sealed class RepoReportTestHarness
 
         report.Complete(UnresolvedFiles, FindGroup);
 
-        var lines = new List<RepoReportLine>();
+        var lines = new List<ChangeSetLine>();
 
         while (report.TryRead(out var line))
             lines.Add(line);
