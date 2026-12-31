@@ -41,6 +41,44 @@ internal sealed class FileSystemBackupTargetTestHost : BackupTargetTestHost
 
     public override BackupTarget GetTarget() => new FileSystemBackupTarget(Directory, _checksum) { AccessWait = AccessWait };
 
+    public override string? GetObstacle(BackupTargetTestAbility ability)
+    {
+        // What happens within a call can only be reached through DurableIO.Observer, which is process-wide, and these tests run beside others.
+        return ability switch
+        {
+            BackupTargetTestAbility.MoveTheClockOfTheLease => "its lease is a lock that ends with its holder and has no period",
+            BackupTargetTestAbility.Fail =>
+                "a full disk and a file that cannot be written are only to be had through DurableIO.Observer (see FileSystemBackupTargetDurabilityTests)",
+            BackupTargetTestAbility.FailDeletionOfKey => OperatingSystem.IsWindows() ? null : "an open file does not keep itself from being deleted here",
+            BackupTargetTestAbility.LoseAnswer =>
+                "a file system answers every call (see BackupTargetContractTests and FileSystemBackupTargetDurabilityTests for a failure after the effect)",
+            BackupTargetTestAbility.HoldAnswer => "nothing but a cancellation before the effect stops a call (once the object can be seen the call goes on)",
+            BackupTargetTestAbility.OpenBreaking => "the file of an object only gets shorter if somebody else writes to it (see BackupTargetContractTests)",
+            BackupTargetTestAbility.InterruptRemoval =>
+                "its steps are seen in FileSystemBackupTargetDurabilityTests (DeleteChain_KeepsChainInfoUntilTheRestIsDurablyGone_AndTheMarkForLongerThanThat)",
+            _ => null,
+        };
+    }
+
+    public override bool CanFail(BackupTargetTestCall call, BackupTargetErrorKind kind)
+    {
+        return kind is BackupTargetErrorKind.AccessDenied && call is BackupTargetTestCall.Read or BackupTargetTestCall.Flush;
+    }
+
+    // The directory of the group cannot be looked into.
+    public override IDisposable Fail(BackupChainAddress chain, BackupTargetTestCall call, string key, BackupTargetErrorKind kind)
+    {
+        return JournalTestSupport.DenyAccess(GetFile(chain, key).ParentDirectory);
+    }
+
+    // The file is held open by somebody who does not let it be deleted.
+    public override IDisposable FailDeletionOfKey(BackupChainAddress chain, string key)
+    {
+        return GetFile(chain, key).OpenStream(FileMode.Open, FileAccess.Read, FileShare.Read);
+    }
+
+    public override void RemoveTarget() => Directory.Delete(recursive: true);
+
     // What this models: the writer stops between two steps of what it is doing, a rename, a deletion or a write; what it had written to temp/ stays there; what
     // it had renamed or deleted without a flush stays as it is, which is what the operating system goes on with when a process ends; and the lock file is
     // closed. What it does not: a power loss, after which a rename or a deletion that was not flushed can be undone. No test can bring that about from within;
@@ -56,7 +94,14 @@ internal sealed class FileSystemBackupTargetTestHost : BackupTargetTestHost
 
     public override ValueTask DisposeAsync()
     {
-        Directory.Delete(recursive: true);
+        if (Directory.Exists)
+            Directory.Delete(recursive: true);
+
         return default;
+    }
+
+    private IAbsoluteFilePath GetFile(BackupChainAddress chain, string key)
+    {
+        return Directory.CombineFile($"{chain}/{key}", PathFormat.Universal, PathOptions.None);
     }
 }

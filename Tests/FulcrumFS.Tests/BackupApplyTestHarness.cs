@@ -137,12 +137,15 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
 
     // --- The chain ---
 
+    // The target for what a test arranges in the chain, which no rule of the target stands in the way of.
+    private BackupTarget ArrangingTarget => Target is FakeBackupTarget fake ? fake.AsService : Target;
+
     // Makes the chain as a base at the run 1 leaves it, on another target if one is given, and sets the cursor of the repository to it.
     public async Task MakeBaseAsync(BackupTarget? target = null)
     {
         Target = target ?? Target;
 
-        var writer = await Target.OpenWriterAsync(Address, BackupChainOpenMode.CreateIfMissing, default);
+        var writer = await ArrangingTarget.OpenWriterAsync(Address, BackupChainOpenMode.CreateIfMissing, default);
 
         await using (writer)
         {
@@ -172,7 +175,7 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
     // Removes everything of the chain, so that a base can be made in its place.
     public async Task ClearChainAsync()
     {
-        await using var writer = await Target.OpenWriterAsync(Address, BackupChainOpenMode.Existing, default);
+        await using var writer = await ArrangingTarget.OpenWriterAsync(Address, BackupChainOpenMode.Existing, default);
         await writer.DeleteChainAsync(default);
     }
 
@@ -190,7 +193,7 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
 
     public async Task CommitAsync(string key, byte[] content)
     {
-        await using var writer = await Target.OpenWriterAsync(Address, BackupChainOpenMode.Existing, default);
+        await using var writer = await ArrangingTarget.OpenWriterAsync(Address, BackupChainOpenMode.Existing, default);
         await CommitAsync(writer, key, content);
     }
 

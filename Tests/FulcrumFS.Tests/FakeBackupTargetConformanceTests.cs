@@ -37,9 +37,53 @@ public sealed class FakeBackupTargetStrictConformanceTests : BackupTargetConform
     }
 }
 
-internal sealed class FakeBackupTargetTestHost(FakeBackupTarget target, ManualTimeProvider? time) : BackupTargetTestHost
+// With calls that run side by side where a test makes several at once, and a lease that has to be watched for a period before it is taken from a writer that
+// ended, as that of an S3-style service.
+[PrefixTestClass]
+public sealed class FakeBackupTargetYieldingConformanceTests : BackupTargetConformanceTests
 {
+    private protected override ValueTask<BackupTargetTestHost> CreateHostAsync()
+    {
+        var time = new ManualTimeProvider(new DateTimeOffset(2026, 12, 30, 0, 0, 0, TimeSpan.Zero));
+        var target = new FakeBackupTarget(Random.Shared.Next(), time)
+        {
+            YieldsCalls = true,
+            LeasePeriod = TimeSpan.FromMinutes(1),
+            WatchesLease = true,
+        };
+
+        TestContext.WriteLine($"Seed: {target.Seed}");
+
+        return new(new FakeBackupTargetTestHost(target, time));
+    }
+}
+
+// As a client of the remote backup service sees it, which trims by itself and does not let main files and manifests be replaced or deleted.
+[PrefixTestClass]
+public sealed class FakeBackupTargetWriteOnceConformanceTests : BackupTargetConformanceTests
+{
+    private protected override ValueTask<BackupTargetTestHost> CreateHostAsync()
+    {
+        var target = new FakeBackupTarget(Random.Shared.Next()) { IsWriteOnce = true, IsTrimmingItself = true };
+        TestContext.WriteLine($"Seed: {target.Seed}");
+
+        return new(new FakeBackupTargetTestHost(target, null));
+    }
+}
+
+internal sealed class FakeBackupTargetTestHost(FakeBackupTarget target, ManualTimeProvider? clock) : BackupTargetTestHost
+{
+    private readonly List<BackupChainAddress> _interruptedChains = [];
+
     public override int PageLength => target.PageLength;
+
+    public override bool RemovesChains => !target.IsWriteOnce;
+
+    public override bool IsWriteOnce => target.IsWriteOnce;
+
+    public override bool TrimsItself => target.IsTrimmingItself;
+
+    public override TimeSpan LeasePeriod => target.LeasePeriod;
 
     public override bool CanInterrupt => true;
 
@@ -47,21 +91,142 @@ internal sealed class FakeBackupTargetTestHost(FakeBackupTarget target, ManualTi
 
     public override BackupTarget GetTarget() => target;
 
+    public override string? GetObstacle(BackupTargetTestAbility ability)
+    {
+        return ability switch
+        {
+            BackupTargetTestAbility.MoveTheClockOfTheLease when LeasePeriod == TimeSpan.Zero => "it is set up with leases that end with their holders",
+            BackupTargetTestAbility.InterruptRemoval when !RemovesChains => "it is set up to remove its chains by itself",
+            _ => null,
+        };
+    }
+
     public override ValueTask InterruptAsync(BackupChainAddress chain, BackupChainWriter writer)
     {
         target.CrashWriter(chain);
+        _interruptedChains.Add(chain);
+
         return default;
     }
 
-    public override ValueTask WaitForAbandonedLeaseAsync(CancellationToken cancellationToken)
+    public override async ValueTask WaitForAbandonedLeaseAsync(CancellationToken cancellationToken)
     {
-        time?.Advance(target.LeasePeriod);
-        return default;
+        // The period can begin only once somebody has asked for the lease.
+        foreach (var chain in _interruptedChains)
+        {
+            try
+            {
+                await (await target.OpenWriterAsync(chain, BackupChainOpenMode.Existing, cancellationToken)).DisposeAsync();
+            }
+            catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.LeaseHeld or BackupTargetErrorKind.NotFound)
+            {
+            }
+        }
+
+        _interruptedChains.Clear();
+        clock?.Advance(target.LeasePeriod);
     }
 
     public override ValueTask TakeLeaseAwayAsync(BackupChainAddress chain, BackupChainWriter writer)
     {
         target.TakeLeaseAway(chain);
         return default;
+    }
+
+    public override void Advance(TimeSpan time) => clock!.Advance(time);
+
+    public override bool CanFail(BackupTargetTestCall call, BackupTargetErrorKind kind)
+    {
+        return kind is not BackupTargetErrorKind.Mismatch || call is BackupTargetTestCall.Put or BackupTargetTestCall.Commit;
+    }
+
+    public override IDisposable Fail(BackupChainAddress chain, BackupTargetTestCall call, string key, BackupTargetErrorKind kind)
+    {
+        return Start(new(GetOperation(call), kind) { Key = GetKey(call, key), Times = int.MaxValue });
+    }
+
+    public override IDisposable FailDeletionOfKey(BackupChainAddress chain, string key)
+    {
+        return Start(new(FakeBackupOperation.DeleteKey, BackupTargetErrorKind.AccessDenied) { Key = key, Times = int.MaxValue });
+    }
+
+    public override IDisposable LoseAnswer(BackupChainAddress chain, BackupTargetTestCall call, string? key, BackupTargetTestOutcome outcome)
+    {
+        return Start(new(GetOperation(call), BackupTargetErrorKind.Unreachable)
+        {
+            Key = GetKey(call, key),
+            Times = int.MaxValue,
+            IsCarriedOut = outcome is BackupTargetTestOutcome.CarriedOut,
+            IsLate = outcome is BackupTargetTestOutcome.Late,
+        });
+    }
+
+    public override void DeliverLateRequests() => target.DeliverLateRequests();
+
+    public override Task HoldAnswer(BackupChainAddress chain, BackupTargetTestCall call, string key)
+    {
+        var failure = new FakeBackupFailure(GetOperation(call), BackupTargetErrorKind.Unreachable)
+        {
+            Key = GetKey(call, key), IsCarriedOut = true, WaitsForCancellation = true,
+        };
+
+        target.Fail(failure);
+        return failure.CarriedOut;
+    }
+
+    public override ValueTask<BackupObjectStream> OpenBreakingAsync(
+        BackupChainAddress chain, BackupChainReader reader, string key, CancellationToken cancellationToken)
+    {
+        target.Fail(new(FakeBackupOperation.Read, BackupTargetErrorKind.Unreachable) { Key = key, After = 10 });
+        return reader.OpenReadAsync(key, 0, cancellationToken);
+    }
+
+    public override async Task<bool> InterruptRemovalAsync(
+        BackupChainAddress chain, BackupChainWriter writer, int steps, CancellationToken cancellationToken)
+    {
+        int count = 0;
+
+        target.Calling = async call =>
+        {
+            if (call.Operation is FakeBackupOperation.DeleteChainStep && count++ == steps)
+                await InterruptAsync(chain, writer);
+        };
+
+        try
+        {
+            await writer.DeleteChainAsync(cancellationToken);
+            return false;
+        }
+        catch (FakeBackupCrashException)
+        {
+            return true;
+        }
+        finally
+        {
+            target.Calling = null;
+        }
+    }
+
+    public override void RemoveTarget() => target.IsMissing = true;
+
+    private static FakeBackupOperation GetOperation(BackupTargetTestCall call)
+    {
+        return call switch
+        {
+            BackupTargetTestCall.Read => FakeBackupOperation.OpenRead,
+            BackupTargetTestCall.Put => FakeBackupOperation.Put,
+            BackupTargetTestCall.Flush => FakeBackupOperation.Flush,
+            BackupTargetTestCall.Commit => FakeBackupOperation.Commit,
+            _ => FakeBackupOperation.Delete,
+        };
+    }
+
+    // The fake takes a flush and a deletion for calls about no key.
+    private static string? GetKey(BackupTargetTestCall call, string? key) => call is BackupTargetTestCall.Flush or BackupTargetTestCall.Delete ? null : key;
+
+    private BackupTargetTestScope Start(FakeBackupFailure failure)
+    {
+        target.Fail(failure);
+        return new(() => target.Stop(failure));
     }
 }

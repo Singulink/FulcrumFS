@@ -96,6 +96,57 @@ public sealed class BackupChainCloseTests
         ShouldBeClosedAt(target, _now);
     }
 
+    // The commit is carried out, and nobody hears of it: its answer is lost, it is still on its way, its lease ends, or the caller has given up waiting.
+    [TestMethod]
+    [DataRow("lost")]
+    [DataRow("late")]
+    [DataRow("lease")]
+    [DataRow("cancelled")]
+    public async Task Close_WhoseCommitIsCarriedOutWithoutAnAnswer_Fails_AndIsSettledByClosingAgain(string what)
+    {
+        var target = NewTarget();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        var failure = new FakeBackupFailure(
+            FakeBackupOperation.Commit, what is "lease" ? BackupTargetErrorKind.LeaseLost : BackupTargetErrorKind.Unreachable)
+        {
+            IsCarriedOut = what is not "late",
+            IsLate = what is "late",
+            WaitsForCancellation = what is "cancelled",
+        };
+
+        target.Fail(failure);
+        var close = BackupChainClose.CloseAsync(target, _chain, _time, cancellation.Token);
+
+        if (what is "cancelled")
+        {
+            await failure.CarriedOut.WaitAsync(TimeSpan.FromMinutes(1), Token);
+            await cancellation.CancelAsync();
+            await Should.ThrowAsync<OperationCanceledException>(() => close);
+        }
+        else
+        {
+            await ShouldFailAsync(failure.Kind, () => close);
+        }
+
+        if (what is not "late")
+            ShouldBeClosedAt(target, _now);
+
+        (await CloseAsync(target)).ShouldBeTrue();
+        ShouldBeClosedAt(target, _now);
+    }
+
+    // Nothing is known of a chain while its target is away, so the answer is not that there is none.
+    [TestMethod]
+    public async Task Close_OnATargetThatIsMissing_Fails()
+    {
+        var target = NewTarget();
+        target.IsMissing = true;
+
+        await ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => CloseAsync(target));
+        await ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => ListAsync(target));
+    }
+
     // --- Changes in between ---
 
     // Also what a target answers with a conflict whose provider sent the commit again after it had been carried out.
@@ -194,13 +245,17 @@ public sealed class BackupChainCloseTests
     // --- The wait for the lease ---
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task CloseWaitingForLease_OfAWriterThatEnded_WaitsForItsLease_AndCloses(bool isS3)
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public async Task CloseWaitingForLease_OfAWriterThatEnded_WaitsForItsLease_AndCloses(bool isS3, bool watchesLease)
     {
         await using BackupTargetTestHost host = isS3
             ? new S3BackupTargetTestHost(new FakeS3Service())
-            : new FakeBackupTargetTestHost(new FakeBackupTarget(Random.Shared.Next(), _time) { LeasePeriod = TimeSpan.FromMinutes(1) }, _time);
+            : new FakeBackupTargetTestHost(new FakeBackupTarget(Random.Shared.Next(), _time)
+            {
+                LeasePeriod = TimeSpan.FromMinutes(1), WatchesLease = watchesLease,
+            }, _time);
 
         var time = host is S3BackupTargetTestHost s3 ? s3.Time : _time;
         var target = host.GetTarget();

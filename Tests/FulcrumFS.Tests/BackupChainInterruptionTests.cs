@@ -20,6 +20,8 @@ public sealed class BackupChainInterruptionTests
     [DataRow("lease")]
     [DataRow("unreachable")]
     [DataRow("lost answer")]
+    [DataRow("late")]
+    [DataRow("lease afterwards")]
     [DataRow("space")]
     public async Task ApplyThatEndsAtAnyOfItsCalls_IsGoneOnWithToTheSameEnd(string what)
     {
@@ -85,8 +87,8 @@ public sealed class BackupChainInterruptionTests
             h.TempEntries.ShouldBeEmpty(at);
         }
 
-        // A target can only be out of space where something is written.
-        interrupted.ShouldBeGreaterThan(what is "space" ? count / 4 : count - 3);
+        // A target can only be out of space where something is written, and only what is written can be carried out before the lease is found to be lost.
+        interrupted.ShouldBeGreaterThan(what is "space" or "lease afterwards" ? count / 4 : count - 3);
     }
 
     // Two ends one after another, the second in what the pass after the first one does.
@@ -100,14 +102,20 @@ public sealed class BackupChainInterruptionTests
         await h.ApplyAllAsync();
         string expected = await h.DescribeChainAsync();
 
-        string[] kinds = ["crash", "lease", "unreachable", "lost answer", "space"];
+        string[] kinds = ["crash", "lease", "unreachable", "lost answer", "late", "lease afterwards", "space"];
 
-        for (int seed = 1; seed <= 25; seed++)
+        for (int seed = 1; seed <= 30; seed++)
         {
             var random = new Random(seed);
             bool repeatsPuts = seed % 2 is 0;
             int pageLength = 1 + (seed % 3);
-            await h.MakeBaseAsync(new FakeBackupTarget(seed) { RepeatsPuts = repeatsPuts, PageLength = pageLength });
+
+            // Some of them hold the apply to what the remote backup service allows.
+            await h.MakeBaseAsync(new FakeBackupTarget(seed)
+            {
+                RepeatsPuts = repeatsPuts, PageLength = pageLength, YieldsCalls = seed % 4 is 0, IsWriteOnce = seed % 3 is 0,
+            });
+
             await h.OpenOwnerAsync();
             var ends = new List<string>();
 
@@ -135,7 +143,101 @@ public sealed class BackupChainInterruptionTests
             string because = $"seed {seed}: {string.Join("; ", ends)}";
             await h.ShouldSucceedAsync(because: because);
             (await h.DescribeChainAsync()).ShouldBe(expected, because);
+            h.Fake.RefusedCalls.ShouldBeEmpty(because);
         }
+    }
+
+    // The deletion of a marker whose answer says that nobody knows what became of it: the marker is there, is gone, or goes later.
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    public async Task KeyWhoseDeletionHasAnUnknownOutcome_FailsThePass_AndIsDeletedByTheNextOne(bool isCarriedOut, bool isLate)
+    {
+        await using var h = await CreateAsync();
+        Arrange(h);
+        await h.MakeBaseAsync();
+
+        h.Fake.Fail(new(FakeBackupOperation.DeleteKey, BackupTargetErrorKind.Unreachable)
+        {
+            Key = BackupChainLayout.GetIndeterminateKey(File(4)), IsCarriedOut = isCarriedOut, IsLate = isLate,
+        });
+
+        await h.OpenOwnerAsync();
+        (await h.ShouldStopAsync(BackupTargetState.Failed)).ShouldBeOfType<BackupTargetException>().Kind.ShouldBe(BackupTargetErrorKind.Unreachable);
+        (await h.ReadInfoAsync()).AsOf.ShouldBe(Reference(2));
+
+        await h.ShouldSucceedAsync();
+        MarkersOf(await h.ReadChainAsync()).ShouldBe([File(8)]);
+    }
+
+    // A session that ends when a commit has just been carried out: the pass is cancelled and does not get to know of it.
+    [TestMethod]
+    [DataRow("backups/0000000002.plan")]
+    [DataRow("backups/0000000002.manifest")]
+    [DataRow("chain.info")]
+    public async Task PassThatIsCancelledAfterACommitWasCarriedOut_IsGoneOnWithToTheSameEnd(string key)
+    {
+        await using var h = await CreateAsync();
+        Arrange(h);
+        await h.MakeBaseAsync(new FakeBackupTarget(0));
+        await h.ApplyAllAsync();
+        string expected = await h.DescribeChainAsync();
+
+        await h.MakeBaseAsync(new FakeBackupTarget(1));
+        await h.OpenOwnerAsync();
+
+        var failure = new FakeBackupFailure(FakeBackupOperation.Commit, BackupTargetErrorKind.Unreachable)
+        {
+            Key = key, IsCarriedOut = true, WaitsForCancellation = true,
+        };
+
+        h.Fake.Fail(failure);
+        h.CompleteRun(3);
+        await failure.CarriedOut.WaitAsync(RepoOwnerTestHarness.Timeout, TestContext.CancellationToken);
+        await h.Owner.DisposeAsync();
+
+        h.ReadCursor().AsOf.ShouldBe(Reference(1));
+        await h.OpenOwnerAsync();
+
+        // The cancelled pass gives the chain up in its own time.
+        while ((await h.PassAsync()).Failure is BackupTargetException { Kind: BackupTargetErrorKind.LeaseHeld })
+            await Task.Delay(10, TestContext.CancellationToken);
+
+        h.Status.State.ShouldBe(BackupTargetState.UpToDate, $"{h.Status.Failure}");
+        (await h.DescribeChainAsync()).ShouldBe(expected);
+    }
+
+    // After the end of a process nobody can tell at first that its lease is abandoned. The runs until then are refused, and the one after a period goes on.
+    [TestMethod]
+    public async Task ApplyAfterACrash_OnATargetWhoseLeaseHasToBeWatched_GoesOnAfterAPeriod()
+    {
+        await using var h = await CreateAsync();
+        Arrange(h);
+        await h.MakeBaseAsync(new FakeBackupTarget(1, h.Repo.Time) { LeasePeriod = TimeSpan.FromMinutes(1), WatchesLease = true });
+
+        h.Fake.Calling = call =>
+        {
+            if (call is { Operation: FakeBackupOperation.Commit, Key: "backups/0000000002.manifest" })
+                h.Fake.CrashWriter(h.Address);
+
+            return Task.CompletedTask;
+        };
+
+        await h.OpenOwnerAsync();
+        (await h.ShouldStopAsync(BackupTargetState.Failed)).ShouldBeOfType<FakeBackupCrashException>();
+        h.Fake.Calling = null;
+
+        // The period begins with the first refusal and not with the crash.
+        h.Repo.Time.Advance(TimeSpan.FromHours(1));
+
+        for (int i = 0; i < 2; i++)
+        {
+            (await h.ShouldStopAsync(BackupTargetState.Failed)).ShouldBeOfType<BackupTargetException>().Kind.ShouldBe(BackupTargetErrorKind.LeaseHeld);
+            h.Repo.Time.Advance(TimeSpan.FromSeconds(30));
+        }
+
+        await h.ShouldSucceedAsync();
     }
 
     // On the file system, where a process can end anywhere: the writer is stopped by a source file that cannot be opened, at each file in turn, and what it had
@@ -236,8 +338,14 @@ public sealed class BackupChainInterruptionTests
                     h.Fake.Fail(new(call.Operation, BackupTargetErrorKind.OutOfSpace));
 
                 break;
+            case "lease afterwards":
+                if (call.Operation is FakeBackupOperation.Put or FakeBackupOperation.Flush or FakeBackupOperation.Commit or FakeBackupOperation.Delete)
+                    h.Fake.Fail(new(call.Operation, BackupTargetErrorKind.LeaseLost) { IsCarriedOut = true });
+
+                break;
             default:
-                h.Fake.Fail(new(call.Operation, BackupTargetErrorKind.Unreachable) { IsCarriedOut = what is "lost answer" });
+                bool isLate = what is "late" && call.Operation is FakeBackupOperation.Put or FakeBackupOperation.Commit or FakeBackupOperation.Delete;
+                h.Fake.Fail(new(call.Operation, BackupTargetErrorKind.Unreachable) { IsCarriedOut = what is "lost answer", IsLate = isLate });
                 break;
         }
     }

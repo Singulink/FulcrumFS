@@ -2,6 +2,9 @@
   <PropertyGroup>
     <RootNamespace>FulcrumFS</RootNamespace>
     <TargetFramework>net10.0</TargetFramework>
+
+    <!-- That of the packages: a backup target cannot be created if its assembly has another one, and the tests have targets of their own. -->
+    <Version>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\..\Source\Directory.Build.props')), '(?&lt;=&lt;Version&gt;)[^&lt;]+'))</Version>
   </PropertyGroup>
 
   <ItemGroup>

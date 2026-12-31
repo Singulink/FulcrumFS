@@ -177,6 +177,10 @@ public sealed class FakeBackupTargetTests
         Should.Throw<ArgumentException>(() => target.Fail(new(FakeBackupOperation.Put, BackupTargetErrorKind.Conflict)));
         Should.Throw<ArgumentException>(() => target.Fail(new(FakeBackupOperation.Commit, BackupTargetErrorKind.LeaseHeld)));
         Should.Throw<ArgumentException>(() => target.Fail(new(FakeBackupOperation.Commit, BackupTargetErrorKind.Conflict) { IsCarriedOut = true }));
+        Should.Throw<ArgumentException>(() => target.Fail(new(FakeBackupOperation.Put, BackupTargetErrorKind.AccessDenied) { IsCarriedOut = true }));
+        Should.Throw<ArgumentException>(() => target.Fail(new(FakeBackupOperation.Put, BackupTargetErrorKind.AccessDenied) { IsLate = true }));
+        Should.Throw<ArgumentException>(() => target.Fail(new(FakeBackupOperation.Flush, BackupTargetErrorKind.Unreachable) { IsLate = true }));
+        Should.Throw<ArgumentException>(() => target.Fail(new(FakeBackupOperation.Put, BackupTargetErrorKind.Unreachable) { WaitsForCancellation = true }));
     }
 
     [TestMethod]
@@ -241,6 +245,220 @@ public sealed class FakeBackupTargetTests
         {
             target.Fail(new(operation, BackupTargetErrorKind.Unreachable) { IsCarriedOut = isCarriedOut });
         }
+    }
+
+    // The request of a writer that is still alive arrives when it likes: before or after a newer one for the same key, but never after a flush.
+    [TestMethod]
+    public async Task LateRequest_ComesBeforeOrAfterNewerOnes_AndNeverAfterAFlush()
+    {
+        var puts = new HashSet<byte>();
+        var commits = new HashSet<string>();
+
+        for (int seed = 0; seed < 50; seed++)
+        {
+            var target = new FakeBackupTarget(seed);
+            await using var writer = await CreateChainAsync(target);
+
+            target.Fail(new(FakeBackupOperation.Put, BackupTargetErrorKind.Unreachable) { IsLate = true });
+            await ShouldFailAsync(BackupTargetErrorKind.Unreachable, async () => await writer.PutAsync(_keys[0], Content(1), Token));
+            await writer.PutAsync(_keys[0], Content(2), Token);
+            await writer.FlushAsync(Token);
+            puts.Add(target.GetObjects(_chain)[_keys[0]][0]);
+
+            // Whoever reads a commit back can find nothing, and then finds it in the way when the commit is made again, which flushes first.
+            target.Fail(new(FakeBackupOperation.Commit, BackupTargetErrorKind.Unreachable) { IsLate = true });
+            await ShouldFailAsync(
+                BackupTargetErrorKind.Unreachable, async () => await writer.CommitAsync(PlanKey, Content(7), BackupCondition.MustNotExist, Token));
+            commits.Add(await writer.TryGetInfoAsync(PlanKey, Token) is null ? "not there" : "there");
+            await ShouldFailAsync(
+                BackupTargetErrorKind.Conflict, async () => await writer.CommitAsync(PlanKey, Content(8), BackupCondition.MustNotExist, Token));
+
+            // One that comes after another commit finds that its condition does not hold.
+            target.Fail(new(FakeBackupOperation.Commit, BackupTargetErrorKind.Unreachable) { IsLate = true });
+            string tag = (await writer.TryGetInfoAsync(PlanKey, Token)).ShouldNotBeNull().Tag!;
+            await ShouldFailAsync(
+                BackupTargetErrorKind.Unreachable, async () => await writer.CommitAsync(PlanKey, Content(9), BackupCondition.MustMatch(tag), Token));
+            target.SetObject(_chain, PlanKey, [10]);
+            await writer.FlushAsync(Token);
+            target.GetObjects(_chain)[PlanKey].ShouldBe([10]);
+
+            var before = target.GetObjects(_chain);
+            target.DeliverLateRequests();
+            target.GetObjects(_chain).ShouldBe(before);
+        }
+
+        puts.Order().ShouldBe([(byte)1, (byte)2]);
+        commits.Order().ShouldBe(["not there", "there"]);
+    }
+
+    // The lease can be lost while a call is under way that is carried out all the same.
+    [TestMethod]
+    public async Task LeaseLost_AfterACommitWasCarriedOut_LeavesItThere()
+    {
+        var target = new FakeBackupTarget(1);
+        await using var writer = await CreateChainAsync(target);
+        target.Fail(new(FakeBackupOperation.Commit, BackupTargetErrorKind.LeaseLost) { IsCarriedOut = true });
+
+        await ShouldFailAsync(BackupTargetErrorKind.LeaseLost, async () => await writer.CommitAsync(PlanKey, Content(7), BackupCondition.MustNotExist, Token));
+        writer.LeaseLost.IsCancellationRequested.ShouldBeTrue();
+        await ShouldFailAsync(BackupTargetErrorKind.LeaseLost, async () => await writer.FlushAsync(Token));
+
+        await using var next = await target.OpenWriterAsync(_chain, BackupChainOpenMode.Existing, Token);
+        (await next.TryGetInfoAsync(PlanKey, Token)).ShouldNotBeNull();
+    }
+
+    // The failure of one key among several says no more than that of a call: after an Unreachable the object is there, is gone, or goes later.
+    [TestMethod]
+    [DataRow("not carried out")]
+    [DataRow("carried out")]
+    [DataRow("late")]
+    public async Task Delete_OneKeyWhoseOutcomeIsNotKnown_MayBeGone(string what)
+    {
+        var target = new FakeBackupTarget(1) { Visibility = FakeBackupVisibility.AtOnce };
+        await using var writer = await CreateChainAsync(target);
+        await PutAllAsync(writer);
+        await writer.FlushAsync(Token);
+
+        target.Fail(new(FakeBackupOperation.DeleteKey, BackupTargetErrorKind.Unreachable)
+        {
+            Key = _keys[3], IsCarriedOut = what is "carried out", IsLate = what is "late",
+        });
+
+        (await writer.DeleteAsync(_keys[..5], Token)).ShouldHaveSingleItem().Key.ShouldBe(_keys[3]);
+        target.GetObjects(_chain).ContainsKey(_keys[3]).ShouldBe(what is not "carried out");
+        await writer.FlushAsync(Token);
+        target.GetObjects(_chain).ContainsKey(_keys[3]).ShouldBe(what is "not carried out");
+
+        (await writer.DeleteAsync(_keys[..5], Token)).ShouldBeEmpty();
+        await writer.FlushAsync(Token);
+        target.GetObjects(_chain).ContainsKey(_keys[3]).ShouldBeFalse();
+    }
+
+    [TestMethod]
+    public async Task Call_ThatWaitsForItsCancellation_EndsWithTheDisposeOfItsWriterToo()
+    {
+        var target = new FakeBackupTarget(1);
+        await using var writer = await CreateChainAsync(target);
+        var failure = new FakeBackupFailure(FakeBackupOperation.Commit, BackupTargetErrorKind.Unreachable) { IsCarriedOut = true, WaitsForCancellation = true };
+        target.Fail(failure);
+
+        var commit = writer.CommitAsync(PlanKey, Content(7), BackupCondition.MustNotExist, Token).AsTask();
+        await failure.CarriedOut.WaitAsync(TimeSpan.FromMinutes(1), Token);
+        commit.IsCompleted.ShouldBeFalse();
+        await writer.DisposeAsync();
+        await Should.ThrowAsync<ObjectDisposedException>(() => commit);
+        target.GetObjects(_chain)[PlanKey].ShouldBe([7]);
+    }
+
+    // --- The remote backup service ---
+
+    // The rules that it holds a client to (the plan's 10.10), one by one. What the service does itself is held to none.
+    [TestMethod]
+    public async Task WriteOnce_HoldsAClientToTheRules_AndTheServiceToNone()
+    {
+        string group = BackupChainLayout.GetGroupKey(BackupTestSupport.MakeFile(1, 1)) + "/";
+        string main = group + "$main.txt";
+        string manifest = BackupChainLayout.GetManifestKey(1);
+        string[] allowed = [group + "a.png", group + "b.$main.txt.alias", group + "a@1.del"];
+        string[] foreign = [group + "$other", group + "a.b.rebase", group + "$deleted", group + "x.alias"];
+
+        var target = new FakeBackupTarget(1) { IsWriteOnce = true, KeepsChecksums = true };
+
+        await using (var writer = await CreateChainAsync(target))
+        {
+            // Each kind of entry can be put, and replaced if it is no main file.
+            foreach (string key in (string[])[main, .. allowed, .. allowed])
+                await writer.PutAsync(key, Content(1), Token);
+
+            // Before and after its flush the main file stays as it is, and only the length and the checksum are looked at.
+            for (int i = 0; i < 2; i++)
+            {
+                await writer.PutAsync(main, Content(1), Token);
+                await writer.PutAsync(main, BackupContent.FromBytes([1], Crc32C.Compute([1])), Token);
+                await writer.PutAsync(main, Content(2), Token);
+                await ShouldFailAsync(
+                    BackupTargetErrorKind.Refused, async () => await writer.PutAsync(main, BackupContent.FromBytes([2], Crc32C.Compute([2])), Token));
+                await ShouldFailAsync(BackupTargetErrorKind.Refused, async () => await writer.PutAsync(main, BackupContent.FromBytes([1, 1]), Token));
+                await writer.FlushAsync(Token);
+            }
+
+            target.GetObjects(_chain)[main].ShouldBe([1]);
+
+            foreach (string key in foreign)
+                await ShouldFailAsync(BackupTargetErrorKind.Refused, async () => await writer.PutAsync(key, Content(1), Token));
+
+            // A manifest goes in once, and under one condition.
+            await writer.CommitAsync(manifest, Content(1), BackupCondition.MustNotExist, Token);
+            await ShouldFailAsync(
+                BackupTargetErrorKind.Conflict, async () => await writer.CommitAsync(manifest, Content(1), BackupCondition.MustNotExist, Token));
+            string tag = (await writer.TryGetInfoAsync(manifest, Token)).ShouldNotBeNull().Tag!;
+
+            foreach (var condition in (BackupCondition[])[BackupCondition.None, BackupCondition.MustMatch(tag)])
+                await ShouldFailAsync(BackupTargetErrorKind.Refused, async () => await writer.CommitAsync(manifest, Content(1), condition, Token));
+
+            // The plan is the client's own.
+            await writer.CommitAsync(PlanKey, Content(1), BackupCondition.MustNotExist, Token);
+            await writer.CommitAsync(PlanKey, Content(2), BackupCondition.None, Token);
+
+            foreach (string key in foreign)
+                target.SetObject(_chain, key, []);
+
+            var failures = await writer.DeleteAsync([main, manifest, PlanKey, .. allowed, .. foreign], Token);
+            failures.Select(f => f.Key).ShouldBe([main, manifest, .. foreign]);
+            failures.ShouldAllBe(f => f.Exception.Kind == BackupTargetErrorKind.Refused);
+            await writer.FlushAsync(Token);
+            target.GetObjects(_chain).Keys.ShouldBe([BackupChainLayout.ChainInfoFileKey, main, manifest, .. foreign], ignoreOrder: true);
+            await ShouldFailAsync(BackupTargetErrorKind.Refused, async () => await writer.DeleteChainAsync(Token));
+        }
+
+        // Every breach is noted, for a test that wants to know what its caller asks for.
+        target.RefusedCalls.Count(c => c.Operation is FakeBackupOperation.DeleteKey).ShouldBe(2 + foreign.Length);
+        target.RefusedCalls.Count(c => c.Operation is FakeBackupOperation.Put).ShouldBe(4 + foreign.Length);
+        target.RefusedCalls.Count(c => c.Operation is FakeBackupOperation.Commit).ShouldBe(2);
+        target.RefusedCalls.Count(c => c.Operation is FakeBackupOperation.DeleteChain).ShouldBe(1);
+
+        // A trim of the service, and its removal of the chain. Both hold the one lease.
+        await using (var service = await target.AsService.OpenWriterAsync(_chain, BackupChainOpenMode.Existing, Token))
+        {
+            await ShouldFailAsync(BackupTargetErrorKind.LeaseHeld, async () => await target.OpenWriterAsync(_chain, BackupChainOpenMode.Existing, Token));
+            await service.PutAsync(main, Content(3), Token);
+            await service.CommitAsync(manifest, Content(3), BackupCondition.None, Token);
+            (await service.DeleteAsync([main, manifest], Token)).ShouldBeEmpty();
+            await service.FlushAsync(Token);
+            target.GetObjects(_chain).Keys.ShouldBe([BackupChainLayout.ChainInfoFileKey, .. foreign], ignoreOrder: true);
+            await service.DeleteChainAsync(Token);
+        }
+
+        target.GetObjects(_chain).ShouldBeEmpty();
+    }
+
+    // --- Calls side by side ---
+
+    // Without the option a call is done when it returns, so that calls that a test makes at once come one after another.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task YieldsCalls_HasCallsRunSideBySide(bool yields)
+    {
+        var target = new FakeBackupTarget(1) { YieldsCalls = yields };
+        await using var writer = await CreateChainAsync(target);
+        var puts = new List<Task>();
+        int completed = 0;
+
+        for (int i = 0; i < 200; i++)
+        {
+            puts.Add(writer.PutAsync(GetKey((uint)i), Content(1), Token).AsTask());
+            completed += puts[^1].IsCompleted ? 1 : 0;
+        }
+
+        if (yields)
+            completed.ShouldBeLessThan(200);
+        else
+            completed.ShouldBe(200);
+
+        await Task.WhenAll(puts);
+        await writer.FlushAsync(Token);
+        target.GetObjects(_chain).Count.ShouldBe(201);
     }
 
     [TestMethod]
@@ -405,6 +623,41 @@ public sealed class FakeBackupTargetTests
             time.Advance(TimeSpan.FromSeconds(40));
             await (await target.OpenWriterAsync(_chain, BackupChainOpenMode.Existing, Token)).DisposeAsync();
         }
+
+        async Task<TimeSpan?> GetRetryAfterAsync()
+        {
+            var exception = await Should.ThrowAsync<BackupTargetException>(
+                async () => await target.OpenWriterAsync(_chain, BackupChainOpenMode.Existing, Token));
+            exception.Kind.ShouldBe(BackupTargetErrorKind.LeaseHeld);
+
+            return exception.RetryAfter;
+        }
+    }
+
+    // Where nobody can see that a writer has ended, whoever wants the lease has to watch it for a whole period first.
+    [TestMethod]
+    public async Task Lease_ThatHasToBeWatched_IsHeldForAPeriodFromTheFirstRefusal()
+    {
+        var time = new ManualTimeProvider(new DateTimeOffset(2026, 12, 30, 0, 0, 0, TimeSpan.Zero));
+        var target = new FakeBackupTarget(1, time) { LeasePeriod = TimeSpan.FromMinutes(1), WatchesLease = true };
+        await CreateChainAsync(target);
+        target.CrashWriter(_chain);
+
+        // However long ago it was.
+        time.Advance(TimeSpan.FromHours(1));
+        (await GetRetryAfterAsync()).ShouldBe(TimeSpan.FromMinutes(1));
+        time.Advance(TimeSpan.FromSeconds(50));
+        (await GetRetryAfterAsync()).ShouldBe(TimeSpan.FromSeconds(10));
+        time.Advance(TimeSpan.FromSeconds(10));
+        var writer = await target.OpenWriterAsync(_chain, BackupChainOpenMode.Existing, Token);
+
+        // One that was given up is had at once, and of one whose giving up failed it is known that nobody renews it.
+        await writer.DisposeAsync();
+        writer = await target.OpenWriterAsync(_chain, BackupChainOpenMode.Existing, Token);
+        target.Fail(new(FakeBackupOperation.GiveUp, BackupTargetErrorKind.Unreachable));
+        await writer.DisposeAsync();
+        time.Advance(TimeSpan.FromSeconds(50));
+        (await GetRetryAfterAsync()).ShouldBe(TimeSpan.FromSeconds(10));
 
         async Task<TimeSpan?> GetRetryAfterAsync()
         {

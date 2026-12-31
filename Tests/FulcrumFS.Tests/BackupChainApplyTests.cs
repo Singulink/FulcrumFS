@@ -427,6 +427,42 @@ public sealed class BackupChainApplyTests
         h.ReadCursor().AsOf.ShouldBe(Reference(3));
     }
 
+    // --- The remote backup service ---
+
+    // What an apply asks of a target that holds its clients to the rules of the plan's 10.10. Those of the rows that are marked are refused as long as the plan
+    // of a group replaces and removes main files, and removes names that are no entries of a group. The mark says which call it is.
+    [TestMethod]
+    [DataRow("nothing but variants", "$main.txt=main a.png=1", "$main.txt=main a.png=22", null)]
+    [DataRow("a main file that is there", "$main.txt=main", "$main.txt=main a.png=1", null)]
+    [DataRow("a main file of another length", "$main.txt=main", "$main.txt=longer", "Put $main.txt")]
+    [DataRow("a main file with another extension", "$main.txt=main", "$main.jpg=main", "DeleteKey $main.txt")]
+    [DataRow("one main file where the chain has two", "$main.jpg=11 $main.txt=main", "$main.txt=main", "DeleteKey $main.jpg")]
+    [DataRow("an alias that cannot be read", "$main.txt=main x.alias=", "$main.txt=main", "DeleteKey x.alias")]
+    [DataRow("a marker of format version 2", "$main.txt=main a.b.rebase=", "$main.txt=main", "DeleteKey a.b.rebase")]
+    [DataRow("a name that nobody knows", "$main.txt=main thumbs.db.x=", "$main.txt=main", "DeleteKey thumbs.db.x")]
+    public async Task WriteOnceTarget_IsAskedForNothingThatItRefuses(string what, string chain, string source, string? refusedYet)
+    {
+        await using var h = await CreateAsync();
+        var file = h.AddToBase(1, chain.Split(' '));
+        await h.MakeBaseAsync(new FakeBackupTarget(1) { IsWriteOnce = true });
+        h.SetGroup(file, RepoGroupPlace.Files, source.Split(' '));
+        h.Seal(ChangeSetLine.Added(file), ChangeSetLine.VariantChanged(file, "a"));
+        await h.OpenOwnerAsync();
+        var status = await h.PassAsync();
+
+        string[] refused = [.. h.Fake.RefusedCalls.Select(c => $"{c.Operation} {c.Key?.Split('/')[^1]}")];
+        refused.ShouldBeSubsetOf(refusedYet is null ? [] : [refusedYet], what);
+
+        await BackupTargetTestGap.RunAsync(
+            refusedYet is null ? null : $"The plan of a group asks for '{refusedYet}'. Its change is on a branch of its own.",
+            () =>
+            {
+                refused.ShouldBeEmpty();
+                status.State.ShouldBe(BackupTargetState.UpToDate, $"{status.Failure}");
+                return Task.CompletedTask;
+            });
+    }
+
     // --- What the status says of the chain ---
 
     [TestMethod]

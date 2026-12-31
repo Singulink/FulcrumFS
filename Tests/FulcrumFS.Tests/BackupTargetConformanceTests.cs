@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using FulcrumFS.Backup;
 using FulcrumFS.Utilities;
@@ -7,9 +8,9 @@ namespace FulcrumFS;
 // What every kind of backup target promises (the plan's 10.1; see BackupTarget, BackupChainReader and BackupChainWriter). A kind of target is supported when a
 // class that is derived from this one for it passes. The derived class gives a host, which makes a storage for each test (see BackupTargetTestHost).
 //
-// The tests ask for nothing that only some kinds of target can do. They put valid content where a target may look at it (chain.info), never replace or delete a
-// main file or a manifest, which a remote target refuses, and rely on no more than the contract: what is not flushed is never expected to be there or not to
-// be. Errors that have to be brought about from outside are for the tests of each kind (for the fake target: FakeBackupTargetTests).
+// The tests ask for nothing that only some kinds of target can do. They put valid content where a target may look at it (chain.info), replace or delete a main
+// file or a manifest only where they ask the host whether the target refuses that, and rely on no more than the contract: what is not flushed is never expected
+// to be there or not to be. Errors are brought about by the host, as far as it can.
 public abstract class BackupTargetConformanceTests
 {
     private static readonly BackupPolicy _policy = new(TimeSpan.FromDays(90), "target");
@@ -1200,6 +1201,968 @@ public abstract class BackupTargetConformanceTests
         (await ListChainsAsync(target, null)).ShouldBe([chain]);
     }
 
+    // --- What runs when a writer ends ---
+
+    [TestMethod]
+    public async Task Commit_MakesTheDeletionsBeforeItDurable_AsAFlushDoes()
+    {
+        await using var host = await CreateHostAsync();
+        SkipUnless(host.CanInterrupt, "interrupt a writer");
+
+        var chain = NewChain();
+        string[] keys = [.. NewVariantKeys(20)];
+
+        var writer = await CreateChainAsync(host.GetTarget(), chain);
+        await PutAllAsync(writer, keys, [1]);
+        await writer.FlushAsync(Token);
+
+        (await writer.DeleteAsync(keys, Token)).ShouldBeEmpty();
+        await writer.CommitAsync(BackupChainLayout.GetPlanKey(1), Content([1]), BackupCondition.MustNotExist, Token);
+        await EndAsync(host, chain, writer, interrupt: true);
+
+        await using var next = await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token);
+        (await ListAsync(next, "files/")).ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public async Task Replacement_ThatWasFlushedOrCommitted_IsDurable()
+    {
+        await using var host = await CreateHostAsync();
+        SkipUnless(host.CanInterrupt, "interrupt a writer");
+
+        var chain = NewChain();
+        string key = NewVariantKey();
+        string planKey = BackupChainLayout.GetPlanKey(1);
+
+        var writer = await CreateChainAsync(host.GetTarget(), chain);
+        await writer.PutAsync(key, Content([1]), Token);
+        await writer.CommitAsync(planKey, Content([1]), BackupCondition.MustNotExist, Token);
+
+        await writer.PutAsync(key, Content([2, 2]), Token);
+        await writer.FlushAsync(Token);
+        await writer.CommitAsync(planKey, Content([2, 2]), BackupCondition.None, Token);
+        byte[] info = ChainInfoBytes(chain);
+        string tag = (await writer.TryGetInfoAsync(BackupChainLayout.ChainInfoFileKey, Token)).ShouldNotBeNull().Tag.ShouldNotBeNull();
+        tag = await writer.CommitAsync(BackupChainLayout.ChainInfoFileKey, Content(info), BackupCondition.MustMatch(tag), Token);
+        await EndAsync(host, chain, writer, interrupt: true);
+
+        await using var next = await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token);
+        (await ReadAsync(next, key)).ShouldBe([2, 2]);
+        (await ReadAsync(next, planKey)).ShouldBe([2, 2]);
+        (await ReadAsync(next, BackupChainLayout.ChainInfoFileKey)).ShouldBe(info);
+        (await next.TryGetInfoAsync(BackupChainLayout.ChainInfoFileKey, Token)).ShouldNotBeNull().Tag.ShouldBe(tag);
+    }
+
+    [TestMethod]
+    public async Task Put_ThatRunsWhenItsWriterIsInterrupted_ShowsNothing()
+    {
+        await using var host = await CreateHostAsync();
+        SkipUnless(host.CanInterrupt, "interrupt a writer");
+
+        var chain = NewChain();
+        string[] keys = [NewVariantKey(), NewVariantKey()];
+        var writer = await CreateChainAsync(host.GetTarget(), chain);
+        await writer.PutAsync(keys[1], Content([1, 2, 3]), Token);
+        await writer.FlushAsync(Token);
+
+        var puts = await StartPutsAsync(host, writer, keys);
+        await host.InterruptAsync(chain, writer);
+        await puts.EndAsync();
+        await writer.DisposeAsync();
+        await host.WaitForAbandonedLeaseAsync(Token);
+
+        await using var next = await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token);
+        await ShouldBeAsBeforeAsync(next, keys);
+    }
+
+    [TestMethod]
+    public async Task Put_ThatRunsWhenItsWriterIsDisposed_Fails_AndIsNotSeenUnderTheNextWriter()
+    {
+        await using var host = await CreateHostAsync();
+        var chain = NewChain();
+        string[] keys = [NewVariantKey(), NewVariantKey()];
+        var writer = await CreateChainAsync(host.GetTarget(), chain);
+        await writer.PutAsync(keys[1], Content([1, 2, 3]), Token);
+        await writer.FlushAsync(Token);
+
+        var puts = await StartPutsAsync(host, writer, keys);
+        await writer.DisposeAsync();
+
+        // A target need not give the lease up while something may still be on its way to it.
+        await host.WaitForAbandonedLeaseAsync(Token);
+
+        await using var next = await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token);
+        (await puts.EndAsync()).ShouldAllBe(e => e is ObjectDisposedException);
+        await ShouldBeAsBeforeAsync(next, keys);
+    }
+
+    [TestMethod]
+    public async Task Put_ThatRunsWhenTheLeaseIsLost_IsNotSeenUnderTheNextWriter()
+    {
+        await using var host = await CreateHostAsync();
+        SkipUnless(host.CanTakeLeaseAway, "take a lease away");
+
+        var chain = NewChain();
+        string[] keys = [NewVariantKey(), NewVariantKey()];
+        await using var writer = await CreateChainAsync(host.GetTarget(), chain);
+        await writer.PutAsync(keys[1], Content([1, 2, 3]), Token);
+        await writer.FlushAsync(Token);
+
+        var puts = await StartPutsAsync(host, writer, keys);
+        await host.TakeLeaseAwayAsync(chain, writer);
+        await using var next = await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token);
+
+        // It can end before the target asks whether the lease is still held, but nobody can flush it any more.
+        (await puts.EndAsync()).ShouldAllBe(e => e == null || (e is BackupTargetException && ((BackupTargetException)e).Kind == BackupTargetErrorKind.LeaseLost));
+        await ShouldFailAsync(BackupTargetErrorKind.LeaseLost, async () => await writer.FlushAsync(Token));
+        await ShouldBeAsBeforeAsync(next, keys);
+    }
+
+    [TestMethod]
+    public async Task Dispose_OfAWriterThatLostItsLease_LeavesTheNextWriterItsOwn()
+    {
+        await using var host = await CreateHostAsync();
+        SkipUnless(host.CanTakeLeaseAway, "take a lease away");
+
+        var chain = NewChain();
+        var writer = await CreateChainAsync(host.GetTarget(), chain);
+        await host.TakeLeaseAwayAsync(chain, writer);
+        await using var next = await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token);
+
+        await writer.DisposeAsync();
+        await Should.ThrowAsync<ObjectDisposedException>(async () => await writer.FlushAsync(Token));
+
+        await ShouldFailAsync(
+            BackupTargetErrorKind.LeaseHeld, async () => await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token));
+        next.LeaseLost.IsCancellationRequested.ShouldBeFalse();
+        await next.PutAsync(NewVariantKey(), Content([1]), Token);
+        await next.FlushAsync(Token);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Lease_ThatSeveralWantAtOnce_HasOneHolder(bool isThere)
+    {
+        await using var host = await CreateHostAsync();
+
+        for (int run = 0; run < 5; run++)
+        {
+            var chain = NewChain();
+
+            if (isThere)
+                await (await CreateChainAsync(host.GetTarget(), chain)).DisposeAsync();
+
+            var writers = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => Task.Run(async () =>
+            {
+                try
+                {
+                    return await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.CreateIfMissing, Token);
+                }
+                catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.LeaseHeld)
+                {
+                    return null;
+                }
+            })));
+
+            await using var holder = writers.OfType<BackupChainWriter>().ShouldHaveSingleItem();
+
+            // Also while the chain has no chain.info yet.
+            await ShouldFailAsync(
+                BackupTargetErrorKind.LeaseHeld, async () => await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.CreateIfMissing, Token));
+            await holder.PutAsync(NewVariantKey(), Content([1]), Token);
+            await holder.FlushAsync(Token);
+        }
+    }
+
+    // --- What else is seen of a put or a commit ---
+
+    [TestMethod]
+    public async Task List_WhileAPutRuns_ShowsNothingOfIt_AndAfterItOnlyWhatCanBeRead()
+    {
+        await using var host = await CreateHostAsync();
+        var target = host.GetTarget();
+        var chain = NewChain();
+
+        await using var writer = await CreateChainAsync(target, chain);
+        await using var reader = await target.OpenReaderAsync(chain, Token);
+
+        for (int i = 0; i < 5; i++)
+        {
+            string[] keys = [NewVariantKey(), NewVariantKey()];
+            await writer.PutAsync(keys[1], Content([1, 2, 3]), Token);
+            await writer.FlushAsync(Token);
+
+            var puts = await StartPutsAsync(host, writer, keys);
+
+            foreach (var user in (BackupChainReader[])[writer, reader])
+                await ShouldBeAsBeforeAsync(user, keys);
+
+            (await puts.EndAsync()).ShouldAllBe(e => e == null);
+
+            // An apply goes by the lengths of a listing, so what is in it has to be there.
+            foreach (string key in keys)
+            {
+                await foreach (var info in reader.ListAsync(key, Token))
+                    (await ReadAsync(reader, key)).LongLength.ShouldBeOneOf(info.Length, puts.Length);
+            }
+
+            await writer.FlushAsync(Token);
+
+            foreach (string key in keys)
+                (await ReadAsync(reader, key)).LongLength.ShouldBe(puts.Length);
+        }
+    }
+
+    [TestMethod]
+    public async Task Content_ThatCannotBeOpened_ComesOutAsItIs_AndContentIsClosedAlways()
+    {
+        await using var host = await CreateHostAsync();
+        var chain = NewChain();
+        string key = NewVariantKey();
+        string planKey = BackupChainLayout.GetPlanKey(1);
+
+        await using var writer = await CreateChainAsync(host.GetTarget(), chain);
+
+        foreach (int length in (int[])[1, (2 * host.PartLength) + 1])
+        {
+            // An apply goes by the type of what its content throws.
+            var failure = new KeyNotFoundException("The source has gone.");
+            var missing = new BackupContent(length, null, _ => throw failure);
+            (await Should.ThrowAsync<KeyNotFoundException>(async () => await writer.PutAsync(key, missing, Token))).ShouldBeSameAs(failure);
+            (await Should.ThrowAsync<KeyNotFoundException>(async () => await writer.CommitAsync(planKey, missing, BackupCondition.None, Token)))
+                .ShouldBeSameAs(failure);
+
+            // It is no put, so nothing is left to flush.
+            await writer.DeleteAsync([key], Token);
+            (await ListAsync(writer, string.Empty)).ShouldBe([BackupChainLayout.ChainInfoFileKey]);
+        }
+
+        var streams = new List<MemoryStream>();
+        var content = new BackupContent(3, null, _ =>
+        {
+            streams.Add(new MemoryStream([1, 2, 3]));
+            return new(streams[^1]);
+        });
+
+        await writer.PutAsync(key, content, Token);
+        await writer.CommitAsync(planKey, content, BackupCondition.None, Token);
+        streams.Count.ShouldBeGreaterThanOrEqualTo(2);
+        streams.ShouldAllBe(s => !s.CanRead);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Commit_WhoseContentFails_OrThatIsCancelled_ShowsNothing_AndLeavesWhatWasThere(bool cancel)
+    {
+        await using var host = await CreateHostAsync();
+        var chain = NewChain();
+        string existingKey = BackupChainLayout.GetPlanKey(1);
+        string newKey = BackupChainLayout.GetPlanKey(2);
+
+        await using var writer = await CreateChainAsync(host.GetTarget(), chain);
+        await writer.CommitAsync(existingKey, Content([1, 2, 3]), BackupCondition.MustNotExist, Token);
+
+        foreach (string key in (string[])[newKey, existingKey])
+        {
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
+            var content = new BackupContent(host.PartLength * 2, null, _ => new(new BreakingStream(host.PartLength + 1, cancel ? cancellation : null)));
+            var commit = writer.CommitAsync(key, content, BackupCondition.None, cancellation.Token).AsTask();
+
+            if (cancel)
+                await Should.ThrowAsync<OperationCanceledException>(() => commit);
+            else
+                (await Should.ThrowAsync<IOException>(() => commit)).Message.ShouldBe(BreakingStream.FailureMessage);
+        }
+
+        await writer.FlushAsync(Token);
+        (await ListAsync(writer, string.Empty)).ShouldBe([existingKey, BackupChainLayout.ChainInfoFileKey]);
+        (await ReadAsync(writer, existingKey)).ShouldBe([1, 2, 3]);
+    }
+
+    [TestMethod]
+    public async Task Failure_OfOneCall_LosesNoneOfThePutsBeforeIt()
+    {
+        await using var host = await CreateHostAsync();
+        var chain = NewChain();
+        string planKey = BackupChainLayout.GetPlanKey(1);
+        string[] keys = [.. NewVariantKeys(10)];
+
+        await using var writer = await CreateChainAsync(host.GetTarget(), chain);
+        await writer.CommitAsync(planKey, Content([1]), BackupCondition.MustNotExist, Token);
+
+        await PutAllAsync(writer, keys[..5], [1]);
+        var wrong = new BackupContent(5, null, _ => new(new MemoryStream([1])));
+        await ShouldFailAsync(BackupTargetErrorKind.Mismatch, async () => await writer.PutAsync(NewVariantKey(), wrong, Token));
+        await writer.FlushAsync(Token);
+        (await ListAsync(writer, "files/")).ShouldBe(Sorted(keys[..5]));
+
+        await PutAllAsync(writer, keys[5..], [1]);
+        await ShouldFailAsync(
+            BackupTargetErrorKind.Conflict, async () => await writer.CommitAsync(planKey, Content([2]), BackupCondition.MustNotExist, Token));
+        await writer.FlushAsync(Token);
+        (await ListAsync(writer, "files/")).ShouldBe(Sorted(keys));
+    }
+
+    [TestMethod]
+    public async Task Commit_MustNotExist_OfAChainInfoThatIsThere_IsAConflict()
+    {
+        await using var host = await CreateHostAsync();
+        var target = host.GetTarget();
+        var chain = NewChain();
+        await (await CreateChainAsync(target, chain)).DisposeAsync();
+
+        // As two that create the same chain, one after the other.
+        await using var writer = await target.OpenWriterAsync(chain, BackupChainOpenMode.CreateIfMissing, Token);
+        byte[] before = await ReadAsync(writer, BackupChainLayout.ChainInfoFileKey);
+        await ShouldFailAsync(
+            BackupTargetErrorKind.Conflict,
+            async () => await writer.CommitAsync(BackupChainLayout.ChainInfoFileKey, ChainInfo(chain), BackupCondition.MustNotExist, Token));
+        (await ReadAsync(writer, BackupChainLayout.ChainInfoFileKey)).ShouldBe(before);
+    }
+
+    [TestMethod]
+    public async Task Read_FromAnOffset_SaysWhichObjectItIs()
+    {
+        await using var host = await CreateHostAsync();
+        var target = host.GetTarget();
+        var chain = NewChain();
+        string key = BackupChainLayout.GetPlanKey(1);
+        int length = (2 * host.PartLength) + 1;
+
+        await using var writer = await CreateChainAsync(target, chain);
+        string tag = await writer.CommitAsync(key, Content(RandomContent(length)), BackupCondition.MustNotExist, Token);
+        await using var reader = await target.OpenReaderAsync(chain, Token);
+
+        // Whoever goes on with a download that broke off compares these.
+        foreach (int offset in (int[])[0, 1, host.PartLength, length - 1, length])
+        {
+            await using var stream = await reader.OpenReadAsync(key, offset, Token);
+            stream.Info.Tag.ShouldBe(tag, $"offset {offset}");
+            stream.Info.Length.ShouldBe(length, $"offset {offset}");
+        }
+    }
+
+    [TestMethod]
+    public async Task DeleteChain_OfOneThatWasOnlyHalfCreated_LeavesNothing()
+    {
+        await using var host = await CreateHostAsync();
+        SkipUnless(host.RemovesChains, "remove a chain");
+
+        var target = host.GetTarget();
+        var chain = NewChain();
+
+        await using (var writer = await target.OpenWriterAsync(chain, BackupChainOpenMode.CreateIfMissing, Token))
+        {
+            await PutAllAsync(writer, [.. NewVariantKeys(5)], [1]);
+            await writer.FlushAsync(Token);
+        }
+
+        await using (var writer = await target.OpenWriterAsync(chain, BackupChainOpenMode.CreateIfMissing, Token))
+            await writer.DeleteChainAsync(Token);
+
+        await using var reader = await target.OpenReaderAsync(chain, Token);
+        (await ListAsync(reader, string.Empty)).ShouldBeEmpty();
+    }
+
+    // --- What a trim does ---
+
+    [TestMethod]
+    public async Task Delete_OfMainFilesAndManifests_IsMade_OrRefusedForThoseKeysAlone()
+    {
+        await using var host = await CreateHostAsync();
+        var chain = NewChain();
+        string mainKey = NewMainKey();
+        string variantKey = mainKey.Replace("$main.jpg", "thumb.jpg", StringComparison.Ordinal);
+        string otherMainKey = NewMainKey();
+        string manifestKey = BackupChainLayout.GetManifestKey(1);
+        string otherManifestKey = BackupChainLayout.GetManifestKey(2);
+        string[] allKeys = [mainKey, variantKey, otherMainKey, manifestKey, otherManifestKey, BackupChainLayout.ChainInfoFileKey];
+
+        await using var writer = await CreateChainAsync(host.GetTarget(), chain);
+        await PutAllAsync(writer, [mainKey, variantKey, otherMainKey], [1]);
+        await writer.CommitAsync(manifestKey, Content([1]), BackupCondition.MustNotExist, Token);
+        await writer.CommitAsync(otherManifestKey, Content([2]), BackupCondition.MustNotExist, Token);
+
+        // The groups first, and the manifest that names them after a flush.
+        ShouldBeAnswered(await writer.DeleteAsync([variantKey, mainKey], Token), mainKey);
+        await writer.FlushAsync(Token);
+        ShouldBeAnswered(await writer.DeleteAsync([manifestKey], Token), manifestKey);
+        await writer.FlushAsync(Token);
+
+        (await ListAsync(writer, string.Empty)).ShouldBe(Sorted([.. allKeys.Except(host.IsWriteOnce ? [variantKey] : [variantKey, mainKey, manifestKey])]));
+
+        // Made again after an interruption.
+        ShouldBeAnswered(await writer.DeleteAsync([mainKey, variantKey, manifestKey], Token), mainKey, manifestKey);
+        await writer.FlushAsync(Token);
+
+        void ShouldBeAnswered(IReadOnlyList<BackupDeleteFailure> failures, params string[] refusedKeys)
+        {
+            failures.Select(f => f.Key).ShouldBe(host.IsWriteOnce ? refusedKeys : [], ignoreOrder: true);
+            failures.ShouldAllBe(f => f.Exception.Kind == BackupTargetErrorKind.Refused);
+        }
+    }
+
+    [TestMethod]
+    public async Task Replacement_OfAMainFileOrAManifest_IsMadeOrRefused_AndTheSameContentIsPutAgain()
+    {
+        await using var host = await CreateHostAsync();
+        var chain = NewChain();
+        string mainKey = NewMainKey();
+        string manifestKey = BackupChainLayout.GetManifestKey(1);
+
+        await using var writer = await CreateChainAsync(host.GetTarget(), chain);
+        await writer.PutAsync(mainKey, Content([1, 2, 3]), Token);
+        await writer.CommitAsync(manifestKey, Content([1, 2, 3]), BackupCondition.MustNotExist, Token);
+
+        // As after an answer that was lost.
+        await writer.PutAsync(mainKey, Content([1, 2, 3]), Token);
+        await writer.FlushAsync(Token);
+        (await ReadAsync(writer, mainKey)).ShouldBe([1, 2, 3]);
+
+        if (host.IsWriteOnce)
+        {
+            await ShouldFailAsync(BackupTargetErrorKind.Refused, async () => await writer.PutAsync(mainKey, Content([4]), Token));
+            await ShouldFailAsync(
+                BackupTargetErrorKind.Refused, async () => await writer.CommitAsync(manifestKey, Content([4]), BackupCondition.None, Token));
+        }
+        else
+        {
+            await writer.PutAsync(mainKey, Content([4]), Token);
+            await writer.CommitAsync(manifestKey, Content([4]), BackupCondition.None, Token);
+        }
+
+        await ShouldFailAsync(
+            BackupTargetErrorKind.Conflict, async () => await writer.CommitAsync(manifestKey, Content([5]), BackupCondition.MustNotExist, Token));
+
+        // Nothing was put that a flush would have to come before.
+        await writer.DeleteAsync([NewVariantKey()], Token);
+        await writer.FlushAsync(Token);
+        (await ReadAsync(writer, mainKey)).ShouldBe(host.IsWriteOnce ? [1, 2, 3] : [4]);
+        (await ReadAsync(writer, manifestKey)).ShouldBe(host.IsWriteOnce ? [1, 2, 3] : [4]);
+    }
+
+    [TestMethod]
+    public async Task TrimsItself_IsSaidByEveryTargetOfTheStorage_AndOneThatDoesLeavesNoTrimToItsCallers()
+    {
+        await using var host = await CreateHostAsync();
+
+        for (int i = 0; i < 3; i++)
+            host.GetTarget().TrimsItself.ShouldBe(host.TrimsItself);
+
+        // A run makes no trim on such a target, so a caller that could make one would only be somebody who should not. The tests of the two say what is refused.
+        (host.IsWriteOnce, host.RemovesChains).ShouldBe((host.TrimsItself, !host.TrimsItself));
+    }
+
+    // --- How long a lease is held ---
+
+    [TestMethod]
+    public async Task LeaseHeld_SaysHowLongToWait_IfTheLeaseRunsForAPeriod()
+    {
+        await using var host = await CreateHostAsync();
+        var chain = NewChain();
+        await using var writer = await CreateChainAsync(host.GetTarget(), chain);
+
+        // Whoever has no next time waits for that long, and does not without it.
+        for (int i = 0; i < 2; i++)
+            ShouldSayHowLong(host, await GetLeaseHeldAsync(host, chain));
+    }
+
+    [TestMethod]
+    public async Task Lease_OfAWriterThatWasInterrupted_IsHeldUntilItsPeriodEnds()
+    {
+        await using var host = await CreateHostAsync();
+        SkipUnless(host.CanInterrupt, "interrupt a writer");
+        SkipUnless(host, BackupTargetTestAbility.MoveTheClockOfTheLease);
+
+        var chain = NewChain();
+        var writer = await CreateChainAsync(host.GetTarget(), chain);
+        await host.InterruptAsync(chain, writer);
+
+        // The period may begin only now, for a target that has to see that the lease does not change any more.
+        var held = await GetLeaseHeldAsync(host, chain);
+        ShouldSayHowLong(host, held);
+
+        host.Advance(held.RetryAfter!.Value - TimeSpan.FromSeconds(2));
+        held = await GetLeaseHeldAsync(host, chain);
+        held.RetryAfter.ShouldNotBeNull().ShouldBeInRange(TimeSpan.FromTicks(1), TimeSpan.FromSeconds(2));
+        host.Advance(TimeSpan.FromSeconds(1));
+        await GetLeaseHeldAsync(host, chain);
+
+        // What it was told is enough.
+        host.Advance(TimeSpan.FromSeconds(1));
+        await using var next = await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token);
+    }
+
+    [TestMethod]
+    public async Task Open_OfAnExistingChainThatIsHeldAndHasNoChainInfo_IsNotFound()
+    {
+        await using var host = await CreateHostAsync();
+        var chain = NewChain();
+
+        // Whoever opens an existing chain has seen its chain.info before, so it is gone, and no wait for the holder brings it back.
+        await using var writer = await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.CreateIfMissing, Token);
+        await ShouldFailAsync(
+            BackupTargetErrorKind.NotFound, async () => await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token));
+        await ShouldFailAsync(
+            BackupTargetErrorKind.LeaseHeld, async () => await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.CreateIfMissing, Token));
+
+        await writer.CommitAsync(BackupChainLayout.ChainInfoFileKey, ChainInfo(chain), BackupCondition.MustNotExist, Token);
+        await GetLeaseHeldAsync(host, chain);
+    }
+
+    // --- Errors ---
+
+    [TestMethod]
+    [DataRow(nameof(BackupTargetTestCall.Read))]
+    [DataRow(nameof(BackupTargetTestCall.Put))]
+    [DataRow(nameof(BackupTargetTestCall.Flush))]
+    [DataRow(nameof(BackupTargetTestCall.Commit))]
+    [DataRow(nameof(BackupTargetTestCall.Delete))]
+    public async Task Call_ThatFailsBeforeItsEffect_HasTheKindOfItsFailure_AndHasChangedNothing(string callName)
+    {
+        await using var host = await CreateHostAsync();
+        var call = Enum.Parse<BackupTargetTestCall>(callName);
+
+        // The others have tests of their own.
+        BackupTargetErrorKind[] kinds = [.. Enum.GetValues<BackupTargetErrorKind>().Where(k => k is not (BackupTargetErrorKind.NotFound or
+            BackupTargetErrorKind.Conflict or BackupTargetErrorKind.LeaseHeld or BackupTargetErrorKind.LeaseLost) && host.CanFail(call, k)),];
+
+        if (kinds.Length is 0)
+            SkipUnless(host, BackupTargetTestAbility.Fail);
+
+        kinds.ShouldNotBeEmpty();
+
+        foreach (var kind in kinds)
+        {
+            var chain = NewChain();
+            string group = BackupChainLayout.GetGroupKey(FileId.CreateSecure().Guid);
+            string key = group + "/a.jpg";
+            string newKey = group + "/b.jpg";
+            string planKey = BackupChainLayout.GetPlanKey(1);
+            string newPlanKey = BackupChainLayout.GetPlanKey(2);
+
+            var writer = await CreateChainAsync(host.GetTarget(), chain);
+            await writer.PutAsync(key, Content([1]), Token);
+            string tag = await writer.CommitAsync(planKey, Content([1]), BackupCondition.MustNotExist, Token);
+
+            if (call is BackupTargetTestCall.Flush)
+                await writer.PutAsync(newKey, Content([2, 2]), Token);
+
+            // An error of the target that leaves the outcome open says nothing here of what is there.
+            bool isKnown = kind is not BackupTargetErrorKind.Unreachable;
+
+            switch (call)
+            {
+                case BackupTargetTestCall.Read:
+                    await FailAsync(key, async () => await writer.OpenReadAsync(key, 0, Token));
+                    break;
+
+                case BackupTargetTestCall.Put:
+                    await FailAsync(newKey, async () => await writer.PutAsync(newKey, Content([2, 2]), Token));
+                    await FailAsync(key, async () => await writer.PutAsync(key, Content([2, 2]), Token));
+
+                    // A put that was not made leaves nothing to be flushed.
+                    if (isKnown)
+                        await writer.DeleteAsync([], Token);
+
+                    break;
+
+                case BackupTargetTestCall.Flush:
+                    await FailAsync(newKey, async () => await writer.FlushAsync(Token));
+                    break;
+
+                case BackupTargetTestCall.Commit:
+                    await FailAsync(newPlanKey, async () => await writer.CommitAsync(newPlanKey, Content([2, 2]), BackupCondition.MustNotExist, Token));
+                    await FailAsync(planKey, async () => await writer.CommitAsync(planKey, Content([2, 2]), BackupCondition.MustMatch(tag), Token));
+                    break;
+
+                case BackupTargetTestCall.Delete:
+                    await FailAsync(key, async () => await writer.DeleteAsync([key], Token));
+                    break;
+            }
+
+            // The same writer goes on, or the next one if a flush has ended it.
+            if (!await TryFlushAsync(host, writer))
+            {
+                await writer.DisposeAsync();
+                writer = await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token);
+                await writer.PutAsync(newKey, Content([2, 2]), Token);
+                await writer.FlushAsync(Token);
+            }
+
+            if (isKnown)
+            {
+                (await ReadAsync(writer, key)).ShouldBe([1], $"{kind}");
+                (await ReadAsync(writer, planKey)).ShouldBe([1], $"{kind}");
+                (await writer.TryGetInfoAsync(newPlanKey, Token)).ShouldBeNull($"{kind}");
+                (await writer.TryGetInfoAsync(newKey, Token) is not null).ShouldBe(call is BackupTargetTestCall.Flush, $"{kind}");
+
+                // Made again, it is made.
+                await writer.PutAsync(key, Content([3]), Token);
+                await writer.CommitAsync(newPlanKey, Content([3]), BackupCondition.MustNotExist, Token);
+                (await writer.DeleteAsync([newKey], Token)).ShouldBeEmpty();
+                await writer.FlushAsync(Token);
+                (await ListAsync(writer, string.Empty)).ShouldBe(Sorted(key, planKey, newPlanKey, BackupChainLayout.ChainInfoFileKey));
+            }
+
+            await writer.DisposeAsync();
+
+            async Task FailAsync(string failingKey, Func<Task> action)
+            {
+                using (host.Fail(chain, call, failingKey, kind))
+                    await ShouldFailAsync(kind, action);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task Delete_OneKeyAmongManyThatFails_IsReturnedAlone_AndTheOthersAreGone()
+    {
+        await using var host = await CreateHostAsync();
+        SkipUnless(host, BackupTargetTestAbility.FailDeletionOfKey);
+
+        var chain = NewChain();
+        string[] keys = [.. NewVariantKeys(25)];
+        await using var writer = await CreateChainAsync(host.GetTarget(), chain);
+        await PutAllAsync(writer, keys, [1]);
+        await writer.FlushAsync(Token);
+
+        using (host.FailDeletionOfKey(chain, keys[7]))
+        {
+            // Missing ones among them, which are no failures.
+            (await writer.DeleteAsync([.. keys, .. NewVariantKeys(3)], Token)).ShouldHaveSingleItem().Key.ShouldBe(keys[7]);
+            await writer.FlushAsync(Token);
+        }
+
+        (await ListAsync(writer, "files/")).ShouldBe([keys[7]]);
+        (await writer.DeleteAsync(keys, Token)).ShouldBeEmpty();
+        await writer.FlushAsync(Token);
+        (await ListAsync(writer, "files/")).ShouldBeEmpty();
+    }
+
+    // --- Calls whose outcome is not known ---
+
+    [TestMethod]
+    [DynamicData(nameof(LostAnswers))]
+    public async Task Call_WhoseAnswerIsLost_IsSettledByItsCaller(string callName, string outcomeName)
+    {
+        await using var host = await CreateHostAsync();
+        var call = Enum.Parse<BackupTargetTestCall>(callName);
+        SkipUnless(host, BackupTargetTestAbility.LoseAnswer);
+        SkipUnless(call is not BackupTargetTestCall.Flush || host.CanFail(call, BackupTargetErrorKind.Unreachable), "lose the answer of a flush");
+
+        var chain = NewChain();
+        string key = GetKeyOf(call);
+        await using var writer = await CreateChainAsync(host.GetTarget(), chain);
+        await PrepareAsync(writer, call, key);
+
+        using (host.LoseAnswer(chain, call, key, Enum.Parse<BackupTargetTestOutcome>(outcomeName)))
+        {
+            // A target can also find out by itself what became of the call.
+            try
+            {
+                await MakeAsync(writer, call, key, Token);
+            }
+            catch (BackupTargetException ex)
+            {
+                ex.Kind.ShouldBe(BackupTargetErrorKind.Unreachable);
+            }
+        }
+
+        await ShouldBeSettledAsync(host, writer, call, key);
+    }
+
+    // By then the target has carried the call out, and nobody hears of it.
+    [TestMethod]
+    [DataRow(nameof(BackupTargetTestCall.Put))]
+    [DataRow(nameof(BackupTargetTestCall.Commit))]
+    [DataRow(nameof(BackupTargetTestCall.Delete))]
+    public async Task Call_ThatIsCancelledAfterItsEffect_IsSettledByItsCaller(string callName)
+    {
+        await using var host = await CreateHostAsync();
+        var call = Enum.Parse<BackupTargetTestCall>(callName);
+        SkipUnless(host, BackupTargetTestAbility.HoldAnswer);
+
+        var chain = NewChain();
+        string key = GetKeyOf(call);
+        await using var writer = await CreateChainAsync(host.GetTarget(), chain);
+        await PrepareAsync(writer, call, key);
+
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var carriedOut = host.HoldAnswer(chain, call, key);
+        var made = MakeAsync(writer, call, key, cancellation.Token);
+        await carriedOut.WaitAsync(TimeSpan.FromMinutes(1), Token);
+        made.IsCompleted.ShouldBeFalse();
+        await cancellation.CancelAsync();
+        await Should.ThrowAsync<OperationCanceledException>(() => made);
+
+        await ShouldBeSettledAsync(host, writer, call, key);
+    }
+
+    // What an apply rests on when it ends a stage with a flush: what it sends after that is not undone by anything that it has sent before.
+    [TestMethod]
+    [DataRow(nameof(BackupTargetTestCall.Put))]
+    [DataRow(nameof(BackupTargetTestCall.Commit))]
+    [DataRow(nameof(BackupTargetTestCall.Delete))]
+    public async Task Flush_LeavesNothingOnItsWay_ThatWasSentBeforeIt(string callName)
+    {
+        await using var host = await CreateHostAsync();
+        var call = Enum.Parse<BackupTargetTestCall>(callName);
+        SkipUnless(host, BackupTargetTestAbility.LoseAnswer);
+
+        for (int i = 0; i < 5; i++)
+        {
+            var chain = NewChain();
+            string key = GetKeyOf(call);
+            await using var writer = await CreateChainAsync(host.GetTarget(), chain);
+            await PrepareAsync(writer, call, key);
+
+            using (host.LoseAnswer(chain, call, key, BackupTargetTestOutcome.Late))
+            {
+                try
+                {
+                    await MakeAsync(writer, call, key, Token);
+                }
+                catch (BackupTargetException ex)
+                {
+                    ex.Kind.ShouldBe(BackupTargetErrorKind.Unreachable);
+                }
+            }
+
+            await host.WaitAsync(writer.FlushAsync(Token).AsTask());
+
+            // Whatever became of it is so for good.
+            byte[]? before = await TryReadAsync(writer, key);
+            host.DeliverLateRequests();
+            byte[]? after = await TryReadAsync(writer, key);
+            (after is null).ShouldBe(before is null);
+            after?.ShouldBe(before!);
+
+            // And this comes after it.
+            if (call is BackupTargetTestCall.Commit)
+                await writer.CommitAsync(key, Content([9]), BackupCondition.None, Token);
+            else
+                await writer.PutAsync(key, Content([9]), Token);
+
+            await writer.FlushAsync(Token);
+            host.DeliverLateRequests();
+            await writer.FlushAsync(Token);
+            (await ReadAsync(writer, key)).ShouldBe([9]);
+        }
+    }
+
+    // --- Content that ends early ---
+
+    [TestMethod]
+    public async Task Content_ThatBreaksOff_IsAFailureOfTheTarget_AndIsGoneOnWithAtItsOffset()
+    {
+        await using var host = await CreateHostAsync();
+        SkipUnless(host, BackupTargetTestAbility.OpenBreaking);
+
+        var chain = NewChain();
+        string key = BackupChainLayout.GetPlanKey(1);
+        byte[] content = RandomContent(host.PartLength);
+        await using var writer = await CreateChainAsync(host.GetTarget(), chain);
+        await writer.CommitAsync(key, Content(content), BackupCondition.MustNotExist, Token);
+        await using var reader = await host.GetTarget().OpenReaderAsync(chain, Token);
+
+        var read = new MemoryStream();
+        BackupObjectInfo info;
+
+        // It does not look like the end of the content.
+        await using (var stream = await host.OpenBreakingAsync(chain, reader, key, Token))
+        {
+            info = stream.Info;
+            await ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => stream.Content.CopyToAsync(read, Token));
+        }
+
+        info.Length.ShouldBe(content.Length);
+        read.Length.ShouldBeLessThan(content.Length);
+
+        await using (var stream = await reader.OpenReadAsync(key, read.Length, Token))
+        {
+            (stream.Info.Length, stream.Info.Tag).ShouldBe((info.Length, info.Tag));
+            await stream.Content.CopyToAsync(read, Token);
+        }
+
+        read.ToArray().AsSpan().SequenceEqual(content).ShouldBeTrue();
+    }
+
+    // --- The order of a removal ---
+
+    [TestMethod]
+    public async Task DeleteChain_ThatIsInterruptedAfterAnyOfItsSteps_LeavesChainInfoOrNothing()
+    {
+        await using var host = await CreateHostAsync();
+        SkipUnless(host, BackupTargetTestAbility.InterruptRemoval);
+
+        var target = host.GetTarget();
+        bool isInterrupted = true;
+        int steps = 0;
+
+        for (; isInterrupted; steps++)
+        {
+            var chain = NewChain();
+            var writer = await CreateFullChainAsync(target, chain);
+            await MarkAsBeingDeletedAsync(writer, chain);
+            isInterrupted = await host.InterruptRemovalAsync(chain, writer, steps, Token);
+            await writer.DisposeAsync();
+            await host.WaitForAbandonedLeaseAsync(Token);
+
+            await using (var reader = await target.OpenReaderAsync(chain, Token))
+            {
+                string[] keys = await ListAsync(reader, string.Empty);
+                (keys.Length is 0 || keys.Contains(BackupChainLayout.ChainInfoFileKey)).ShouldBeTrue($"after {steps} steps: {string.Join(' ', keys)}");
+
+                if (!isInterrupted)
+                    keys.ShouldBeEmpty();
+            }
+
+            if ((await ListChainsAsync(target, chain.RepositoryId)).Length is 0)
+                continue;
+
+            await using (var next = await target.OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token))
+                await next.DeleteChainAsync(Token);
+
+            (await ListChainsAsync(target, chain.RepositoryId)).ShouldBeEmpty();
+        }
+
+        // Otherwise the host does not see the steps.
+        steps.ShouldBeGreaterThan(3);
+    }
+
+    // The same for whoever looks while it runs, with every kind of target.
+    [TestMethod]
+    public async Task DeleteChain_WhileItRuns_ShowsChainInfoForAsLongAsAnythingElse()
+    {
+        await using var host = await CreateHostAsync();
+        SkipUnless(host.RemovesChains, "remove a chain");
+
+        var target = host.GetTarget();
+
+        for (int i = 0; i < 3; i++)
+        {
+            var chain = NewChain();
+            await using var writer = await CreateFullChainAsync(target, chain);
+            await MarkAsBeingDeletedAsync(writer, chain);
+            await using var reader = await target.OpenReaderAsync(chain, Token);
+            var removal = Task.Run(async () => await writer.DeleteChainAsync(Token), Token);
+            bool isLast;
+
+            do
+            {
+                isLast = removal.IsCompleted;
+
+                // One listing alone would not say in which order it has looked. This one opens no file, which would stand in the way of the removal.
+                try
+                {
+                    if ((await ListAsync(reader, BackupChainLayout.ChainInfoFileKey)).Length is 0)
+                        (await ListAsync(reader, string.Empty)).ShouldBeEmpty();
+                }
+                catch (BackupTargetException) when (!isLast)
+                {
+                    // A look that fails says nothing that is wrong. The file-system target has it fail on Windows if it comes upon a file that is just being
+                    // deleted, to which the system denies the access.
+                }
+            }
+            while (!isLast);
+
+            await removal;
+            (await ListAsync(reader, string.Empty)).ShouldBeEmpty();
+        }
+    }
+
+    // --- A target that is not there, and one that cannot keep a key ---
+
+    [TestMethod]
+    public async Task Target_ThatIsMissing_IsUnreachable_AndNeverLooksLikeOneThatHoldsNothing()
+    {
+        await using var host = await CreateHostAsync();
+        SkipUnless(host, BackupTargetTestAbility.RemoveTarget);
+
+        var chain = NewChain();
+        string key = NewVariantKey();
+
+        await using (var writer = await CreateChainAsync(host.GetTarget(), chain))
+        {
+            await writer.PutAsync(key, Content([1]), Token);
+            await writer.FlushAsync(Token);
+        }
+
+        host.RemoveTarget();
+
+        await RunWithKnownGapAsync(host, async () =>
+        {
+            var target = host.GetTarget();
+            await ShouldFailAsync(BackupTargetErrorKind.Unreachable, async () => await ListChainsAsync(target, null));
+            await ShouldFailAsync(BackupTargetErrorKind.Unreachable, async () => await ListChainsAsync(target, chain.RepositoryId));
+
+            foreach (var mode in Enum.GetValues<BackupChainOpenMode>())
+                await ShouldFailAsync(BackupTargetErrorKind.Unreachable, async () => await target.OpenWriterAsync(chain, mode, Token));
+
+            // It may fail here already.
+            foreach (string looked in (string[])[BackupChainLayout.ChainInfoFileKey, key])
+                await ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => ReadWithAsync(r => r.TryGetInfoAsync(looked, Token).AsTask()));
+
+            await ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => ReadWithAsync(r => ReadAsync(r, key)));
+            await ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => ReadWithAsync(r => ListAsync(r, string.Empty)));
+
+            async Task ReadWithAsync(Func<BackupChainReader, Task> read)
+            {
+                await using var reader = await target.OpenReaderAsync(chain, Token);
+                await read(reader);
+            }
+        });
+    }
+
+    [TestMethod]
+    [DataRow(200)]
+    [DataRow(300)]
+    [DataRow(2000)]
+    public async Task Key_WhoseNameIsLong_IsKept_OrIsUnsupportedAtTheFlushAtTheLatest(int length)
+    {
+        await using var host = await CreateHostAsync();
+        var chain = NewChain();
+        string other = NewVariantKey();
+        string key = $"{BackupChainLayout.GetGroupKey(FileId.CreateSecure().Guid)}/v.{new string('x', length)}";
+        bool isKept = true;
+
+        await using (var writer = await CreateChainAsync(host.GetTarget(), chain))
+        {
+            await writer.PutAsync(other, Content([1]), Token);
+            await writer.FlushAsync(Token);
+
+            try
+            {
+                await writer.PutAsync(key, Content([2]), Token);
+                await writer.FlushAsync(Token);
+            }
+            catch (BackupTargetException ex)
+            {
+                await RunWithKnownGapAsync(host, () =>
+                {
+                    ex.Kind.ShouldBe(BackupTargetErrorKind.Unsupported);
+                    return Task.CompletedTask;
+                });
+
+                isKept = false;
+            }
+            catch (ArgumentException)
+            {
+                // It is no key for the target, which is as good.
+                isKept = false;
+            }
+        }
+
+        await using var next = await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token);
+        (await ListAsync(next, "files/")).ShouldBe(Sorted(isKept ? [other, key] : [other]));
+
+        if (isKept)
+            (await ReadAsync(next, key)).ShouldBe([2]);
+    }
+
     // --- What a derived class gives ---
 
     private protected abstract ValueTask<BackupTargetTestHost> CreateHostAsync();
@@ -1209,6 +2172,8 @@ public abstract class BackupTargetConformanceTests
     private static BackupChainAddress NewChain() => new(Guid.NewGuid(), Guid.NewGuid());
 
     private static string NewVariantKey() => $"{BackupChainLayout.GetGroupKey(FileId.CreateSecure().Guid)}/thumb.jpg";
+
+    private static string NewMainKey() => $"{BackupChainLayout.GetGroupKey(FileId.CreateSecure().Guid)}/$main.jpg";
 
     private static IEnumerable<string> NewVariantKeys(int count) => Enumerable.Range(0, count).Select(_ => NewVariantKey());
 
@@ -1244,9 +2209,142 @@ public abstract class BackupTargetConformanceTests
             throw new AssertInconclusiveException($"The tests cannot {what} of this kind of target.");
     }
 
+    private static void SkipUnless(BackupTargetTestHost host, BackupTargetTestAbility ability)
+    {
+        if (host.GetObstacle(ability) is { } reason)
+            throw new AssertInconclusiveException($"The tests cannot do this with this kind of target ({ability}): {reason}.");
+    }
+
     private static async Task ShouldFailAsync(BackupTargetErrorKind kind, Func<Task> action)
     {
         (await Should.ThrowAsync<BackupTargetException>(action)).Kind.ShouldBe(kind);
+    }
+
+    // Runs what a kind of target may not keep yet (see BackupTargetTestHost.GetKnownGap).
+    private static Task RunWithKnownGapAsync(BackupTargetTestHost host, Func<Task> test, [CallerMemberName] string testName = "")
+    {
+        return BackupTargetTestGap.RunAsync(host.GetKnownGap(testName), test);
+    }
+
+    // --- A call whose outcome is not known, and how its caller settles it ---
+
+    private static IEnumerable<object[]> LostAnswers =>
+        from call in (BackupTargetTestCall[])[BackupTargetTestCall.Put, BackupTargetTestCall.Flush, BackupTargetTestCall.Commit, BackupTargetTestCall.Delete]
+        from outcome in Enum.GetValues<BackupTargetTestOutcome>()
+        where call is not BackupTargetTestCall.Flush || outcome is not BackupTargetTestOutcome.Late
+        select (object[])[call.ToString(), outcome.ToString()];
+
+    private static string GetKeyOf(BackupTargetTestCall call) => call is BackupTargetTestCall.Commit ? BackupChainLayout.GetPlanKey(1) : NewVariantKey();
+
+    // What is there before the call: nothing under the key of a commit, and otherwise an object with the content 1. The put of a flush is made already.
+    private async Task PrepareAsync(BackupChainWriter writer, BackupTargetTestCall call, string key)
+    {
+        if (call is BackupTargetTestCall.Commit)
+            return;
+
+        await writer.PutAsync(key, Content([1]), Token);
+        await writer.FlushAsync(Token);
+
+        if (call is BackupTargetTestCall.Flush)
+            await writer.PutAsync(key, Content([2, 2]), Token);
+    }
+
+    // The call: it deletes the key, or puts the content 2, 2.
+    private static async Task MakeAsync(BackupChainWriter writer, BackupTargetTestCall call, string key, CancellationToken cancellationToken)
+    {
+        switch (call)
+        {
+            case BackupTargetTestCall.Put:
+                await writer.PutAsync(key, Content([2, 2]), cancellationToken);
+                break;
+
+            case BackupTargetTestCall.Flush:
+                await writer.FlushAsync(cancellationToken);
+                break;
+
+            case BackupTargetTestCall.Commit:
+                await writer.CommitAsync(key, Content([2, 2]), BackupCondition.MustNotExist, cancellationToken);
+                break;
+
+            default:
+                (await writer.DeleteAsync([key], cancellationToken)).ShouldBeEmpty();
+                break;
+        }
+    }
+
+    // Does what the contract tells a caller to do that does not know what became of the call, and checks that everything is then as if it had been answered.
+    private async Task ShouldBeSettledAsync(BackupTargetTestHost host, BackupChainWriter writer, BackupTargetTestCall call, string key)
+    {
+        // Until then what is seen is the old or the new, whole, and it can change at any moment.
+        if (await TryReadAsync(writer, key) is { } seen)
+            seen.ShouldBeOneOf([[1], [2, 2]], ByteArrayComparer.Instance);
+
+        // One that may not be flushed is not flushed.
+        if (call is BackupTargetTestCall.Put or BackupTargetTestCall.Flush)
+            await ShouldNotBeFlushedAsync();
+
+        try
+        {
+            await host.WaitAsync(MakeAsync(writer, call, key, Token));
+        }
+        catch (BackupTargetException ex) when (call is BackupTargetTestCall.Commit && ex.Kind is BackupTargetErrorKind.Conflict)
+        {
+            // It is its own.
+            (await ReadAsync(writer, key)).ShouldBe([2, 2]);
+        }
+
+        await host.WaitAsync(writer.FlushAsync(Token).AsTask());
+        await ShouldBeMadeAsync();
+
+        // And nothing comes after that.
+        host.DeliverLateRequests();
+        await writer.FlushAsync(Token);
+        await ShouldBeMadeAsync();
+
+        async Task ShouldBeMadeAsync()
+        {
+            if (call is BackupTargetTestCall.Delete)
+                (await writer.TryGetInfoAsync(key, Token)).ShouldBeNull();
+            else
+                (await ReadAsync(writer, key)).ShouldBe([2, 2]);
+        }
+
+        // A target that has settled the put by itself may know that it needs no flush, but it cannot say so to its caller, who has to flush in any case.
+        async Task ShouldNotBeFlushedAsync()
+        {
+            await Should.ThrowAsync<InvalidOperationException>(async () => await writer.DeleteAsync([NewVariantKey()], Token));
+        }
+    }
+
+    // Returns false if an earlier failure has ended the writer.
+    private async Task<bool> TryFlushAsync(BackupTargetTestHost host, BackupChainWriter writer)
+    {
+        try
+        {
+            await host.WaitAsync(writer.FlushAsync(Token).AsTask());
+            return true;
+        }
+        catch (BackupTargetException)
+        {
+            return false;
+        }
+    }
+
+    private async Task<BackupTargetException> GetLeaseHeldAsync(BackupTargetTestHost host, BackupChainAddress chain)
+    {
+        var exception = await Should.ThrowAsync<BackupTargetException>(
+            async () => await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token));
+        exception.Kind.ShouldBe(BackupTargetErrorKind.LeaseHeld);
+
+        return exception;
+    }
+
+    private static void ShouldSayHowLong(BackupTargetTestHost host, BackupTargetException held)
+    {
+        if (host.LeasePeriod == TimeSpan.Zero)
+            held.RetryAfter.ShouldBeNull();
+        else
+            held.RetryAfter.ShouldNotBeNull().ShouldBeInRange(TimeSpan.FromTicks(1), host.LeasePeriod);
     }
 
     // A chain with its first commit made.
@@ -1308,10 +2406,58 @@ public abstract class BackupTargetConformanceTests
         (await ReadAsync(reader, key)).AsSpan().SequenceEqual(content).ShouldBeTrue(key);
     }
 
+    // Starts a put of each key, and returns once each has given more than one part of its content. They come to no end before RunningPuts.EndAsync.
+    private async Task<RunningPuts> StartPutsAsync(BackupTargetTestHost host, BackupChainWriter writer, string[] keys)
+    {
+        byte[] content = RandomContent((2 * host.PartLength) + 1);
+        var goOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tasks = new List<Task>();
+
+        foreach (string key in keys)
+        {
+            var isWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            tasks.Add(writer.PutAsync(
+                key,
+                new BackupContent(content.Length, null, _ => new(new PausingStream(content, host.PartLength + 1, isWaiting, goOn.Task))),
+                Token).AsTask());
+
+            await isWaiting.Task.WaitAsync(TimeSpan.FromMinutes(1), Token);
+        }
+
+        return new RunningPuts(content.Length, goOn, tasks);
+    }
+
+    // For the two keys of puts that run or have come to nothing: the first is not there, and the second is what was put before.
+    private async Task ShouldBeAsBeforeAsync(BackupChainReader user, string[] keys)
+    {
+        (await user.TryGetInfoAsync(keys[0], Token)).ShouldBeNull();
+        (await ListAsync(user, keys[0])).ShouldBeEmpty();
+        (await user.TryGetInfoAsync(keys[1], Token)).ShouldNotBeNull().Length.ShouldBe(3);
+        (await ReadAsync(user, keys[1])).ShouldBe([1, 2, 3]);
+        (await ListAsync(user, keys[1])).ShouldBe([keys[1]]);
+
+        await foreach (var info in user.ListAsync(keys[1], Token))
+            info.Length.ShouldBe(3);
+    }
+
     private async Task<byte[]> ReadAsync(BackupChainReader reader, string key)
     {
         await using var stream = await reader.OpenReadAsync(key, 0, Token);
         return await ReadToEndAsync(stream);
+    }
+
+    // Null for an object that is not there.
+    private async Task<byte[]?> TryReadAsync(BackupChainReader reader, string key)
+    {
+        try
+        {
+            return await ReadAsync(reader, key);
+        }
+        catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.NotFound)
+        {
+            return null;
+        }
     }
 
     private async Task<byte[]> ReadToEndAsync(BackupObjectStream stream)
@@ -1340,6 +2486,49 @@ public abstract class BackupTargetConformanceTests
             chains.Add(chain);
 
         return [.. chains];
+    }
+
+    private sealed record RunningPuts(long Length, TaskCompletionSource GoOn, IReadOnlyList<Task> Tasks)
+    {
+        // Lets the puts come to their end, and returns what each threw, or null.
+        public async Task<Exception?[]> EndAsync()
+        {
+            GoOn.TrySetResult();
+
+            return await Task.WhenAll(Tasks.Select(async t =>
+            {
+                try
+                {
+                    await t;
+                    return null;
+                }
+                catch (Exception ex)
+                {
+                    return ex;
+                }
+            }));
+        }
+    }
+
+    // Gives a number of bytes, and the rest only once it may.
+    private sealed class PausingStream(byte[] content, int length, TaskCompletionSource isWaiting, Task goOn) : MemoryStream(content, writable: false)
+    {
+        public override bool CanSeek => false;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position < length)
+                return await base.ReadAsync(buffer[..(int)Math.Min(buffer.Length, length - Position)], cancellationToken);
+
+            isWaiting.TrySetResult();
+            await goOn.WaitAsync(cancellationToken);
+            return await base.ReadAsync(buffer, cancellationToken);
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            return ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+        }
     }
 
     private sealed class ByteArrayComparer : IEqualityComparer<byte[]>

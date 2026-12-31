@@ -13,7 +13,7 @@ In development on the `format-v3` branch. This section grows as the work lands.
 - `CorruptionDetected` is no longer on `IFileRepo`. It is an event of `FileRepo`, whose handlers receive the `FileRepo`: subscribe to it where the repository is created. Through the interfaces, damage shows in the exceptions that a call throws (`RepoCorruptedException`, `DanglingAliasException`) and in `IRepoFileGroup.DanglingAliases`
 - `FileProcessingContext` has no `FileId`, and its constructors have no `fileId` parameter. The ID of a new file is generated once its pipeline has run, so a pipeline that fails uses none, and sequential IDs follow the order in which files were stored and not the order in which their adds began
 - `IFileRepo` and `IRepoFile` promise less about a stream that is open when its file is replaced or removed: it either goes on reading the content it was opened on or fails with an `IOException`, and never returns content of two versions. An implementation may do either. The streams of `FileRepo` go on reading, as before
-- The FulcrumFS packages depend on each other's exact version, so all of them have to be updated together
+- The FulcrumFS packages depend on each other's exact version, so all of them have to be updated together. A backup target of a package with another version than `Singulink.FulcrumFS` cannot be created: its constructor throws an `InvalidOperationException` that names both versions
 
 ### New
 

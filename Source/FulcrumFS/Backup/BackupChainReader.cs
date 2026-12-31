@@ -12,7 +12,12 @@ namespace FulcrumFS.Backup;
 /// markers. A text that is not the key of an object of a chain (see <see cref="BackupChainLayout.IsKey"/>) is that of a key that is missing.</para>
 /// <para>
 /// <b>Every failure of the target is a <see cref="BackupTargetException"/>,</b> that of a reading of a stream included, so that a caller can tell it from one
-/// of where it copies to. After a dispose every call throws an <see cref="ObjectDisposedException"/>. Several calls can run at once.</para>
+/// of where it copies to. What its kind says is at <see cref="BackupTargetErrorKind"/>. After a dispose every call throws an
+/// <see cref="ObjectDisposedException"/>. Several calls can run at once.</para>
+/// <para>
+/// <b>A target that is itself missing is <see cref="BackupTargetErrorKind.Unreachable"/>,</b> such as a directory that is gone or a bucket that does not
+/// exist. No reading takes it for a chain or an object that is missing: not by <see cref="BackupTargetErrorKind.NotFound"/>, by <see langword="null"/> or by an
+/// empty listing.</para>
 /// </remarks>
 internal abstract class BackupChainReader : IAsyncDisposable
 {
@@ -42,10 +47,13 @@ internal abstract class BackupChainReader : IAsyncDisposable
     /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
     /// <remarks>
     /// If the object is replaced or deleted while the stream is open, the stream either goes on with the content it was opened on or fails. It never gives
-    /// content of two objects. Whoever goes on at an offset compares the length and the tag with those of before.
+    /// content of two objects. Whoever goes on at an offset compares the length and the tag with those of before. A stream that cannot give all of its content
+    /// throws and does not just end. Content that does not have the checksum that the target keeps of it is <see cref="BackupTargetErrorKind.Mismatch"/>, if the
+    /// target compares them.
     /// </remarks>
     /// <exception cref="BackupTargetException">The key is missing (<see cref="BackupTargetErrorKind.NotFound"/>), the object is shorter than
-    /// <paramref name="offset"/> (<see cref="BackupTargetErrorKind.Mismatch"/>), or the call failed in another way.</exception>
+    /// <paramref name="offset"/> and so is not the one that the caller has read the beginning of (<see cref="BackupTargetErrorKind.Mismatch"/>), or the call
+    /// failed in another way.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> is negative.</exception>
     public abstract ValueTask<BackupObjectStream> OpenReadAsync(string key, long offset, CancellationToken cancellationToken);
 

@@ -17,32 +17,32 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
     private readonly string _keyPrefix = $"tests/{Guid.NewGuid():N}/";
     private readonly AWSCredentials _credentials;
     private readonly Action<AmazonS3Config> _configure;
-    private readonly bool _isRealService;
+    private readonly FakeS3Service? _service;
     private readonly List<BackupChainAddress> _interruptedChains = [];
 
     public S3BackupTargetTestHost(FakeS3Service service)
-        : this(FakeS3Service.BucketName, new BasicAWSCredentials("key", "secret"), service.Configure, isRealService: false)
+        : this(FakeS3Service.BucketName, new BasicAWSCredentials("key", "secret"), service.Configure, service)
     {
     }
 
-    public S3BackupTargetTestHost(S3TestService service) : this(service.BucketName, service.Credentials, service.Configure, isRealService: true)
+    public S3BackupTargetTestHost(S3TestService service) : this(service.BucketName, service.Credentials, service.Configure, null)
     {
     }
 
-    private S3BackupTargetTestHost(string bucketName, AWSCredentials credentials, Action<AmazonS3Config> configure, bool isRealService)
+    private S3BackupTargetTestHost(string bucketName, AWSCredentials credentials, Action<AmazonS3Config> configure, FakeS3Service? fakeService)
     {
         _bucketName = bucketName;
         _credentials = credentials;
         _configure = configure;
-        _isRealService = isRealService;
+        _service = fakeService;
 
         Settings = new S3BackupSettings
         {
             // The least that the services take.
-            PartLength = isRealService ? 5 * 1024 * 1024 : 64 * 1024,
+            PartLength = IsRealService ? 5 * 1024 * 1024 : 64 * 1024,
             PageLength = 10,
             WriteInterval = TimeSpan.Zero,
-            RetryDelay = isRealService ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromMilliseconds(1),
+            RetryDelay = IsRealService ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromMilliseconds(1),
             TimeProvider = Time.ManualTimers,
         };
 
@@ -62,14 +62,45 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
 
     public override int PageLength => Settings.PageLength;
 
+    public override TimeSpan LeasePeriod => S3Lease.Period;
+
     public override bool CanInterrupt => true;
 
     public override bool CanTakeLeaseAway => true;
+
+    private bool IsRealService => _service is null;
 
     public string GetObjectKey(BackupChainAddress chain, string key) => $"{_keyPrefix}{chain}/{key}";
 
     // Another object each time, as a provider can do it.
     public override BackupTarget GetTarget() => new S3BackupTarget(_bucketName, _keyPrefix, _credentials, _configure, Settings);
+
+    public override string? GetObstacle(BackupTargetTestAbility ability)
+    {
+        return ability switch
+        {
+            BackupTargetTestAbility.MoveTheClockOfTheLease => null,
+            BackupTargetTestAbility.RemoveTarget when IsRealService => "SeaweedFS makes a bucket that is missing as soon as something is put to it",
+            BackupTargetTestAbility.Fail when !IsRealService => "its flush sends nothing that could fail",
+            _ when IsRealService => "a real service does not fail when it is told to",
+            _ => null,
+        };
+    }
+
+    public override string? GetKnownGap(string testName)
+    {
+        return testName switch
+        {
+            nameof(BackupTargetConformanceTests.Target_ThatIsMissing_IsUnreachable_AndNeverLooksLikeOneThatHoldsNothing) =>
+                "A bucket that is missing is taken for a chain or an object that is missing. The fix round of the S3-style target mends it, with " +
+                "S3Bucket_ThatIsMissing_IsNoMissingChain of BackupTargetContractTests.",
+
+            // The service in memory has no such limit.
+            nameof(BackupTargetConformanceTests.Key_WhoseNameIsLong_IsKept_OrIsUnsupportedAtTheFlushAtTheLatest) when IsRealService =>
+                "A key that is too long for the service (KeyTooLongError) is Refused and not Unsupported. The fix round of the S3-style target mends it.",
+            _ => null,
+        };
+    }
 
     public override async ValueTask InterruptAsync(BackupChainAddress chain, BackupChainWriter writer)
     {
@@ -79,7 +110,7 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
 
     public override async ValueTask WaitForAbandonedLeaseAsync(CancellationToken cancellationToken)
     {
-        if (_isRealService)
+        if (IsRealService)
             await Task.Delay(_interruptedRequestTime, cancellationToken);
 
         // Whoever wants the lease has to see it first, and finds it unchanged a period later.
@@ -110,6 +141,105 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
         }
     }
 
+    public override void Advance(TimeSpan time) => Time.Advance(time);
+
+    // A flush sends nothing.
+    public override bool CanFail(BackupTargetTestCall call, BackupTargetErrorKind kind)
+    {
+        return !IsRealService && call is not BackupTargetTestCall.Flush && GetError(kind) is not null &&
+            (kind is not BackupTargetErrorKind.Mismatch || call is BackupTargetTestCall.Put or BackupTargetTestCall.Commit);
+    }
+
+    public override IDisposable Fail(BackupChainAddress chain, BackupTargetTestCall call, string key, BackupTargetErrorKind kind)
+    {
+        return Start(chain, call, key, GetError(kind)!);
+    }
+
+    public override IDisposable FailDeletionOfKey(BackupChainAddress chain, string key)
+    {
+        string objectKey = GetObjectKey(chain, key);
+        _service!.DeleteError = k => k == objectKey ? "AccessDenied" : null;
+
+        return new BackupTargetTestScope(() => _service.DeleteError = null);
+    }
+
+    public override IDisposable LoseAnswer(BackupChainAddress chain, BackupTargetTestCall call, string? key, BackupTargetTestOutcome outcome)
+    {
+        return Start(chain, call, key!, new(outcome switch
+        {
+            BackupTargetTestOutcome.NotCarriedOut => FakeS3FaultKind.LostBefore,
+            BackupTargetTestOutcome.CarriedOut => FakeS3FaultKind.LostAfter,
+            _ => FakeS3FaultKind.Late,
+        }));
+    }
+
+    public override void DeliverLateRequests() => _service!.CarryOutLateRequests();
+
+    public override async Task WaitAsync(Task call)
+    {
+        // A call that waits for nothing has come to its end by then, and what is late then arrives after it.
+        await Task.WhenAny(call, Task.Delay(200));
+
+        // Slowly enough for the lease to be renewed.
+        while (!call.IsCompleted)
+        {
+            _service?.CarryOutLateRequests();
+            Time.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(1);
+        }
+
+        await call;
+    }
+
+    public override Task HoldAnswer(BackupChainAddress chain, BackupTargetTestCall call, string key)
+    {
+        var fault = new FakeS3Fault(FakeS3FaultKind.HangsAfter);
+        Start(chain, call, key, fault);
+
+        return fault.CarriedOut.Task.ContinueWith(_ => _service!.Fault = null, TaskScheduler.Default);
+    }
+
+    public override async ValueTask<BackupObjectStream> OpenBreakingAsync(
+        BackupChainAddress chain, BackupChainReader reader, string key, CancellationToken cancellationToken)
+    {
+        using (Start(chain, BackupTargetTestCall.Read, key, new(FakeS3FaultKind.Truncated)))
+            return await reader.OpenReadAsync(key, 0, cancellationToken);
+    }
+
+    // A step is a request that deletes, which hangs when it is the one at which the writer ends.
+    public override async Task<bool> InterruptRemovalAsync(
+        BackupChainAddress chain, BackupChainWriter writer, int steps, CancellationToken cancellationToken)
+    {
+        int count = 0;
+        var isReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        _service!.Fault = r =>
+        {
+            if (r.Operation is not FakeS3Operation.Delete || count++ != steps)
+                return null;
+
+            isReached.SetResult();
+            return new(FakeS3FaultKind.Hangs);
+        };
+
+        var removal = writer.DeleteChainAsync(cancellationToken).AsTask();
+        await Task.WhenAny(removal, isReached.Task);
+
+        if (!isReached.Task.IsCompleted)
+        {
+            await removal;
+            return false;
+        }
+
+        await InterruptAsync(chain, writer);
+        await Should.ThrowAsync<ObjectDisposedException>(() => removal);
+        _service.Fault = null;
+
+        return true;
+    }
+
+    public override void RemoveTarget() => _service!.Fault = _ => FakeS3Fault.Answer(404, "NoSuchBucket");
+
     public async Task PutObjectAsync(string objectKey, byte[] content)
     {
         await Client.PutObjectAsync(new PutObjectRequest
@@ -129,9 +259,43 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
         return [.. (response.MultipartUploads ?? []).Select(u => u.Key)];
     }
 
+    private static FakeS3Fault? GetError(BackupTargetErrorKind kind)
+    {
+        return kind switch
+        {
+            BackupTargetErrorKind.Unreachable => FakeS3Fault.Answer(503, "SlowDown"),
+            BackupTargetErrorKind.OutOfSpace => FakeS3Fault.Answer(507, "InsufficientStorage"),
+            BackupTargetErrorKind.AccessDenied => FakeS3Fault.Answer(403, "AccessDenied"),
+            BackupTargetErrorKind.Refused => FakeS3Fault.Answer(403, "ObjectLocked"),
+            BackupTargetErrorKind.Mismatch => FakeS3Fault.Answer(400, "BadDigest"),
+            BackupTargetErrorKind.Unsupported => FakeS3Fault.Answer(501, "NotImplemented"),
+            _ => null,
+        };
+    }
+
+    // Has every request of a call for a key end like that.
+    private BackupTargetTestScope Start(BackupChainAddress chain, BackupTargetTestCall call, string key, FakeS3Fault fault)
+    {
+        string objectKey = GetObjectKey(chain, key);
+
+        _service!.Fault = r => IsOfTheCall(r) ? fault : null;
+
+        return new(() => _service.Fault = null);
+
+        bool IsOfTheCall(FakeS3Request request)
+        {
+            return call switch
+            {
+                BackupTargetTestCall.Read => request.Operation is FakeS3Operation.Get && request.Key == objectKey,
+                BackupTargetTestCall.Delete => request.Operation is FakeS3Operation.Delete && request.KeysToDelete.Contains(objectKey),
+                _ => request.Operation is FakeS3Operation.Put && request.Key == objectKey,
+            };
+        }
+    }
+
     public override async ValueTask DisposeAsync()
     {
-        if (_isRealService)
+        if (IsRealService)
         {
             while (true)
             {

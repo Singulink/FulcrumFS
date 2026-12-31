@@ -6,9 +6,13 @@ namespace FulcrumFS;
 public static class IndeterminateFileResolver
 {
     /// <summary>
-    /// The number of files that a resolver accepts in one call unless it says otherwise (see <see cref="IIndeterminateFileResolver.MaxBlockSize"/>).
+    /// Gets the number of files that a resolver accepts in one call unless it says otherwise (see <see cref="IIndeterminateFileResolver.MaxBlockSize"/>).
     /// </summary>
-    internal const int DefaultMaxBlockSize = 1000;
+    /// <remarks>
+    /// No constant: whoever uses one of those has its value in its own code and no reference to it, so the test that keeps the other packages from using the
+    /// internals of this one could not see it (see <c>ImplementationSpiTests</c>).
+    /// </remarks>
+    internal static int DefaultMaxBlockSize => 1000;
 
     /// <summary>
     /// Creates a resolver that asks the specified delegate about one file at a time.

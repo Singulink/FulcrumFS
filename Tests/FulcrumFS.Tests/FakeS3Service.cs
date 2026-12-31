@@ -150,6 +150,14 @@ internal sealed class FakeS3Service : HttpMessageHandler
 
                 throw new HttpRequestException("The connection was closed by the test, and the service goes on with the request.");
 
+            case FakeS3FaultKind.HangsAfter:
+                lock (_sync)
+                    CarryOut(call);
+
+                fault.CarriedOut.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                throw new InvalidOperationException();
+
             case FakeS3FaultKind.Hangs:
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
                 throw new InvalidOperationException();
@@ -515,8 +523,9 @@ internal enum FakeS3FaultKind
     // The connection breaks, and the service carries the request out once the test says so.
     Late,
 
-    // Nothing comes back until the client gives up.
+    // Nothing comes back until the client gives up, without the request being carried out, or after it was.
     Hangs,
+    HangsAfter,
 
     // The request is carried out, and the connection breaks in the middle of its answer.
     Truncated,
@@ -524,5 +533,8 @@ internal enum FakeS3FaultKind
 
 internal sealed record FakeS3Fault(FakeS3FaultKind Kind, HttpStatusCode Status = default, string Code = "")
 {
+    // Completes when a request of the kind HangsAfter was carried out.
+    public TaskCompletionSource CarriedOut { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public static FakeS3Fault Answer(int status, string code) => new(FakeS3FaultKind.Answer, (HttpStatusCode)status, code);
 }

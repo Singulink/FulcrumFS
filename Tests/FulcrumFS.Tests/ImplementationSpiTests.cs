@@ -1,7 +1,5 @@
 using System.ComponentModel;
 using System.Reflection;
-using System.Reflection.Metadata;
-using System.Reflection.PortableExecutable;
 using System.Runtime.CompilerServices;
 using FulcrumFS.Utilities;
 
@@ -35,75 +33,31 @@ public sealed class ImplementationSpiTests
 
     [TestMethod]
     [DataRow(typeof(FileRepo), 10)]
-    [DataRow(typeof(S3BackupTarget), 2)]
+    [DataRow(typeof(S3BackupTarget), 0)]
     public void Friends_UseNoInternalsOfTheSharedPackageButThoseOfBackupTargets(Type typeOfFriend, int minPublicTypes)
     {
         // The local implementation must build against the public surface alone, like any other implementation of IFileRepo, and a kind of target uses no more
-        // than the contract of one. The members of a constructed generic type are not looked at.
-        string friend = typeOfFriend.Assembly.GetName().Name!;
-        using var file = File.OpenRead(typeOfFriend.Assembly.Location);
-        using var peReader = new PEReader(file);
-        var metadata = peReader.GetMetadataReader();
-        var shared = typeof(IFileRepo).Assembly;
-        int publicTypes = 0;
-        int backupTypes = 0;
-
-        foreach (var handle in metadata.TypeReferences)
-        {
-            if (Resolve(handle) is not { } type)
-                continue;
-
-            if (type.Namespace is "FulcrumFS.Backup")
-                backupTypes++;
-            else if (type.IsVisible)
-                publicTypes++;
-            else
-                throw new ShouldAssertException($"{friend} uses the internal type {type}.");
-        }
+        // than the contract of one.
+        var usage = SharedInternalsUsage.Find(typeOfFriend.Assembly.Location, typeof(IFileRepo).Assembly.Location, IsOfTheContract);
+        usage.Internals.ShouldBeEmpty();
 
         // The test looks at something.
-        publicTypes.ShouldBeGreaterThan(minPublicTypes);
-        backupTypes.ShouldBeGreaterThan(0);
+        usage.PublicTypeCount.ShouldBeGreaterThan(minPublicTypes);
+        usage.ContractTypeCount.ShouldBeGreaterThan(0);
+        usage.MemberCount.ShouldBeGreaterThan(10);
+    }
 
-        foreach (var handle in metadata.MemberReferences)
-        {
-            var member = metadata.GetMemberReference(handle);
+    // The compiler writes the value of a constant into whoever uses it, and no reference, so its use by another package could not be seen by the test above.
+    [TestMethod]
+    public void SharedPackage_HasNoInternalConstantsButThoseOfBackupTargets()
+    {
+        SharedInternalsUsage.FindInternalConstants(typeof(IFileRepo).Assembly.Location, IsOfTheContract).ShouldBeEmpty();
+    }
 
-            if (member.Parent.Kind is not HandleKind.TypeReference || Resolve((TypeReferenceHandle)member.Parent) is not { } type ||
-                type.Namespace is "FulcrumFS.Backup" || type == typeof(BackupTarget) || type == typeof(BackupTargetException))
-            {
-                continue;
-            }
-
-            string name = metadata.GetString(member.Name);
-            const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
-
-            // By name, since an overload that is not public would have to be told by its signature.
-            type.GetMember(name, All).Any(m => m switch
-            {
-                MethodBase method => method.IsPublic || method.IsFamily || method.IsFamilyOrAssembly,
-                FieldInfo field => field.IsPublic || field.IsFamily || field.IsFamilyOrAssembly,
-                _ => false,
-            }).ShouldBeTrue($"{friend} uses the internal member {type}.{name}.");
-        }
-
-        // Null for a type of another assembly.
-        Type? Resolve(TypeReferenceHandle handle)
-        {
-            var reference = metadata.GetTypeReference(handle);
-            string name = metadata.GetString(reference.Name);
-
-            if (reference.ResolutionScope.Kind is HandleKind.TypeReference)
-                return Resolve((TypeReferenceHandle)reference.ResolutionScope)?.GetNestedType(name, BindingFlags.Public | BindingFlags.NonPublic);
-
-            if (reference.ResolutionScope.Kind is not HandleKind.AssemblyReference ||
-                metadata.GetString(metadata.GetAssemblyReference((AssemblyReferenceHandle)reference.ResolutionScope).Name) != shared.GetName().Name)
-            {
-                return null;
-            }
-
-            return shared.GetType($"{metadata.GetString(reference.Namespace)}.{name}", throwOnError: true);
-        }
+    private static bool IsOfTheContract(string typeName)
+    {
+        return typeName.StartsWith("FulcrumFS.Backup.", StringComparison.Ordinal) || typeName == typeof(BackupTarget).FullName ||
+            typeName == typeof(BackupTargetException).FullName;
     }
 
     [TestMethod]
