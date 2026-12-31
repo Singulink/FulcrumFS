@@ -10,9 +10,8 @@ namespace FulcrumFS.Backup;
 /// <see cref="BackupRunTimes.ReadTo"/> if its times count, and otherwise that of the first run after it whose times do. The span begins at the first run for
 /// which that is too late, or for which there is no such time.</para>
 /// <para>
-/// <b>Which times count.</b> Those that were validated, unless the run says that it finished reading before a validated time of an earlier run. Runs do not
-/// overlap, so the run then has a wrong time, or the earlier one has. <c>chain.info</c> has two more times that count like those of a run: the one by which the
-/// runs that were trimmed had finished reading, and the one before which the newest runs without a validated time were sealed.</para>
+/// <b>Which times count</b> is the rule that a trim goes by as well (<see cref="BackupCountedTimes"/>). Here every time that was validated can count, whichever
+/// clock validated it.</para>
 /// <para>
 /// <b>Every doubt makes the span wider,</b> which is always safe: more files are put to the database. A merged manifest has the times of its newest run only,
 /// so its runs are in the span together or not at all.</para>
@@ -91,12 +90,10 @@ internal static class RestoreSpanFinder
     // Goes through the runs of a chain in their order.
     private sealed class Search(DateTime limit, BackupRunBound? trimmedThrough, BackupRunBound? sealedBefore)
     {
-        // The run up to which every run is known to have finished reading in time, and the newest time that has counted so far.
+        // The run up to which every run is known to have finished reading in time.
         private long _runInTime = trimmedThrough?.Run ?? 0;
-        private DateTime _newestTime = trimmedThrough?.Time ?? default;
 
-        // The record of the chain until the runs that it is about have been gone through.
-        private BackupRunBound? _sealedBefore = sealedBefore;
+        private readonly BackupCountedTimes _times = new(trimmedThrough?.Run ?? 0, trimmedThrough?.Time ?? default, sealedBefore, countsSystemClock: true);
 
         // Set once a time that counts is too late. The times that count are in order, so none after it can be early enough.
         private bool _isDecided;
@@ -114,18 +111,11 @@ internal static class RestoreSpanFinder
             if (manifest.LastRun <= _runInTime)
                 return;
 
-            var times = manifest.Times;
-            RestoreStepOverReason? problem = times switch
-            {
-                { ValidatedBy: null } => RestoreStepOverReason.NotValidated,
-                _ when times.ReadTo < _newestTime => RestoreStepOverReason.OutOfOrder,
-                _ => null,
-            };
-
+            var problem = _times.Add(manifest);
             Include(manifest.FirstRun, manifest.LastRun, problem);
 
             if (problem is null)
-                UseTime(manifest.LastRun, times.ReadTo, times.SealedAt);
+                UseTime(manifest.LastRun, manifest.Times.ReadTo);
         }
 
         public void AddWithoutManifest(long run)
@@ -136,24 +126,16 @@ internal static class RestoreSpanFinder
 
         public void Complete() => UseRecordBefore(long.MaxValue);
 
-        // The record stands for a later run whose time counts, so it comes after the last run that it is about and before the next one.
         private void UseRecordBefore(long run)
         {
-            if (_sealedBefore is not { } record || record.Run >= run)
-                return;
-
-            _sealedBefore = null;
-
-            if (record.Run > _runInTime && record.Time >= _newestTime)
-                UseTime(record.Run, record.Time, record.Time);
+            if (_times.TryUseRecordBefore(run, out var record))
+                UseTime(record.Run, record.Time);
         }
 
-        private void UseTime(long run, DateTime readTo, DateTime newestTime)
+        private void UseTime(long run, DateTime readTo)
         {
             if (_isDecided)
                 return;
-
-            _newestTime = newestTime;
 
             if (readTo > limit)
             {

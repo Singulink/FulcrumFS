@@ -1,0 +1,286 @@
+namespace FulcrumFS.Backup;
+
+/// <summary>
+/// Decides what a trim removes from a chain and what it records there (the plan's 10.5). It reads and writes nothing, and has no clock.
+/// </summary>
+/// <remarks>
+/// <para>
+/// <b>Use.</b> The headers of the chain's manifests are added in the order of their runs, each once the whole manifest was found to be undamaged
+/// (<see cref="Add"/>), and one that is damaged is named (<see cref="AddDamaged"/>). <see cref="Complete"/> gives the rest. Nothing of the manifests is kept,
+/// so a chain of any length can be gone through.</para>
+/// <para>
+/// <b>The effective time of a run</b> is when the first run at or after it was sealed whose times count (<see cref="BackupCountedTimes"/>), or the time of the
+/// record "sealed before" of the chain if that comes first. A run without one does not expire.</para>
+/// <para>
+/// <b>A run has expired</b> once its effective time is as old as the retention and a margin. A time that a reference source validated can be wrong by the
+/// offset that was allowed at that moment, which nothing records. It was at most the largest that a policy can have, so that is the margin, whatever the policy
+/// says now. A time that the system clock validated has none, since a policy that goes by that clock accepts it as it is. The record "sealed before" and the
+/// time of a close do not say which clock they are from, and have the margin always. The current time adds the offset that is allowed now if a reference source
+/// validated it. All of it is subtracted from the current time and never added to a stored one, so the longest retention that can be written expires nothing
+/// and overflows nothing.</para>
+/// <para>
+/// <b>Runs expire from the oldest on,</b> and none expires while one before it has not, or while one up to it has a validated time that is not old enough,
+/// whether that counts or not. A manifest after the run that the chain is as of never expires, though its time counts for those before it.</para>
+/// </remarks>
+internal sealed class BackupTrimDecision
+{
+    // The latest time that can be written.
+    private static readonly DateTime _lastSecond = BackupTime.RoundDown(DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc));
+
+    private readonly BackupChainInfoFile _chain;
+    private readonly BackupTrimLimits _limits;
+    private readonly DateTime _now;
+    private readonly BackupCountedTimes _times;
+
+    // The latest time that is old enough, of those that can be wrong by the largest offset and of those that the system clock validated. Null if none is.
+    private readonly DateTime? _cutoff;
+    private readonly DateTime? _systemClockCutoff;
+
+    private long _previousRun;
+
+    // The last run that can expire as soon as its effective time is known, and whether a later manifest was found that cannot.
+    private long _lastFreeRun;
+    private bool _isBlocked;
+
+    // The run that everything up to has expired, and whether a time was found that is not old enough. Nothing after it expires then.
+    private long _expiredThrough;
+    private bool _isTooLate;
+
+    // The last manifest that the record of the chain gives an effective time, or 0.
+    private long _lastRunOfRecord;
+
+    // The newest time that a run has, of those that are validated as the chain asks for, whether they count or not, and those that were given as the lowest.
+    private DateTime _newestRunTime;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="BackupTrimDecision"/> class.
+    /// </summary>
+    /// <param name="chain">The content of the chain's <c>chain.info</c>. Its three values of the policy have to be those that are in force now, and not only
+    /// those that the chain had when it was read: a run writes them there first (<see cref="BackupChainInfoFile.WithPolicyValues"/>).</param>
+    /// <param name="now">The current time, in UTC. <b>It has to be read after the lease of the chain was taken.</b> A run that was applied between the two
+    /// would otherwise be recorded as sealed before a time that is earlier than its seal.</param>
+    /// <param name="validatedBy">What the current time was validated against, or <see langword="null"/> if it was not. For a chain that goes by the system
+    /// clock that is <see cref="BackupTimeValidation.SystemClock"/>.</param>
+    /// <param name="limits">What a service adds. A trim by a run or for a chain-level call has <see cref="BackupTrimLimits.None"/>.</param>
+    /// <exception cref="ArgumentException">The current time is not in UTC, or the time at which the close was received is missing
+    /// (<see cref="BackupTrimLimits.RequiresTimesOfReceiving"/>).</exception>
+    public BackupTrimDecision(BackupChainInfoFile chain, DateTime now, BackupTimeValidation? validatedBy, BackupTrimLimits limits)
+    {
+        if (now.Kind is not DateTimeKind.Utc)
+            throw new ArgumentException("The time must be in UTC.", nameof(now));
+
+        if (limits is { RequiresTimesOfReceiving: true, LowestCloseTime: null } && chain is { Closing: not null, IsBeingDeleted: false })
+            throw new ArgumentException("The time at which the close of the chain was received is missing.", nameof(limits));
+
+        bool goesBySystemClock = chain.TimeValidation is BackupTimeValidation.SystemClock;
+
+        _chain = chain;
+        _limits = limits;
+        _now = now;
+        IsTimeValidated = goesBySystemClock ? validatedBy is not null : validatedBy is BackupTimeValidation.ReferenceSource;
+
+        if (IsTimeValidated)
+        {
+            var offset = validatedBy is BackupTimeValidation.ReferenceSource ? chain.AllowedClockOffset : TimeSpan.Zero;
+            _systemClockCutoff = GetCutoff(offset);
+            _cutoff = GetCutoff(offset + BackupPolicy.MaxAllowedClockOffset);
+        }
+
+        TrimmedThroughRun = chain.TrimmedThrough?.Run ?? 0;
+
+        if (limits.TrimmedThroughRun is { } trimmedThroughRun)
+            TrimmedThroughRun = Math.Min(TrimmedThroughRun, trimmedThroughRun);
+
+        _lastFreeRun = _expiredThrough = TrimmedThroughRun;
+
+        var trimmedTime = chain.TrimmedThrough?.Time ?? default;
+
+        // A run that was trimmed was old, so a time that is still to come is from a system clock that was wrong. It would keep every later run from counting.
+        if (!goesBySystemClock && trimmedTime - now > 2 * chain.AllowedClockOffset)
+            trimmedTime = default;
+
+        _times = new BackupCountedTimes(TrimmedThroughRun, trimmedTime, chain.SealedBefore, countsSystemClock: goesBySystemClock);
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether the current time is validated as the chain asks for. If it is not, nothing expires and nothing is recorded, and the trim
+    /// is to be reported as skipped.
+    /// </summary>
+    public bool IsTimeValidated { get; }
+
+    /// <summary>
+    /// Gets the run that the chain was trimmed through before, or 0. Manifests up to it are what an interrupted trim left: their files are deleted whatever
+    /// their age, and adding them changes nothing.
+    /// </summary>
+    public long TrimmedThroughRun { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether nothing more expires, whatever the manifests are that were not added yet. They still matter for what
+    /// <see cref="Complete"/> returns.
+    /// </summary>
+    public bool IsDecided => _systemClockCutoff is null || _chain.IsBeingDeleted || _isTooLate || (_isBlocked && _lastFreeRun <= _expiredThrough);
+
+    /// <summary>
+    /// Adds the next manifest.
+    /// </summary>
+    /// <param name="manifest">The header of the manifest, which is committed and undamaged.</param>
+    /// <param name="lowestTime">The time that the runs of the manifest count as no older than, in UTC, or <see langword="null"/> if there is none. A service
+    /// gives the latest time at which it received one of them.</param>
+    /// <returns>The last run that has expired, if there are more than before, and otherwise <see langword="null"/>. Every manifest up to it has: those that
+    /// were added earlier and had to wait for this one too. <b>The time is the one to record</b> with each of them when the chain is trimmed through it
+    /// (<see cref="BackupChainInfoFile.TrimmedThrough"/>). It is one by which all of them had certainly finished reading.</returns>
+    /// <exception cref="ArgumentException">The manifest is of another chain or not after the one before it, or the time is not in UTC, or is missing where it
+    /// is required (<see cref="BackupTrimLimits.RequiresTimesOfReceiving"/>).</exception>
+    public BackupRunBound? Add(ManifestHeader manifest, DateTime? lowestTime)
+    {
+        if (lowestTime is { Kind: not DateTimeKind.Utc })
+            throw new ArgumentException("The time must be in UTC.", nameof(lowestTime));
+
+        if (manifest.ChainId != _chain.ChainId)
+            throw new ArgumentException($"The manifest is of the chain '{manifest.ChainId}' and not of '{_chain.ChainId}'.", nameof(manifest));
+
+        var expired = Begin(manifest.LastRun);
+
+        if (manifest.LastRun <= TrimmedThroughRun)
+            return null;
+
+        if (lowestTime is null && _limits.RequiresTimesOfReceiving)
+            throw new ArgumentException($"The time at which the run {manifest.LastRun} was received is missing.", nameof(lowestTime));
+
+        if (lowestTime > _newestRunTime)
+            _newestRunTime = lowestTime.Value;
+
+        if (manifest.LastRun > (_chain.AsOf?.Run ?? 0) || (lowestTime is { } lowest && !IsOldEnough(lowest, _cutoff)))
+            _isBlocked = true;
+
+        if (!_isBlocked)
+            _lastFreeRun = manifest.LastRun;
+
+        var problem = _times.Add(manifest);
+
+        if (problem is RestoreStepOverReason.NotValidated)
+            return expired;
+
+        var times = manifest.Times;
+
+        if (times.SealedAt > _newestRunTime)
+            _newestRunTime = times.SealedAt;
+
+        // Also one that does not count. The runs before it go by a later one, which can say that it was sealed earlier, or have the smaller margin.
+        if (!IsOldEnough(times.SealedAt, times.ValidatedBy is BackupTimeValidation.SystemClock ? _systemClockCutoff : _cutoff))
+            _isTooLate = true;
+
+        return problem is null ? UseTime(times.ReadTo) ?? expired : expired;
+    }
+
+    /// <summary>
+    /// Adds the next manifest where that is damaged. It has no time that can be used, and neither it nor any manifest after it expires.
+    /// </summary>
+    /// <param name="run">The last run of the manifest, which is its name.</param>
+    /// <returns>As <see cref="Add"/>, for the manifests before it.</returns>
+    /// <exception cref="ArgumentException">The manifest is not after the one before it.</exception>
+    public BackupRunBound? AddDamaged(long run)
+    {
+        var expired = Begin(run);
+
+        if (run > TrimmedThroughRun)
+            _isBlocked = true;
+
+        return expired;
+    }
+
+    /// <summary>
+    /// Says what remains to be done once every manifest was added. For a chain whose removal has begun, none has to be.
+    /// </summary>
+    public BackupTrimEnd Complete()
+    {
+        if (_chain.IsBeingDeleted)
+            return new() { IsChainExpired = true };
+
+        var expired = UseRecordBefore(long.MaxValue);
+
+        if (!IsTimeValidated)
+            return new();
+
+        // The times in chain.info are rounded up, which the last second that can be written has no room for.
+        bool canRecord = _now <= _lastSecond;
+        bool isCloseExpired = IsCloseExpired();
+
+        return new()
+        {
+            Expired = expired,
+            NewSealedBefore = canRecord && NeedsRecord(out long newestRun) ? new BackupRunBound(newestRun, _now) : null,
+            NewCloseTime = canRecord && _chain.Closing is { Time: null } ? BackupTime.RoundUp(_now) : null,
+            IsChainExpired = isCloseExpired && IsOldEnough(_newestRunTime, _cutoff),
+            TimeThatKeepsChain = isCloseExpired && !IsOldEnough(_newestRunTime, _cutoff) ? _newestRunTime : null,
+            IsTimeBeforeNewestRun = _now < _times.Newest,
+        };
+    }
+
+    private static bool IsOldEnough(DateTime time, DateTime? cutoff) => time <= cutoff;
+
+    private DateTime? GetCutoff(TimeSpan margin)
+    {
+        var retention = _chain.Retention > _limits.MinimumRetention ? _chain.Retention : _limits.MinimumRetention;
+
+        // Neither subtraction can overflow, whatever the retention is.
+        long ticks = _now.Ticks - retention.Ticks;
+        return ticks < margin.Ticks ? null : new DateTime(ticks - margin.Ticks, DateTimeKind.Utc);
+    }
+
+    private BackupRunBound? Begin(long run)
+    {
+        if (run <= _previousRun)
+            throw new ArgumentException("The manifests are not in the order of their runs.", nameof(run));
+
+        var expired = UseRecordBefore(run);
+        _previousRun = run;
+
+        return expired;
+    }
+
+    private BackupRunBound? UseRecordBefore(long run)
+    {
+        if (!_times.TryUseRecordBefore(run, out var record))
+            return null;
+
+        _lastRunOfRecord = _previousRun;
+
+        if (!IsOldEnough(record.Time, _cutoff))
+            _isTooLate = true;
+
+        return UseTime(record.Time);
+    }
+
+    // Uses a time that counts, for every run that was added so far, unless a time that is not old enough was found.
+    private BackupRunBound? UseTime(DateTime readTo)
+    {
+        if (IsDecided || _lastFreeRun <= _expiredThrough)
+            return null;
+
+        _expiredThrough = _lastFreeRun;
+        return new BackupRunBound(_lastFreeRun, readTo);
+    }
+
+    // Whether the newest run has no effective time, so that nothing would ever let it expire if no run came after it.
+    private bool NeedsRecord(out long newestRun)
+    {
+        newestRun = 0;
+
+        if (_chain.AsOf is not { } asOf)
+            return false;
+
+        // The newest manifest is one ahead of chain.info after an interruption.
+        newestRun = Math.Max(asOf.Run, _previousRun);
+
+        // A record is kept until the runs that it is about were trimmed. With one that is replaced at every trim they would always look new, and never expire.
+        // And a time before one that counts would not count itself.
+        return newestRun > _times.LastRun && _lastRunOfRecord <= _expiredThrough && _now >= _times.Newest;
+    }
+
+    // By its own time. The close came after every run, so the chain has expired only if the newest time of a run is old enough too.
+    private bool IsCloseExpired()
+    {
+        return _chain.Closing is { Time: { } time } && IsOldEnough(time, _cutoff) && IsOldEnough(_limits.LowestCloseTime ?? default, _cutoff);
+    }
+}

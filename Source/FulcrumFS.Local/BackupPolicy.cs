@@ -45,6 +45,10 @@ public sealed record BackupPolicy
     /// <summary>
     /// Gets or initializes the time a deleted file is kept in each chain after the run that reported its deletion. Must be at least 1 day.
     /// </summary>
+    /// <remarks>
+    /// It is kept for up to about an hour longer, and until the next trim after that. The clock may have been wrong when the run recorded its time, by up to
+    /// the largest <see cref="AllowedClockOffset"/> that a policy can have, whatever this one allows.
+    /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The value is less than 1 day.</exception>
     public TimeSpan Retention
     {

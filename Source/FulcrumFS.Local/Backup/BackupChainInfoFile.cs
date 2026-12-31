@@ -308,9 +308,21 @@ internal sealed record BackupChainInfoFile
     /// <summary>
     /// Returns the content with the three values of a policy. It is equal to this one if they are the same, and then nothing has to be written.
     /// </summary>
+    /// <remarks>
+    /// A change from the system clock to a reference source removes <see cref="SealedBefore"/>, which does not say which clock it is from. If the system clock
+    /// was behind, runs would expire too early by it. The next trim records a new one where one is needed.
+    /// </remarks>
     public BackupChainInfoFile WithPolicyValues(BackupPolicy policy)
     {
-        return this with { Retention = policy.Retention, TimeValidation = policy.TimeValidation, AllowedClockOffset = policy.AllowedClockOffset };
+        bool isNewlyValidated = TimeValidation is BackupTimeValidation.SystemClock && policy.TimeValidation is BackupTimeValidation.ReferenceSource;
+
+        return this with
+        {
+            Retention = policy.Retention,
+            TimeValidation = policy.TimeValidation,
+            AllowedClockOffset = policy.AllowedClockOffset,
+            SealedBefore = isNewlyValidated ? null : SealedBefore,
+        };
     }
 
     /// <summary>
