@@ -97,7 +97,10 @@ public sealed class FileSystemBackupTarget : BackupTarget
         return await Task.Run(() => FileSystemBackupWriter.Open(GetChain(chain), mode, _checksum), cancellationToken).ConfigureAwait(false);
     }
 
-    private FileSystemBackupChain GetChain(BackupChainAddress chain) => new(_directory, chain, AccessWait);
+    /// <summary>
+    /// Gets the directory of a chain. Nothing is looked at.
+    /// </summary>
+    internal FileSystemBackupChain GetChain(BackupChainAddress chain) => new(_directory, chain, AccessWait);
 
     private List<BackupChainAddress> ListChains(Guid repositoryId)
     {

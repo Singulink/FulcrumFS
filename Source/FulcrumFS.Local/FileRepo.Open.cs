@@ -89,7 +89,7 @@ public sealed partial class FileRepo
         if (_readOnly is not null)
         {
             // An open that the application asks for reads the repository again, where an operation's own open reads it once.
-            _readOnly.Reopen(cancellationToken);
+            await _readOnly.ReopenAsync(cancellationToken).ConfigureAwait(false);
             return;
         }
 

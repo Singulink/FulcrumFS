@@ -1,0 +1,404 @@
+using FulcrumFS.Backup;
+
+namespace FulcrumFS;
+
+// The closing and the listing of chains on a target that fails, or changes, in the middle of a call, and the wait of the closing for a lease. What holds on
+// every kind of target is in BackupChainCallsTests.
+[PrefixTestClass]
+public sealed class BackupChainCloseTests
+{
+    private static readonly DateTime _now = new(2026, 11, 13, 2, 0, 0, DateTimeKind.Utc);
+
+    private static readonly BackupChainInfoFile _info = new(
+        Guid.NewGuid(), Guid.NewGuid(), BackupTargetContent.AllFiles, new BackupPolicy(TimeSpan.FromDays(90), "target") { TimeValidation = BackupTimeValidation.SystemClock })
+    {
+        FirstRestorableRun = 3,
+        AsOf = new ChangeSetReference(42, Guid.NewGuid()),
+    };
+
+    private static readonly BackupChainAddress _chain = new(_info.RepositoryId, _info.ChainId);
+
+    private readonly ManualTimeProvider _time = new(_now);
+
+    public required TestContext TestContext { get; set; }
+
+    private CancellationToken Token => TestContext.CancellationToken;
+
+    // --- Interruptions ---
+
+    // Whichever call is the one that fails, whether it was carried out or not, the chain is as it was or closed, and closing it again settles it.
+    [TestMethod]
+    [DataRow(nameof(FakeBackupOperation.OpenReader), 0, false, false)]
+    [DataRow(nameof(FakeBackupOperation.OpenRead), 0, false, false)]
+    [DataRow(nameof(FakeBackupOperation.OpenWriter), 0, false, false)]
+    [DataRow(nameof(FakeBackupOperation.OpenWriter), 0, true, false)]
+    [DataRow(nameof(FakeBackupOperation.OpenRead), 1, false, false)]
+    [DataRow(nameof(FakeBackupOperation.Commit), 0, false, false)]
+    [DataRow(nameof(FakeBackupOperation.Commit), 0, true, true)]
+    public async Task Close_ThatFailsAtAnyCall_LeavesTheChainAsItWasOrClosed_AndCanBeRepeated(
+        string operation, int skip, bool isCarriedOut, bool isClosedThen)
+    {
+        var target = NewTarget();
+        byte[] before = GetContent(target);
+
+        target.Fail(new FakeBackupFailure(Enum.Parse<FakeBackupOperation>(operation), BackupTargetErrorKind.Unreachable) { Skip = skip, IsCarriedOut = isCarriedOut });
+        await ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => CloseAsync(target));
+
+        byte[] between = GetContent(target);
+
+        if (isClosedThen)
+            ShouldBeClosedAt(target, _now);
+        else
+            between.ShouldBe(before);
+
+        _time.Advance(TimeSpan.FromHours(1));
+        (await CloseAsync(target)).ShouldBeTrue();
+
+        if (isClosedThen)
+            GetContent(target).ShouldBe(between);
+        else
+            ShouldBeClosedAt(target, _now.AddHours(1));
+    }
+
+    // The end of the process, before and after the commit.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Close_WhoseProcessEndsAtTheCommit_LeavesTheChainAsItWasOrClosed_AndCanBeRepeated(bool isAfterIt)
+    {
+        var target = NewTarget();
+        byte[] before = GetContent(target);
+
+        target.Calling = call =>
+        {
+            if (call.Operation == (isAfterIt ? FakeBackupOperation.GiveUp : FakeBackupOperation.Commit))
+                target.CrashWriter(_chain);
+
+            return Task.CompletedTask;
+        };
+
+        try
+        {
+            await CloseAsync(target);
+        }
+        catch (FakeBackupCrashException)
+        {
+        }
+
+        target.Calling = null;
+
+        if (isAfterIt)
+            ShouldBeClosedAt(target, _now);
+        else
+            GetContent(target).ShouldBe(before);
+
+        (await CloseAsync(target)).ShouldBeTrue();
+        ShouldBeClosedAt(target, _now);
+    }
+
+    // --- Changes in between ---
+
+    // Also what a target answers with a conflict whose provider sent the commit again after it had been carried out.
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Close_ChainThatIsClosedByAnother_IsDone_AndKeepsTheOtherClose(bool isBeforeTheLease)
+    {
+        var target = NewTarget();
+        byte[] closed = (_info with { Closing = new BackupChainClosing(41, _now.AddDays(-1)) }).GetContent(Guid.NewGuid());
+
+        At(target, isBeforeTheLease ? FakeBackupOperation.OpenWriter : FakeBackupOperation.Commit, () => SetContent(target, closed));
+
+        (await CloseAsync(target)).ShouldBeTrue();
+        GetContent(target).ShouldBe(closed);
+    }
+
+    [TestMethod]
+    public async Task Close_ChainThatIsChangedUnderTheCommit_IsAConflict_AndKeepsTheChange()
+    {
+        var target = NewTarget();
+        byte[] changed = (_info with { Bytes = 9 }).GetContent(Guid.NewGuid());
+
+        At(target, FakeBackupOperation.Commit, () => SetContent(target, changed));
+
+        await ShouldFailAsync(BackupTargetErrorKind.Conflict, () => CloseAsync(target));
+        GetContent(target).ShouldBe(changed);
+    }
+
+    // What was seen before the lease was taken does not count: the close goes on from what is there under it.
+    [TestMethod]
+    public async Task Close_ChainThatIsChangedBeforeTheLease_ClosesWhatIsThereThen()
+    {
+        var target = NewTarget();
+        var changed = _info with { AsOf = new ChangeSetReference(43, Guid.NewGuid()), Bytes = 9 };
+
+        At(target, FakeBackupOperation.OpenWriter, () => SetContent(target, changed.GetContent(Guid.NewGuid())));
+
+        (await CloseAsync(target)).ShouldBeTrue();
+        var info = GetInfo(target);
+        (info.Closing, info.Bytes).ShouldBe((new BackupChainClosing(43, _now), 9));
+    }
+
+    [TestMethod]
+    [DataRow(nameof(FakeBackupOperation.OpenWriter))]
+    [DataRow(nameof(FakeBackupOperation.Commit))]
+    public async Task Close_ChainThatGoesInBetween_FindsNone_AndDoesNotBringItBack(string operation)
+    {
+        var target = NewTarget();
+        At(target, Enum.Parse<FakeBackupOperation>(operation), () => target.RemoveObject(_chain, BackupChainLayout.ChainInfoFileKey));
+
+        (await CloseAsync(target)).ShouldBeFalse();
+        target.GetObjects(_chain).ShouldBeEmpty();
+    }
+
+    // Not even an empty one, which a writer that may create the chain would hold then.
+    [TestMethod]
+    public async Task Close_ChainThatGoesBeforeTheLease_OpensNoWriter()
+    {
+        var target = NewTarget();
+        var calls = new List<FakeBackupOperation>();
+
+        At(target, FakeBackupOperation.OpenWriter, () =>
+        {
+            target.RemoveObject(_chain, BackupChainLayout.ChainInfoFileKey);
+
+            target.Calling = call =>
+            {
+                calls.Add(call.Operation);
+                return Task.CompletedTask;
+            };
+        });
+
+        (await CloseAsync(target)).ShouldBeFalse();
+        calls.ShouldBeEmpty();
+    }
+
+    // Between the opening of the writer and the reading under its lease.
+    [TestMethod]
+    public async Task Close_ChainThatGoesUnderTheLease_FindsNone()
+    {
+        var target = NewTarget();
+        int reads = 0;
+
+        target.Calling = call =>
+        {
+            if (call.Operation is FakeBackupOperation.OpenRead && ++reads is 2)
+                target.RemoveObject(_chain, BackupChainLayout.ChainInfoFileKey);
+
+            return Task.CompletedTask;
+        };
+
+        (await CloseAsync(target)).ShouldBeFalse();
+    }
+
+    // --- The wait for the lease ---
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task CloseWaitingForLease_OfAWriterThatEnded_WaitsForItsLease_AndCloses(bool isS3)
+    {
+        await using BackupTargetTestHost host = isS3
+            ? new S3BackupTargetTestHost(new FakeS3Service())
+            : new FakeBackupTargetTestHost(new FakeBackupTarget(Random.Shared.Next(), _time) { LeasePeriod = TimeSpan.FromMinutes(1) }, _time);
+
+        var time = host is S3BackupTargetTestHost s3 ? s3.Time : _time;
+        var target = host.GetTarget();
+        var writer = await target.OpenWriterAsync(_chain, BackupChainOpenMode.CreateIfMissing, Token);
+
+        await writer.CommitAsync(BackupChainLayout.ChainInfoFileKey, NewContent(), BackupCondition.MustNotExist, Token);
+        await host.InterruptAsync(_chain, writer);
+
+        // What the timers that are set are for is not told apart: the clock is moved until the call has ended, and never by as much as a period at once.
+        var start = time.GetUtcNow();
+        var close = BackupChainClose.CloseWaitingForLeaseAsync(target, _chain, time.ManualTimers, Token);
+
+        while (!close.IsCompleted)
+        {
+            if (time.ManualTimersSet > 0)
+                time.Advance(TimeSpan.FromSeconds(1));
+
+            await Task.Delay(1, Token);
+        }
+
+        (await close).ShouldBeTrue();
+        (time.GetUtcNow() - start).ShouldBeGreaterThanOrEqualTo(TimeSpan.FromMinutes(1));
+
+        await using var reader = await target.OpenReaderAsync(_chain, Token);
+        (await BackupChainInfoReader.TryReadAsync(reader, _chain, Token)).ShouldNotBeNull().File.Closing.ShouldNotBeNull();
+    }
+
+    [TestMethod]
+    public async Task CloseWaitingForLease_OfAWriterThatGoesOn_FailsAfterOneWait()
+    {
+        var target = NewTarget(TimeSpan.FromMinutes(1));
+        await using var writer = await target.OpenWriterAsync(_chain, BackupChainOpenMode.Existing, Token);
+        var getOpens = CountOpens(target);
+
+        var close = BackupChainClose.CloseWaitingForLeaseAsync(target, _chain, _time.ManualTimers, Token);
+
+        while (_time.ManualTimersSet is 0)
+            await Task.Delay(1, Token);
+
+        close.IsCompleted.ShouldBeFalse();
+        getOpens().ShouldBe(1);
+        _time.Advance(TimeSpan.FromMinutes(2));
+
+        await ShouldFailAsync(BackupTargetErrorKind.LeaseHeld, () => close);
+        getOpens().ShouldBe(2);
+        GetInfo(target).Closing.ShouldBeNull();
+    }
+
+    // Such as a lock file, of which it is known at once that somebody holds it.
+    [TestMethod]
+    public async Task CloseWaitingForLease_OnATargetWhoseLeaseHasNoPeriod_FailsAtOnce()
+    {
+        var target = NewTarget();
+        await using var writer = await target.OpenWriterAsync(_chain, BackupChainOpenMode.Existing, Token);
+        var getOpens = CountOpens(target);
+
+        await ShouldFailAsync(
+            BackupTargetErrorKind.LeaseHeld, () => BackupChainClose.CloseWaitingForLeaseAsync(target, _chain, _time.ManualTimers, Token));
+
+        getOpens().ShouldBe(1);
+    }
+
+    [TestMethod]
+    public async Task CloseWaitingForLease_ThatIsCancelledMeanwhile_IsCancelled()
+    {
+        var target = NewTarget(TimeSpan.FromMinutes(1));
+        await using var writer = await target.OpenWriterAsync(_chain, BackupChainOpenMode.Existing, Token);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        var close = BackupChainClose.CloseWaitingForLeaseAsync(target, _chain, _time.ManualTimers, cancellation.Token);
+
+        while (_time.ManualTimersSet is 0)
+            await Task.Delay(1, Token);
+
+        await cancellation.CancelAsync();
+        await Should.ThrowAsync<OperationCanceledException>(() => close);
+        GetInfo(target).Closing.ShouldBeNull();
+    }
+
+    // --- The listing ---
+
+    [TestMethod]
+    public async Task List_ChainThatGoesBetweenTheListingAndItsReading_IsLeftOut()
+    {
+        var target = NewTarget();
+        At(target, FakeBackupOperation.OpenReader, () => target.RemoveObject(_chain, BackupChainLayout.ChainInfoFileKey));
+
+        (await ListAsync(target)).ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    [DataRow(nameof(FakeBackupOperation.OpenReader))]
+    [DataRow(nameof(FakeBackupOperation.OpenRead))]
+    [DataRow(nameof(FakeBackupOperation.Read))]
+    public async Task List_ChainThatTheTargetFailsFor_IsGivenWithTheFailure_AndTheOthersAreRead(string operation)
+    {
+        var target = NewTarget();
+        var other = new BackupChainInfoFile(Guid.NewGuid(), Guid.NewGuid(), BackupTargetContent.AllFiles, new BackupPolicy(TimeSpan.FromDays(1), "target"));
+        target.SetObject(new(other.RepositoryId, other.ChainId), BackupChainLayout.ChainInfoFileKey, other.GetContent(Guid.NewGuid()));
+        target.Fail(new FakeBackupFailure(Enum.Parse<FakeBackupOperation>(operation), BackupTargetErrorKind.Refused));
+
+        var chains = await ListAsync(target);
+
+        chains.Count.ShouldBe(2);
+        chains.Single(c => c.Failure is not null).Failure.ShouldBeOfType<BackupTargetException>().Kind.ShouldBe(BackupTargetErrorKind.Refused);
+        chains.Single(c => c.Failure is null).IsClosed.ShouldBeFalse();
+    }
+
+    [TestMethod]
+    public async Task List_ThatTheTargetCannotMake_Fails()
+    {
+        var target = NewTarget();
+        target.Fail(new FakeBackupFailure(FakeBackupOperation.ListChains, BackupTargetErrorKind.Unreachable));
+
+        await ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => ListAsync(target));
+    }
+
+    [TestMethod]
+    public async Task Calls_RefuseMissingArguments()
+    {
+        var target = NewTarget();
+        var chain = new BackupChainInfo(_info);
+
+        Should.Throw<ArgumentNullException>(() => FileRepoBackup.ListChainsAsync(null!)).ParamName.ShouldBe("target");
+        (await Should.ThrowAsync<ArgumentNullException>(() => FileRepoBackup.CloseChainAsync(null!, chain, Token))).ParamName.ShouldBe("target");
+        (await Should.ThrowAsync<ArgumentNullException>(() => FileRepoBackup.CloseChainAsync(target, null!, Token))).ParamName.ShouldBe("chain");
+    }
+
+    private static BackupContent NewContent() => BackupContent.FromBytes(_info.GetContent(Guid.NewGuid()));
+
+    private static byte[] GetContent(FakeBackupTarget target) => target.GetObjects(_chain)[BackupChainLayout.ChainInfoFileKey];
+
+    private static void SetContent(FakeBackupTarget target, byte[] content) => target.SetObject(_chain, BackupChainLayout.ChainInfoFileKey, content);
+
+    private static BackupChainInfoFile GetInfo(FakeBackupTarget target) => BackupChainInfoFile.Parse(GetContent(target)).File.ShouldNotBeNull();
+
+    private static void ShouldBeClosedAt(FakeBackupTarget target, DateTime time)
+    {
+        GetInfo(target).Closing.ShouldBe(new BackupChainClosing(42, time));
+    }
+
+    // Does something once, when a call of a kind is about to be made.
+    private static void At(FakeBackupTarget target, FakeBackupOperation operation, Action action)
+    {
+        target.Calling = call =>
+        {
+            if (call.Operation == operation)
+            {
+                target.Calling = null;
+                action();
+            }
+
+            return Task.CompletedTask;
+        };
+    }
+
+    private static Func<int> CountOpens(FakeBackupTarget target)
+    {
+        int opens = 0;
+
+        target.Calling = call =>
+        {
+            if (call.Operation is FakeBackupOperation.OpenWriter)
+                Interlocked.Increment(ref opens);
+
+            return Task.CompletedTask;
+        };
+
+        return () => Volatile.Read(ref opens);
+    }
+
+    private static async Task<BackupTargetException> ShouldFailAsync(BackupTargetErrorKind kind, Func<Task> action)
+    {
+        var exception = await Should.ThrowAsync<BackupTargetException>(action);
+        exception.Kind.ShouldBe(kind, exception.Message);
+
+        return exception;
+    }
+
+    // A target with the chain, which is open and held by nobody.
+    private FakeBackupTarget NewTarget(TimeSpan leasePeriod = default)
+    {
+        var target = new FakeBackupTarget(Random.Shared.Next(), _time) { LeasePeriod = leasePeriod };
+        TestContext.WriteLine($"Seed: {target.Seed}");
+        SetContent(target, _info.GetContent(Guid.NewGuid()));
+
+        return target;
+    }
+
+    private Task<bool> CloseAsync(FakeBackupTarget target) => BackupChainClose.CloseAsync(target, _chain, _time, Token);
+
+    private async Task<List<BackupChainInfo>> ListAsync(BackupTarget target)
+    {
+        var chains = new List<BackupChainInfo>();
+
+        await foreach (var chain in FileRepoBackup.ListChainsAsync(target, cancellationToken: Token))
+            chains.Add(chain);
+
+        return chains;
+    }
+}

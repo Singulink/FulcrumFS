@@ -305,10 +305,9 @@ internal sealed class RepoLayout
         if (!info.IsBackupChain)
             return;
 
-        // The entry point is named as text: it comes with the slice of the plan that reads chains (T5).
         throw new NotSupportedException(
             $"The directory '{BaseDirectory.PathDisplay}' is a backup chain of a FulcrumFS repository and cannot be opened as a repository: it still " +
-            "holds files that the repository has deleted. To read it, open it with FileRepoBackup.OpenChainReadOnly.");
+            $"holds files that the repository has deleted. To read it, open it with {nameof(FileRepoBackup)}.{nameof(FileRepoBackup.OpenChainReadOnly)}.");
     }
 
     /// <summary>

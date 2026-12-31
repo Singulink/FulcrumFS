@@ -1,8 +1,8 @@
 namespace FulcrumFS;
 
 // The refusal of a directory whose info file marks it as a backup chain (the plan's section 4 and 10.7): by an open with full access, before the lock
-// file is opened and again under the lock, by a read-only open and by the dry run of an upgrade, with nothing created or changed in the chain; and the
-// switch with which the entry point for chains opens one.
+// file is opened and again under the lock, by a read-only open and by the dry run of an upgrade, with nothing created or changed in the chain. The entry point
+// that opens one is in FileRepoBackupOpenChainReadOnlyTests.
 [PrefixTestClass]
 public sealed class RepoBackupChainTests
 {
@@ -118,26 +118,6 @@ public sealed class RepoBackupChainTests
         await ShouldBeRefusedAsync(h, async () => await FileRepoEnumerateTestHarness.EnumerateAsync(reader, TestContext.CancellationToken));
 
         await ShouldBeRefusedAsync(h, () => reader.EnsureInitializedAsync(TestContext.CancellationToken));
-    }
-
-    [TestMethod]
-    public void ReadOnlyAccess_ThatAllowsAChain_OpensIt_AndChangesNothing_AndOneThatDoesNot_RefusesIt()
-    {
-        var h = CreateChain();
-        string before = RepoOwnerTestHarness.TreeSnapshot(h.BaseDirectory);
-
-        var refusing = new RepoReadOnlyAccess(h.BaseDirectory);
-        ShouldNameTheEntryPoint(h, Should.Throw<NotSupportedException>(() => refusing.EnsureOpen(TestContext.CancellationToken)));
-        refusing.IsOpen.ShouldBeFalse();
-
-        var allowing = new RepoReadOnlyAccess(h.BaseDirectory, allowBackupChain: true);
-        allowing.EnsureOpen(TestContext.CancellationToken);
-
-        (allowing.IsOpen, allowing.FormatVersion).ShouldBe((true, 3));
-        allowing.RepositoryId.ShouldBe(InfoFile.Read(h.BaseDirectory).File!.RepositoryId);
-
-        allowing.Reopen(TestContext.CancellationToken);
-        RepoOwnerTestHarness.TreeSnapshot(h.BaseDirectory).ShouldBe(before);
     }
 
     [TestMethod]

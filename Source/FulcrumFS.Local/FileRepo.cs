@@ -148,6 +148,20 @@ public sealed partial class FileRepo : IFileRepo, IDisposable, IAsyncDisposable
     }
 
     /// <summary>
+    /// Initializes a new instance of the <see cref="FileRepo"/> class that reads a backup chain (see <see cref="FileRepoBackup.OpenChainReadOnly"/>).
+    /// </summary>
+    internal FileRepo(FileSystemBackupChain chain)
+    {
+        Options = FileRepoOptions.CreateReadOnly(chain.Directory);
+        Options.Freeze(nameof(chain));
+        BaseDirectory = chain.Directory;
+
+        _readOnly = new RepoReadOnlyAccess(chain);
+        _layout = _readOnly.Layout;
+        _reader = new RepoGroupReader(_layout);
+    }
+
+    /// <summary>
     /// Gets the configuration options for the file repository. The returned instance is frozen and cannot be modified.
     /// </summary>
     public FileRepoOptions Options { get; }

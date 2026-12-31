@@ -9,12 +9,11 @@ namespace FulcrumFS;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>The open</b> (<see cref="EnsureOpen"/>) reads the info file and looks for the files directory. It accepts format version 3, under the
+/// <b>The open</b> (<see cref="EnsureOpenAsync"/>) reads the info file and looks for the files directory. It accepts format version 3, under the
 /// <c>upgrading</c> flag as well, and format version 2, whose groups format version 3 reads as they stand (the plan's section 12). It refuses format
 /// version 1 with a message that says to upgrade it, and a newer format version unless its <c>read-compat-version</c> says that this library reads its
-/// files. It refuses a backup chain, which has the layout of a repository and holds files that the repository has deleted, unless the instance
-/// was made to read one. What an open found is kept, and a failure is not: the next operation opens again, so a repository that its owner upgrades
-/// from format version 1 meanwhile is opened then. What is kept is replaced when the application asks for the open itself (<see cref="Reopen"/>),
+/// files. It refuses a backup chain, which has the layout of a repository and holds files that the repository has deleted. What an open found is kept, and a failure is not: the next operation opens again, so a repository that its owner upgrades
+/// from format version 1 meanwhile is opened then. What is kept is replaced when the application asks for the open itself (<see cref="ReopenAsync"/>),
 /// and dropped when a fetch finds the files directory gone (<see cref="ThrowIfGone"/>): nothing else tells a read-only instance, which makes no
 /// health checks, that its repository was upgraded, moved or deleted, or that its volume is away.</para>
 /// <para>
@@ -31,6 +30,10 @@ namespace FulcrumFS;
 /// What the flags cannot say is what the owner has in memory: the files of the transactions it has not written a line for, and those it adds after the
 /// reading. A file of those has no flag. The enumeration says so.</para>
 /// <para>
+/// <b>An instance for a backup chain</b> (the plan's 10.7) opens nothing else. Its open wants the info file to mark the directory as a chain, and the
+/// <c>chain.info</c> to be that of the chain and not to say that the chain is being deleted. Its flags are the markers of the chain's unresolved files,
+/// which are read once, with the same checks before: a run that is being applied meanwhile can change them during the reading.</para>
+/// <para>
 /// The type is safe for concurrent use.</para>
 /// </remarks>
 internal sealed class RepoReadOnlyAccess
@@ -41,7 +44,8 @@ internal sealed class RepoReadOnlyAccess
     // The pause before each further reading: a run that resolves lost files or removes waiting files changes the listing once for each.
     private static readonly TimeSpan FlagsReadingPause = TimeSpan.FromMilliseconds(250);
 
-    private readonly bool _allowBackupChain;
+    // The chain that the instance is for, or null for a repository.
+    private readonly FileSystemBackupChain? _chain;
 
     private volatile OpenedRepository? _opened;
     private volatile bool _isDisposed;
@@ -50,12 +54,18 @@ internal sealed class RepoReadOnlyAccess
     /// Initializes a new instance of the <see cref="RepoReadOnlyAccess"/> class for the repository with the specified base directory. Nothing is read.
     /// </summary>
     /// <param name="baseDirectory">The base directory of the repository.</param>
-    /// <param name="allowBackupChain"><see langword="true"/> to open a backup chain too, which only the entry point for chains does (the plan's 10.7).
-    /// </param>
-    public RepoReadOnlyAccess(IAbsoluteDirectoryPath baseDirectory, bool allowBackupChain = false)
+    public RepoReadOnlyAccess(IAbsoluteDirectoryPath baseDirectory)
     {
         Layout = new RepoLayout(baseDirectory);
-        _allowBackupChain = allowBackupChain;
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="RepoReadOnlyAccess"/> class for a backup chain, which only the entry point for chains does (see
+    /// <see cref="FileRepoBackup.OpenChainReadOnly"/>). Nothing is read.
+    /// </summary>
+    public RepoReadOnlyAccess(FileSystemBackupChain chain) : this(chain.Directory)
+    {
+        _chain = chain;
     }
 
     /// <summary>
@@ -105,8 +115,11 @@ internal sealed class RepoReadOnlyAccess
     /// whose files this library does not read.</exception>
     /// <exception cref="IOException">The info file could not be read.</exception>
     /// <exception cref="UnauthorizedAccessException">The info file could not be read for want of access.</exception>
+    /// <exception cref="InvalidOperationException">The instance is for a backup chain, and the chain is being deleted or the directory is no chain.
+    /// </exception>
+    /// <exception cref="BackupTargetException">The instance is for a backup chain, and its target is not there or cannot be read.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
-    public void EnsureOpen(CancellationToken cancellationToken)
+    public async ValueTask EnsureOpenAsync(CancellationToken cancellationToken)
     {
         if (_opened is not null)
             return;
@@ -114,11 +127,11 @@ internal sealed class RepoReadOnlyAccess
         cancellationToken.ThrowIfCancellationRequested();
 
         // Two opens at the same moment read the same file and keep the same values, so neither waits for the other.
-        _opened = Open();
+        _opened = await OpenAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Opens the repository again, as <see cref="EnsureOpen"/> opens it the first time, and keeps what this open found in the place of what an
+    /// Opens the repository again, as <see cref="EnsureOpenAsync"/> opens it the first time, and keeps what this open found in the place of what an
     /// earlier one did: the format version and the ID of a repository that was upgraded since. An open that fails changes nothing.
     /// </summary>
     /// <exception cref="DirectoryNotFoundException">The base directory does not exist, is not a repository, or has no files directory.</exception>
@@ -127,11 +140,14 @@ internal sealed class RepoReadOnlyAccess
     /// whose files this library does not read.</exception>
     /// <exception cref="IOException">The info file could not be read.</exception>
     /// <exception cref="UnauthorizedAccessException">The info file could not be read for want of access.</exception>
+    /// <exception cref="InvalidOperationException">The instance is for a backup chain, and the chain is being deleted or the directory is no chain.
+    /// </exception>
+    /// <exception cref="BackupTargetException">The instance is for a backup chain, and its target is not there or cannot be read.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
-    public void Reopen(CancellationToken cancellationToken)
+    public async ValueTask ReopenAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        _opened = Open();
+        _opened = await OpenAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -149,7 +165,7 @@ internal sealed class RepoReadOnlyAccess
         _opened = null;
 
         throw new DirectoryNotFoundException(
-            $"The files directory of the FulcrumFS repository at '{Layout.BaseDirectory.PathDisplay}' is no longer there: the repository was moved " +
+            $"The files directory of the FulcrumFS {What} at '{Layout.BaseDirectory.PathDisplay}' is no longer there: the {What} was moved " +
             "or deleted after this read-only instance opened it, or its volume is away. No file can be read until it is back.",
             notFound);
     }
@@ -163,12 +179,18 @@ internal sealed class RepoReadOnlyAccess
     /// <exception cref="InvalidDataException">The info file is malformed.</exception>
     /// <exception cref="IOException">A file or a directory of the journal could not be read, or the journal changed during each reading.</exception>
     /// <exception cref="UnauthorizedAccessException">A file or a directory of the journal could not be read for want of access.</exception>
+    /// <exception cref="InvalidOperationException">The instance is for a backup chain, and the chain is being deleted or the directory is no chain.
+    /// </exception>
+    /// <exception cref="BackupTargetException">The instance is for a backup chain, and its target is not there or cannot be read.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     public async ValueTask<RepoFileFlags> ReadFileFlagsAsync(CancellationToken cancellationToken)
     {
         // The reading is synchronous I/O over the whole journal. ForceYielding without ContinueOnCapturedContext is Task.Yield without capturing the
         // caller's synchronization context.
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+
+        if (_chain is not null)
+            return await ReadChainFlagsAsync(_chain, cancellationToken).ConfigureAwait(false);
 
         ThrowIfNotEnumerable(ReadInfoFile());
 
@@ -225,16 +247,98 @@ internal sealed class RepoReadOnlyAccess
         }
     }
 
-    // Reads the info file, and refuses a backup chain unless this instance is for one. Nothing can be said of a directory of a newer format version,
-    // whose info file is not read beyond its versions.
+    private string What => _chain is null ? "repository" : "backup chain";
+
+    // Reads the info file, and refuses a backup chain. Nothing can be said of a directory of a newer format version, whose info file is not read beyond
+    // its versions.
     private InfoFileReadResult ReadInfoFile()
     {
         var result = Layout.ReadInfoFileOfAnyVersion();
 
-        if (!_allowBackupChain && result.File is { } info)
+        if (result.File is { } info)
             Layout.ThrowIfBackupChain(info);
 
         return result;
+    }
+
+    // An instance for a repository has nothing to wait for.
+    private ValueTask<OpenedRepository> OpenAsync(CancellationToken cancellationToken)
+    {
+        return _chain is null ? ValueTask.FromResult(Open()) : OpenChainAsync(_chain, cancellationToken);
+    }
+
+    // The open of a chain, and what each enumeration of one checks again. All is read, and nothing is held: a chain can be written to, closed and marked for
+    // deletion at any moment after this.
+    private async ValueTask<OpenedRepository> OpenChainAsync(FileSystemBackupChain chain, CancellationToken cancellationToken)
+    {
+        string path = chain.Directory.PathDisplay;
+
+        // A target that is away is told from a chain that does not exist.
+        chain.ThrowIfNotReachable();
+
+        if (!FileSystemBackupChain.Exists(chain.InfoFile))
+            throw NoChain();
+
+        var result = Layout.ReadInfoFileOfAnyVersion();
+
+        if (result.Status is InfoFileReadStatus.NewerFormat)
+        {
+            throw new NotSupportedException(
+                $"The backup chain at '{path}' has format version {result.Versions.Format}, which is newer than this version of FulcrumFS supports " +
+                $"({InfoFile.SupportedVersion}).");
+        }
+
+        if (!result.File!.IsBackupChain)
+        {
+            throw new InvalidOperationException(
+                $"The directory '{path}' is a FulcrumFS repository and not a backup chain of one. To read it, open it with " +
+                $"{nameof(FileRepo)}.{nameof(FileRepo.OpenReadOnly)}.");
+        }
+
+        var reader = new FileSystemBackupReader(chain);
+
+        await using (reader.ConfigureAwait(false))
+        {
+            if (await BackupChainInfoReader.TryReadAsync(reader, chain.Address, cancellationToken).ConfigureAwait(false) is not { } info)
+                throw NoChain();
+
+            if (info.File.IsBeingDeleted)
+            {
+                throw new InvalidOperationException(
+                    $"The backup chain at '{path}' is being deleted, and some of the files that it held may be gone, so it cannot be opened.");
+            }
+        }
+
+        if (!Layout.FilesDirectory.Exists)
+            throw new DirectoryNotFoundException($"The backup chain at '{path}' is damaged: its files directory is missing.");
+
+        return new OpenedRepository(InfoFile.SupportedVersion, chain.Address.RepositoryId);
+
+        DirectoryNotFoundException NoChain() => new(
+            $"There is no backup chain at '{path}': the directory does not exist or is not that of a chain, or the chain was only half created or is all but " +
+            "deleted.");
+    }
+
+    // The flags of the files of a chain: those with a marker were unresolved in the last run that was applied (the plan's 10.7).
+    private async ValueTask<RepoFileFlags> ReadChainFlagsAsync(FileSystemBackupChain chain, CancellationToken cancellationToken)
+    {
+        await OpenChainAsync(chain, cancellationToken).ConfigureAwait(false);
+
+        const string prefix = BackupChainLayout.IndeterminateDirectoryKey + "/";
+        var flags = new JournalFileFlagsTable();
+        var reader = new FileSystemBackupReader(chain);
+
+        await using (reader.ConfigureAwait(false))
+        {
+            await foreach (var marker in reader.ListAsync(prefix, cancellationToken).ConfigureAwait(false))
+            {
+                if (BackupText.TryParseFileId(marker.Key.AsSpan(prefix.Length), out var fileGuid))
+                    flags.Add(fileGuid, JournalFileFlags.Indeterminate);
+            }
+        }
+
+        flags.Complete();
+        return new RepoFileFlags(flags);
     }
 
     private OpenedRepository Open()

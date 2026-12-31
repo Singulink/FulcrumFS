@@ -25,7 +25,7 @@ public sealed class RepoInfoFileReplacementTests
         var layout = new RepoLayout(h.BaseDirectory) { InfoFileWait = _timeout };
         var opening = new RepoReadOnlyAccess(h.BaseDirectory) { Layout = { InfoFileWait = _timeout } };
         var enumerating = new RepoReadOnlyAccess(h.BaseDirectory) { Layout = { InfoFileWait = _timeout } };
-        enumerating.EnsureOpen(TestContext.CancellationToken);
+        await enumerating.EnsureOpenAsync(TestContext.CancellationToken);
 
         await using var owner = h.NewOwner();
         owner.Layout.InfoFileWait = _timeout;
@@ -40,7 +40,7 @@ public sealed class RepoInfoFileReplacementTests
             readers =
             [
                 Task.Run(() => layout.ReadAnyInfoFile().RepositoryId.ShouldBe(repositoryId)),
-                Task.Run(() => opening.EnsureOpen(TestContext.CancellationToken)),
+                Task.Run(() => opening.EnsureOpenAsync(TestContext.CancellationToken).AsTask()),
                 Task.Run(async () => await enumerating.ReadFileFlagsAsync(TestContext.CancellationToken)),
                 owner.OpenAsync(create: true),
             ];
@@ -147,7 +147,7 @@ public sealed class RepoInfoFileReplacementTests
         [
             () => FileRepo.DryRunUpgrade(h.BaseDirectory).IsNeeded.ShouldBeFalse(),
             () => new RepoLayout(h.BaseDirectory).PrepareForCreate(),
-            () => new RepoReadOnlyAccess(h.BaseDirectory).EnsureOpen(CancellationToken.None),
+            () => new RepoReadOnlyAccess(h.BaseDirectory).EnsureOpenAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult(),
         ];
 
         var reading = reads.Select(read => Task.Run(() =>

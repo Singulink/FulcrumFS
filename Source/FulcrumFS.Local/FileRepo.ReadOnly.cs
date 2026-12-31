@@ -31,7 +31,7 @@ public sealed partial class FileRepo
     /// that is deleting a file, a fetch or an open of that file can fail on Windows with an <see cref="IOException"/> at that instant instead of
     /// reporting it not found, and trying again reports it not found. It refuses a repository of format version 1, which has to be upgraded first (see
     /// <see cref="DryRunUpgrade"/>), and a directory that is a backup chain, which has the layout of a repository and holds files that the repository has
-    /// deleted. It enumerates only a repository of format version 3 whose upgrade is done, with flags that are its best reading of
+    /// deleted (see <see cref="FileRepoBackup.OpenChainReadOnly"/> for those). It enumerates only a repository of format version 3 whose upgrade is done, with flags that are its best reading of
     /// the owner's records (see <see cref="EnumerateFilesAsync"/>).</para>
     /// <para>
     /// Every member that writes, or that is the owner's, throws an <see cref="InvalidOperationException"/> on the instance, or returns a task that fails

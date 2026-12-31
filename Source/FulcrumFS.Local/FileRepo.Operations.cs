@@ -39,7 +39,7 @@ public sealed partial class FileRepo
     /// <see cref="RepoOwner.EnsureLockAsync"/>).</para>
     /// <para>
     /// <b>A read-only instance</b> takes no lock: it opens the repository once, by reading its info file without waiting (see
-    /// <see cref="RepoReadOnlyAccess.EnsureOpen"/>), and an open that failed is made again by the next operation.</para>
+    /// <see cref="RepoReadOnlyAccess.EnsureOpenAsync"/>), and an open that failed is made again by the next operation.</para>
     /// </remarks>
     /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
     /// <exception cref="TimeoutException">The lock could not be had within the access wait. Its inner exception says why, where an attempt failed.
@@ -52,11 +52,7 @@ public sealed partial class FileRepo
     {
         ThrowIfDisposed();
 
-        if (_readOnly is null)
-            return Owner.EnsureLockAsync(cancellationToken);
-
-        _readOnly.EnsureOpen(cancellationToken);
-        return ValueTask.CompletedTask;
+        return _readOnly is null ? Owner.EnsureLockAsync(cancellationToken) : _readOnly.EnsureOpenAsync(cancellationToken);
     }
 
     /// <summary>
