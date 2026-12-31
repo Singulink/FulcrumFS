@@ -19,6 +19,7 @@ In development on the `format-v3` branch. This section grows as the work lands.
 
 - New `MaxTransactionIdleTime` option of `FileRepoOptions`, 24 hours by default: a housekeeping run rolls back a transaction that is not staged and through which no call was made for longer, so a transaction that the application never ends does not keep its files for good. The limit makes no run due of its own, and a transaction that holds nothing is never idle. Later calls on it throw a `RepoTransactionFinishedException` whose reason is `Idle`, and `TransactionsRolledBackAsIdle` of the run's result counts them
 - New package `Singulink.FulcrumFS.S3` with `S3BackupTarget`, a backup target in a bucket of an object storage service with the S3 protocol and atomic conditional writes. It is tested against SeaweedFS, and not yet against AWS S3 and Cloudflare R2
+- New `SntpTimeSource`, the reference time source that a backup policy needs by default. It checks the system clock against several time servers by SNTP, and answers only if more than half of them, and at least two, are within 1 second of each other
 - New `ReplaceVariantAsync` on `IFileRepo` and `FileRepo`, which generates a variant and the variants its pipeline declares again while the old content stays readable
 - New `FileId.TryFormat` overloads, and `ISpanFormattable` and `IUtf8SpanFormattable` on `FileId`, to write an ID into a buffer without allocating
 - New `FileId.IsValidGuid` to check a GUID without creating a `FileId`
