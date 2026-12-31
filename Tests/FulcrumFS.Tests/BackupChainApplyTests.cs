@@ -288,6 +288,41 @@ public sealed class BackupChainApplyTests
         h.Status.FilesLeftOut.ShouldBe(3);
     }
 
+    // An empty group is what an add leaves that failed, and no damage. But not where the chain has the file, or was to get it by the plan.
+    [TestMethod]
+    [DataRow("never there", false)]
+    [DataRow("held by the chain", true)]
+    [DataRow("emptied after the plan", true)]
+    [DataRow("variant alone", true)]
+    [DataRow("added", true)]
+    public async Task EmptyGroupOfADeletedFile_IsDamageOnlyIfTheFileWasThere(string what, bool isDamage)
+    {
+        await using var h = await CreateAsync();
+        var file = what is "held by the chain" ? h.AddToBase(1, "$main.txt=main") : File(1);
+        string[] group = what switch
+        {
+            "emptied after the plan" => ["$main.txt=main"],
+            "variant alone" => ["a.png=1"],
+            _ => [],
+        };
+
+        h.SetGroup(file, RepoGroupPlace.Retained, group);
+        await h.MakeBaseAsync();
+        h.Seal(what is "added" ? ChangeSetLine.Added(file) : ChangeSetLine.Deleted(file));
+
+        h.Fake.Calling = call =>
+        {
+            if (what is "emptied after the plan" && call.Operation is FakeBackupOperation.Commit && call.Key == BackupChainLayout.GetPlanKey(2))
+                h.SetGroup(file, RepoGroupPlace.Retained);
+
+            return Task.CompletedTask;
+        };
+
+        await h.ApplyAllAsync();
+        h.DrainDamage().ShouldBe(isDamage ? [RepoGroupDamage.ForMissingMainFile(new FileId(file))] : []);
+        h.Status.FilesLeftOut.ShouldBe(isDamage ? 1 : 0);
+    }
+
     // The number outlasts the reports, the passes that find nothing and the session, but not the instance.
     [TestMethod]
     public async Task FilesLeftOut_AreCountedOverThePassesOfTheInstance()

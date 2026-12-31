@@ -57,7 +57,7 @@ The enumeration takes no locks and does not block other repository operations. T
 > [!CAUTION]
 > Enumerating a repository reads every one of its shard directories (up to 65,536), and a sweep like the one above also queries the database once per file. On a large repository that is a long, I/O-heavy operation. Run it deliberately when you need it, not on a schedule: routine reclamation is the cleaner's job.
 
-<!-- TODO(format-v3): restoring the repository itself; backup and restore change in v3 -->
+<!-- TODO(format-v3): restoring the repository itself; backup and restore change in v3; say that every backup target needs a new chain after the repository was set back from an image (see BackupTargetState.Stopped) -->
 
 ## Next Steps
 

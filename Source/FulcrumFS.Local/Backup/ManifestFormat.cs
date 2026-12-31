@@ -5,7 +5,7 @@ namespace FulcrumFS.Backup;
 
 /// <summary>
 /// The format of a manifest of a chain, <c>backups/{run}.manifest</c>, which records what one run brought to the chain, or several where it is a merged one
-/// (the plan's 10.2 and 10.4). The plan of an apply that is under way, <c>backups/{run}.plan</c>, has the same format.
+/// (the plan's 10.2 and 10.4). The plan of an apply that is under way, <c>backups/{run}.plan</c>, has the same format but for one line.
 /// <see cref="ManifestWriter"/> writes one and <see cref="ManifestReader"/> reads it.
 /// </summary>
 /// <remarks>
@@ -30,9 +30,11 @@ namespace FulcrumFS.Backup;
 /// <para>
 /// <c>bytes</c> is by how many bytes the manifest changed the chain's byte total, before any trim, and is negative if the chain got smaller, as when a run
 /// brings smaller variants than those they replace. It comes after the lines, as it is known only once they are, so that a plan is written in one pass. The
-/// count of the trailer leaves it out, and the checksum covers it. <b>In a plan it is the size that the groups of the change set had in the chain before the
-/// apply,</b> all of them, those without a line included: the manifest's is worked out from it at the end, however often the apply was interrupted. Only an
-/// apply reads a plan.</para>
+/// count of the trailer leaves it out, and the checksum covers it.</para>
+/// <para>
+/// <b>A plan has <c>bytes-before</c> in its place:</b> the size that the groups of the change set had in the chain before the apply, all of them, those without
+/// a line included. The <c>bytes</c> of the manifest are worked out from it at the end, however often the apply was interrupted. Neither file is taken for the
+/// other.</para>
 /// <para>
 /// Every line has the number of its run, which is one of those the header names, so a merged manifest and one that never was are read alike. A file has at most
 /// one line of a kind for each run (see <see cref="ManifestLine"/> for the order).</para>
@@ -50,9 +52,14 @@ internal static class ManifestFormat
     public const string ChainName = "chain";
 
     /// <summary>
-    /// The name of the line before the trailer.
+    /// The name of the line before the trailer of a manifest.
     /// </summary>
     public const string BytesName = "bytes";
+
+    /// <summary>
+    /// The name of the line before the trailer of a plan.
+    /// </summary>
+    public const string BytesBeforeName = "bytes-before";
 
     private const int FileIdStart = 2 + BackupText.RunLength + 1;
     private const int ResolvedLineLength = FileIdStart + BackupText.IdLength;
@@ -71,7 +78,10 @@ internal static class ManifestFormat
     /// <summary>
     /// Returns the line between the last line about a file and the trailer, with its line feed.
     /// </summary>
-    public static string GetBytesLine(long bytesChange) => string.Create(CultureInfo.InvariantCulture, $"{BytesName} {bytesChange}\n");
+    public static string GetBytesLine(long bytes, bool isPlan)
+    {
+        return string.Create(CultureInfo.InvariantCulture, $"{(isPlan ? BytesBeforeName : BytesName)} {bytes}\n");
+    }
 
     /// <summary>
     /// Parses the value of the header line that names the first and the last run.

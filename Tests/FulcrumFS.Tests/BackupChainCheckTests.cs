@@ -197,7 +197,7 @@ public sealed class BackupChainCheckTests
 
         void SetPlan(ManifestHeader header)
         {
-            h.Fake.SetObject(h.Address, BackupChainLayout.GetPlanKey(header.LastRun), RestoreTestHarness.Write(header, []));
+            h.Fake.SetObject(h.Address, BackupChainLayout.GetPlanKey(header.LastRun), RestoreTestHarness.Write(header, [], isPlan: true));
         }
     }
 
@@ -210,8 +210,9 @@ public sealed class BackupChainCheckTests
         await using var h = await CreateAsync();
         await h.MakeBaseAsync();
         await h.ChangeInfoAsync(info => info.WithPolicyValues(new BackupPolicy(TimeSpan.FromDays(400), "x")));
+        var header = new ManifestHeader(h.Address.ChainId, Reference(2), 2, Reference(1), Times(2));
         string key = isManifest ? BackupChainLayout.GetManifestKey(2) : BackupChainLayout.GetPlanKey(2);
-        h.Fake.SetObject(h.Address, key, RestoreTestHarness.Write(new ManifestHeader(h.Address.ChainId, Reference(2), 2, Reference(1), Times(2)), []));
+        h.Fake.SetObject(h.Address, key, RestoreTestHarness.Write(header, [], !isManifest));
         string before = await h.DescribeChainAsync();
         await h.OpenOwnerAsync();
 
@@ -249,7 +250,7 @@ public sealed class BackupChainCheckTests
 
         await using (var writer = await h.Target.OpenWriterAsync(h.Address, BackupChainOpenMode.Existing, TestContext.CancellationToken))
         {
-            await CommitAsync(writer, BackupChainLayout.GetPlanKey(2), RestoreTestHarness.Write(header, [ManifestLine.Added(2, copied, 6)]));
+            await CommitAsync(writer, BackupChainLayout.GetPlanKey(2), RestoreTestHarness.Write(header, [ManifestLine.Added(2, copied, 6)], isPlan: true));
             await writer.PutAsync($"{BackupChainLayout.GetGroupKey(copied)}/$main.txt", BackupContent.FromBytes("copied"u8.ToArray()), default);
             await writer.FlushAsync(default);
             await writer.DeleteAllAsync([$"{BackupChainLayout.GetGroupKey(file)}/a.png"], default);
@@ -258,7 +259,9 @@ public sealed class BackupChainCheckTests
 
         h.Seal();
         await h.OpenOwnerAsync();
-        await h.ShouldStopAsync();
+
+        // Nobody is to be led to deleting the plan.
+        (await h.ShouldStopAsync()).Message.ShouldContain("The plan is to stay where it is");
 
         var info = new BackupChainInfo(await h.ReadInfoAsync());
         await using var repo = FileRepoBackup.OpenChainReadOnly((FileSystemBackupTarget)h.Target, info);

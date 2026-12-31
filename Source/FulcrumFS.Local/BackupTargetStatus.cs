@@ -51,7 +51,8 @@ public sealed class BackupTargetStatus
     /// <para>
     /// The number is kept in memory. It lasts longer than the reports, of which a limited number waits to be raised, and it is still there after the repository was
     /// lost and taken again by the same instance, once the target has been worked on. It does not survive the instance: a new one begins at zero and does not
-    /// look for what an earlier one left out. It does not go down when a file is put back, and begins at zero for a new chain.</para>
+    /// look for what an earlier one left out. It does not go down when a file is put back, which the target gets only with the next change of the file (see
+    /// <see cref="RepoCorruptionKind.MissingFile"/>), and begins at zero for a new chain.</para>
     /// </remarks>
     public long FilesLeftOut { get; internal init; }
 

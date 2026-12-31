@@ -414,7 +414,10 @@ internal sealed class BackupGroupCopyPlanner
             _bytesAdded,
             _bytesRemoved,
             chainBytes,
-            _damage ?? (IReadOnlyList<RepoGroupDamage>)[]);
+            _damage ?? (IReadOnlyList<RepoGroupDamage>)[])
+        {
+            IsSourceEmpty = _source.Files.Count is 0,
+        };
     }
 
     private bool IsHeldByChain()

@@ -234,37 +234,33 @@ public sealed class BackupChainReviewTests
         failure.ShouldNotBeNull($"{count} of 5 files were given, and nothing says that the others are missing.");
     }
 
-    // A repository that was set back, as from the image of its machine, seals another change set under a number whose apply had begun. The plan of the first is
-    // discarded, and what was copied under it is held by the chain already, so the new plan does not name it. Its file is neither in the last complete backup of
-    // the chain nor in anything that says so: the new change set can name it as unresolved, before its own apply has ended, or not at all.
+    // A repository that was set back, as from the image of its machine, seals another change set under a number whose apply had begun. The target is stopped and the
+    // plan of the first stays, which alone says that a file that was copied under it is not in the last complete backup of the chain: the new change set can name
+    // the file as unresolved, or not at all.
     [TestMethod]
-    [Ignore("Waits for the apply (BackupChainApply.Copy.cs), which is to put markers for the files of a plan that it can read before it replaces the plan.")]
     [DataRow(true)]
     [DataRow(false)]
-    public async Task Finding_Enumerate_FileThatWasCopiedUnderADiscardedPlan_IsNotGivenAsSettled(bool isNamedAgain)
+    public async Task Enumerate_FileThatWasCopiedUnderThePlanOfAnAbandonedHistory_IsNotGivenAsSettled(bool isNamedAgain)
     {
-        RepoOwnerTestHarness.RequireWindows("A file can be held open so that nothing else can read it");
-
         await using var h = await CreateAsync(isFileSystem: true);
-        h.AccessWait = TimeSpan.FromMilliseconds(100);
         await h.MakeBaseAsync();
 
         var file = BackupTestSupport.MakeFile(1, 1);
-        var blocked = BackupTestSupport.MakeFile(2, 2);
+        var other = BackupTestSupport.MakeFile(2, 2);
 
         // What the first apply left.
         var first = new ManifestHeader(h.Address.ChainId, new(2, Guid.NewGuid()), 2, Reference(1), Times(2));
 
         await using (var writer = await h.Target.OpenWriterAsync(h.Address, BackupChainOpenMode.Existing, Token))
         {
-            await BackupApplyTestHarness.CommitAsync(writer, BackupChainLayout.GetPlanKey(2), RestoreTestHarness.Write(first, [ManifestLine.Added(2, file, 7)]));
+            await BackupApplyTestHarness.CommitAsync(writer, BackupChainLayout.GetPlanKey(2), RestoreTestHarness.Write(first, [ManifestLine.Added(2, file, 7)], isPlan: true));
             await FileSystemBackupTestChain.PutAsync(writer, ($"{BackupChainLayout.GetGroupKey(file)}/$main.txt", "perhaps"));
         }
 
         (await EnumerateAsync())[file].IsIndeterminate.ShouldBeTrue();
 
-        h.SetGroup(blocked, RepoGroupPlace.Files, "$main.txt=blocked");
-        var lines = new List<ChangeSetLine> { ChangeSetLine.Added(blocked) };
+        h.SetGroup(other, RepoGroupPlace.Files, "$main.txt=other");
+        var lines = new List<ChangeSetLine> { ChangeSetLine.Added(other) };
 
         if (isNamedAgain)
         {
@@ -274,10 +270,7 @@ public sealed class BackupChainReviewTests
 
         h.Seal(lines);
         await h.OpenOwnerAsync();
-        string source = Directory.GetFiles(h.Layout.GetGroupDirectory(blocked).PathExport).Single();
-
-        using (new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.None))
-            (await h.PassAsync()).State.ShouldBe(BackupTargetState.Failed);
+        await h.ShouldStopAsync();
 
         (await EnumerateAsync())[file].IsIndeterminate.ShouldBeTrue();
 
@@ -300,7 +293,7 @@ public sealed class BackupChainReviewTests
         await ChangeInfoAsync(chain, i => i with { FirstRestorableRun = 2, AsOf = Reference(5), TrimmedThrough = new BackupRunBound(5, _now) });
 
         var header = new ManifestHeader(chain.Address.ChainId, Reference(5), 5, null, Times(5));
-        byte[] plan = RestoreTestHarness.Write(header, [ManifestLine.Added(5, file.Guid, 4)]);
+        byte[] plan = RestoreTestHarness.Write(header, [ManifestLine.Added(5, file.Guid, 4)], isPlan: true);
 
         await using (var writer = await chain.OpenWriterAsync())
             await BackupApplyTestHarness.CommitAsync(writer, BackupChainLayout.GetPlanKey(5), isDamaged ? plan[..^10] : plan);

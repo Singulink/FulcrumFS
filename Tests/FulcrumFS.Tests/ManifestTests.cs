@@ -184,6 +184,41 @@ public sealed class ManifestTests
         reader.BytesChange.ShouldBe(7);
     }
 
+    // The two files differ in one line, whose number means something else in each.
+    [TestMethod]
+    public void Plan_HasTheBytesBefore_AndIsNotReadAsAManifest_NorTheOtherWayAround()
+    {
+        var line = ManifestLine.Added(42, _file, 5);
+        byte[] manifest = Write(_header, 7, line);
+        byte[] plan = RestoreTestHarness.Write(_header, [line], isPlan: true);
+
+        string manifestText = Encoding.ASCII.GetString(manifest);
+        string body = manifestText[..manifestText.IndexOf("bytes 7", StringComparison.Ordinal)];
+        plan.ShouldBe(BackupTestSupport.WithTrailer(body + "bytes-before 0\n", 1));
+
+        using var reader = ManifestReader.Open(new MemoryStream(plan), isPlan: true);
+        Should.Throw<InvalidOperationException>(() => reader.BytesBefore);
+        reader.Verify();
+        reader.TryRead(out var read).ShouldBeTrue();
+        read.ShouldBe(line);
+        reader.TryRead(out _).ShouldBeFalse();
+        reader.BytesBefore.ShouldBe(0);
+        Should.Throw<InvalidOperationException>(() => reader.BytesChange);
+
+        Should.Throw<InvalidDataException>(() => Read(plan));
+        Should.Throw<InvalidDataException>(() => VerifyPlan(manifest));
+        Should.Throw<InvalidDataException>(() => VerifyPlan(BackupTestSupport.WithTrailer(body + "bytes-before -1\n", 1))).Message.ShouldContain("negative");
+
+        using var writer = new ManifestWriter(new MemoryStream(), _header, isPlan: true);
+        Should.Throw<ArgumentOutOfRangeException>(() => writer.Complete(-1));
+
+        static void VerifyPlan(byte[] content)
+        {
+            using var reader = ManifestReader.Open(new MemoryStream(content), isPlan: true);
+            reader.Verify();
+        }
+    }
+
     // Whatever room the lines leave in the buffer, the end of the file fits behind them.
     [TestMethod]
     public void Write_WithTheSmallestBuffer_GivesTheSame()

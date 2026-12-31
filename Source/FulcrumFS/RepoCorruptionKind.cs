@@ -61,5 +61,11 @@ public enum RepoCorruptionKind
     /// left of it either; <see cref="RepoCorruptionInfo.Message"/> says which. The backup of the repository found it, and goes on without the file. What a chain of
     /// backups already holds of it stays there.
     /// </summary>
+    /// <remarks>
+    /// <b>A file that is put back</b> after it was reported is not copied at once: the backup gets it only with the next change of the file. If that change is
+    /// its deletion, a restore to a run between the report and the deletion leaves the file out, also where it was back in the repository by then. If it is a
+    /// change of a variant, the whole file is copied without a record of its own, and every restore gives it as a live file, one to a run before it was added
+    /// included.
+    /// </remarks>
     MissingFile = 7,
 }

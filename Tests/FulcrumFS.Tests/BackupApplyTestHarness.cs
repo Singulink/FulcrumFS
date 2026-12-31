@@ -250,13 +250,14 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
 
     public static (ManifestHeader Header, ManifestLine[] Lines, long BytesChange) ParseManifest(string text)
     {
-        using var reader = ManifestReader.Open(new MemoryStream(Encoding.UTF8.GetBytes(text)));
+        bool isPlan = text.Contains($"\n{ManifestFormat.BytesBeforeName} ", StringComparison.Ordinal);
+        using var reader = ManifestReader.Open(new MemoryStream(Encoding.UTF8.GetBytes(text)), isPlan: isPlan);
         var lines = new List<ManifestLine>();
 
         while (reader.TryRead(out var line))
             lines.Add(line);
 
-        return (reader.Header, [.. lines], reader.BytesChange);
+        return (reader.Header, [.. lines], isPlan ? reader.BytesBefore : reader.BytesChange);
     }
 
     public static (ManifestHeader Header, ManifestLine[] Lines, long BytesChange) ManifestOf(SortedDictionary<string, string> chain, long run)

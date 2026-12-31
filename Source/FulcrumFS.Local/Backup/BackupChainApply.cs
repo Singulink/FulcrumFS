@@ -13,13 +13,19 @@ namespace FulcrumFS.Backup;
 /// <b>Once a pass may have applied a run number, that number never names another change set in the same history of the repository.</b> The seal takes a number
 /// again only if no change set file of that number was moved into place, so no apply can have begun for it. So a manifest or a complete plan that is not that of
 /// the next change set is from a history that was given up, as that of a primary that was set back to an earlier state. What was done under it stays in the
-/// chain, and no change set of this history names it: the chain differs from the repository for good, and the target is stopped. Nothing was copied under a
-/// plan that was never complete, which is only replaced.</para>
+/// chain, and no change set of this history names it: the chain differs from the repository for good, and the target is stopped. The plan stays as well, and says
+/// to whoever reads the chain which files may not be settled.</para>
+/// <para>
+/// <b>What that does not find.</b> A plan that cannot be read says nothing of whose it was, and is replaced. A target shows a commit whole or not at all, so it was
+/// complete once and was damaged later, and files can have been copied under it: they count as old ones, so a restore to an earlier run gives them as live. And a
+/// repository that was set back to a state after the seal of the next change set has that change set under the same ID: its apply is gone on with, and a variant
+/// that differs between that state and what was copied stays as it was copied. Nothing can tell, so whoever sets a repository back has to start new chains.
+/// </para>
 /// <para>
 /// <b>The apply of a change set</b> commits a plan, copies the groups, puts the indeterminate markers, commits the manifest, deletes the markers that the
 /// manifest ends and the plan, replaces <c>chain.info</c>, and last writes the cursor. Each step can be made again, and an apply that was interrupted is gone
 /// on with by what the chain holds: its plan, its manifest, or a <c>chain.info</c> that is one change set ahead of the cursor. The files on the way are local
-/// ones (see <see cref="BackupWorkFiles"/>), so nothing is held in memory for each file of a change set but the indeterminate ones.</para>
+/// ones (see <see cref="BackupWorkFiles"/>), so nothing is held in memory for each file of a change set but the indeterminate ones and those with damage.</para>
 /// </remarks>
 internal sealed partial class BackupChainApply
 {
@@ -242,7 +248,7 @@ internal sealed partial class BackupChainApply
 
     private IAbsoluteFilePath CheckManifest(ChangeSetHeader header, IAbsoluteFilePath? manifest)
     {
-        if (manifest is not null && TryReadManifestHeader(manifest) == GetManifestHeader(header))
+        if (manifest is not null && TryReadHeader(manifest, isPlan: false) == GetManifestHeader(header))
             return manifest;
 
         throw Stop(
@@ -254,7 +260,7 @@ internal sealed partial class BackupChainApply
     // of anything else stops the target.
     private bool CheckPlan(IAbsoluteFilePath plan, long run, ChangeSetHeader? next)
     {
-        if (TryReadManifestHeader(plan) is not { } header)
+        if (TryReadHeader(plan, isPlan: true) is not { } header)
             return false;
 
         if (run == next?.Reference.Run && header == GetManifestHeader(next))
@@ -262,16 +268,17 @@ internal sealed partial class BackupChainApply
 
         throw Stop(
             $"The chain has the plan of an apply of the change set '{header.Newest}' for the chain '{header.ChainId}', and {DescribeNext(next)}. " +
-            "What that apply may have changed in the chain is not known.");
+            "What that apply has changed in the chain is not known, so the target needs a new chain, and the repository keeps its deleted files until it has one. " +
+            "The plan is to stay where it is: without it nothing shows that the chain differs from the repository.");
     }
 
     // The header of a manifest or a plan that has its end, or null if the file cannot be read as one.
-    private static ManifestHeader? TryReadManifestHeader(IAbsoluteFilePath file)
+    private static ManifestHeader? TryReadHeader(IAbsoluteFilePath file, bool isPlan)
     {
         try
         {
             using var stream = BackupWorkFiles.OpenRead(file);
-            using var reader = ManifestReader.Open(stream);
+            using var reader = ManifestReader.Open(stream, isPlan: isPlan);
             reader.Verify();
 
             return reader.Header;

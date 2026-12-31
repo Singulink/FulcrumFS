@@ -51,7 +51,7 @@ internal sealed partial class BackupChainApply
 
         await using (stream.ConfigureAwait(false))
         {
-            using var writer = new ManifestWriter(stream, GetManifestHeader(header));
+            using var writer = new ManifestWriter(stream, GetManifestHeader(header), isPlan: true);
 
             foreach (var file in BackupChangedFile.ReadAll(GetChangeSetFile(run)))
             {
@@ -100,6 +100,7 @@ internal sealed partial class BackupChainApply
     {
         var indeterminate = new List<Guid>();
         var batch = new List<GroupCopy>();
+        var damage = new List<RepoGroupDamage>();
         long batchBytes = 0;
         long bytesAfter = 0;
         long filesLeftOut = 0;
@@ -112,7 +113,7 @@ internal sealed partial class BackupChainApply
 
             var planStream = BackupWorkFiles.OpenRead(plan);
             await using var disposePlanStream = planStream.ConfigureAwait(false);
-            using var planReader = ManifestReader.Open(planStream);
+            using var planReader = ManifestReader.Open(planStream, isPlan: true);
             bool hasRecord = planReader.TryRead(out var record);
 
             foreach (var file in BackupChangedFile.ReadAll(GetChangeSetFile(header.Reference.Run)))
@@ -142,7 +143,7 @@ internal sealed partial class BackupChainApply
                 throw new InvalidDataException($"The plan of run {header.Reference.Run} names the file '{record.FileGuid}', which its change set does not.");
 
             // Both are the sizes of every group of the change set, so it makes no difference which attempt has copied what.
-            writer.Complete(bytesAfter - planReader.BytesChange);
+            writer.Complete(bytesAfter - planReader.BytesBefore);
 
             async ValueTask CopyBatchAsync()
             {
@@ -152,7 +153,7 @@ internal sealed partial class BackupChainApply
                 {
                     bytesAfter += group.Decision.ChainBytes;
 
-                    if (ReportDamage(group))
+                    if (FindDamage(group, damage))
                         filesLeftOut++;
 
                     if (!IsInRepository(group.Decision) && !group.Decision.IsHeldByChain)
@@ -172,8 +173,13 @@ internal sealed partial class BackupChainApply
         foreach (var fileGuid in indeterminate)
             await _writer.PutOrRepeatAsync(BackupChainLayout.GetIndeterminateKey(fileGuid), NoContent, _cancellationToken).ConfigureAwait(false);
 
-        // Before the commit, whose answer can be lost. A further attempt takes the place of this one.
+        // Before the commit, whose answer can be lost. A further attempt takes the place of this one. An attempt that ends earlier says nothing of what it found:
+        // the next one finds it again, and a target that fails for long would have it reported by each run.
         _work.SetFilesLeftOut(_cursor.ChainId, header.Reference.Run, filesLeftOut);
+
+        foreach (var found in damage)
+            _owner.EnqueueGroupDamage(found);
+
         return manifest;
     }
 
@@ -289,36 +295,42 @@ internal sealed partial class BackupChainApply
         return BackupGroupCopyPlan.Create(_source, _chain, file.VariantIds);
     }
 
-    // Queues what is wrong with the group in the repository by its last decision, for the next operation to raise. None of it stops the target. Returns whether
-    // the file was left out for it.
-    private bool ReportDamage(GroupCopy group)
+    // Adds what is wrong with the group in the repository by its last decision, which is reported and does not stop the target. Returns whether the file was left
+    // out for it.
+    private static bool FindDamage(GroupCopy group, List<RepoGroupDamage> found)
     {
-        foreach (var damage in group.Decision.Damage)
-            _owner.EnqueueGroupDamage(damage);
-
+        found.AddRange(group.Decision.Damage);
         var fileId = new FileId(group.File.FileGuid);
 
         switch (group.Decision.Outcome)
         {
             // A group is removed as a whole, so one without a main file is damaged whatever the change set says of the file.
-            case BackupGroupCopyOutcome.NoMainFile:
-                _owner.EnqueueGroupDamage(RepoGroupDamage.ForMissingMainFile(fileId));
+            case BackupGroupCopyOutcome.NoMainFile when !IsOfFailedAdd(group):
+                found.Add(RepoGroupDamage.ForMissingMainFile(fileId));
                 return true;
             case BackupGroupCopyOutcome.NotFound when IsLost(group):
-                _owner.EnqueueGroupDamage(RepoGroupDamage.ForMissingGroup(fileId));
+                found.Add(RepoGroupDamage.ForMissingGroup(fileId));
                 return true;
             default:
                 return false;
         }
     }
 
+    // Whether a group is what an add left that could neither move its main file into the group nor remove the group again. Its transaction then has a deletion of
+    // the file, which nobody ever had. The main file is the first that an add brings, so a group with anything else in it is not from there.
+    private static bool IsOfFailedAdd(GroupCopy group)
+    {
+        return group.File.Kind is ChangeSetLineKind.Deleted && group.Decision is { IsSourceEmpty: true, IsHeldByChain: false } && !group.IsAddPlanned;
+    }
+
     // Whether a group that is not in the repository should be there. Only a deletion that every target has got removes one, so that of a file of which a variant
     // changed can have gone by a later deletion, and that of a deleted file after an earlier attempt, or because its add was rolled back. But where the plan was
-    // to bring a deleted file to the chain, the repository had it when this apply began, and has to keep it until the chain has it.
+    // to bring a deleted file to the chain, the repository had it when this apply began, and has to keep it until the manifest is there. What the chain holds of
+    // it by then can be a part.
     private static bool IsLost(GroupCopy group) => group.File.Kind switch
     {
         null => false,
-        ChangeSetLineKind.Deleted => !group.Decision.IsHeldByChain && group.Records.Any(r => r.Kind is ManifestLineKind.Added),
+        ChangeSetLineKind.Deleted => group.IsAddPlanned,
         _ => true,
     };
 
@@ -331,6 +343,9 @@ internal sealed partial class BackupChainApply
 
         // What the plan of the apply says of the file.
         public IReadOnlyList<ManifestLine> Records { get; } = records;
+
+        // Whether the plan of the apply was to bring the file to the chain.
+        public bool IsAddPlanned => Records.Any(r => r.Kind is ManifestLineKind.Added);
 
         // The newest decision.
         public BackupGroupCopyPlan Decision { get; set; } = decision;

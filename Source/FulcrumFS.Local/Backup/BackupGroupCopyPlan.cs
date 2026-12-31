@@ -113,6 +113,12 @@ internal sealed class BackupGroupCopyPlan
     public bool IsHeldByChain { get; }
 
     /// <summary>
+    /// Gets a value indicating whether the source had no file of the group when it was listed, but perhaps the whole-file delete marker: the group is gone, or it
+    /// is an empty directory.
+    /// </summary>
+    public bool IsSourceEmpty { get; init; }
+
+    /// <summary>
     /// Gets the operations in the order in which they are made, which is that of their stages. None unless <see cref="Outcome"/> is
     /// <see cref="BackupGroupCopyOutcome.Copy"/>.
     /// </summary>

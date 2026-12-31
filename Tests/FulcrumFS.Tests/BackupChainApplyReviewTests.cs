@@ -338,7 +338,7 @@ public sealed class BackupChainApplyReviewTests
     // A file that was missing when it was reported has no record. If somebody puts it back, the chain gets it with its next line only, whose A then says that it
     // was not there before: a restore to a run in between leaves out a file that was live and that the chain has.
     [TestMethod]
-    [Ignore("Not decided: whether a file that was missing when it was reported, and was put back later, is to be recorded or reported again.")]
+    [Ignore("A documented limit (see RepoCorruptionKind.MissingFile). A marker in the chain for a missing file would close it, which needs the format.")]
     public async Task FileThatWasMissingAndWasPutBack_IsNotLeftOutOfARestore()
     {
         await using var h = await CreateAsync();

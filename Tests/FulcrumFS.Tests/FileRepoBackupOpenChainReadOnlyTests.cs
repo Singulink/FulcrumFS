@@ -171,8 +171,8 @@ public sealed class FileRepoBackupOpenChainReadOnlyTests
         await FileSystemBackupTestChain.PutAsync(writer, (MainKey(file), "text"));
 
         int run = kind is "another run" ? 6 : 5;
-        byte[] plan = GetRunFile(kind is "another chain" ? Guid.NewGuid() : chain.Address.ChainId, run, ManifestLine.Added(run, file.Guid, 4));
         string key = BackupChainLayout.GetPlanKey(5);
+        byte[] plan = GetRunFile(key, kind is "another chain" ? Guid.NewGuid() : chain.Address.ChainId, run, ManifestLine.Added(run, file.Guid, 4));
         await writer.CommitAsync(key, BackupContent.FromBytes(kind is "damaged" ? plan[..^10] : plan), BackupCondition.MustNotExist, Token);
 
         await using var repo = await OpenAsync(chain);
@@ -410,18 +410,18 @@ public sealed class FileRepoBackupOpenChainReadOnlyTests
         return new(chain.Address.ChainId, chain.Address.RepositoryId, content, new BackupPolicy(TimeSpan.FromDays(90), "target"));
     }
 
-    // A manifest or a plan.
-    private static byte[] GetRunFile(Guid chainId, long run, params ManifestLine[] lines)
+    // A manifest or a plan, by the key.
+    private static byte[] GetRunFile(string key, Guid chainId, long run, params ManifestLine[] lines)
     {
         var time = new DateTime(2026, 11, 13, 2, 0, 0, DateTimeKind.Utc);
         var header = new ManifestHeader(chainId, new(run, Guid.NewGuid()), run, null, new BackupRunTimes(time, time, time, null));
 
-        return RestoreTestHarness.Write(header, lines);
+        return RestoreTestHarness.Write(header, lines, isPlan: key.EndsWith(".plan", StringComparison.Ordinal));
     }
 
     private static async Task CommitRunFileAsync(FileSystemBackupTestChain chain, BackupChainWriter writer, string key, long run, params ManifestLine[] lines)
     {
-        await writer.CommitAsync(key, BackupContent.FromBytes(GetRunFile(chain.Address.ChainId, run, lines)), BackupCondition.MustNotExist, default);
+        await writer.CommitAsync(key, BackupContent.FromBytes(GetRunFile(key, chain.Address.ChainId, run, lines)), BackupCondition.MustNotExist, default);
     }
 
     // The chain with one file in it.

@@ -421,7 +421,7 @@ internal sealed class RepoReadOnlyAccess
             {
                 var source = await reader.OpenReadAsync(key, 0, cancellationToken).ConfigureAwait(false);
                 await using var disposeSource = source.ConfigureAwait(false);
-                using var plan = ManifestReader.Open(source.Content);
+                using var plan = ManifestReader.Open(source.Content, isPlan: true);
 
                 if (plan.Header.ChainId != chain.ChainId || plan.Header.LastRun != run)
                     throw new InvalidDataException($"It is that of run {plan.Header.LastRun} of the chain '{plan.Header.ChainId}'.");

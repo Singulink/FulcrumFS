@@ -36,8 +36,7 @@ public sealed class BackupFormatMutationTests
     {
         foreach (var (name, content) in GetLineFiles())
         {
-            bool isManifest = name.StartsWith("manifest", StringComparison.Ordinal);
-            Rewrite(content, isManifest).ShouldBe(content, name);
+            Rewrite(content, name).ShouldBe(content, name);
 
             int cases = 0;
             int newer = 0;
@@ -51,7 +50,7 @@ public sealed class BackupFormatMutationTests
 
                 try
                 {
-                    Rewrite(changed, isManifest);
+                    Rewrite(changed, name);
                     throw new ShouldAssertException($"{name}: read although {what}.");
                 }
                 catch (InvalidDataException)
@@ -86,7 +85,7 @@ public sealed class BackupFormatMutationTests
 
                 try
                 {
-                    byte[] rewritten = Rewrite(file, headerLines is 9);
+                    byte[] rewritten = Rewrite(file, name);
                     read++;
 
                     if (!rewritten.AsSpan().SequenceEqual(file))
@@ -350,6 +349,8 @@ public sealed class BackupFormatMutationTests
             ("manifest", WriteManifest(
                 new(chain, BackupTestSupport.Reference, 40, new ChangeSetReference(39, chain), BackupTestSupport.Times), -17,
                 [ManifestLine.Added(40, file, 1024), ManifestLine.Deleted(41, file, 1024), ManifestLine.Resolved(41, file), ManifestLine.Added(42, next, 0)])),
+            ("plan", WriteManifest(
+                new(chain, BackupTestSupport.Reference, 42, null, unvalidated), 1834211, [ManifestLine.Added(42, BackupTestSupport.MakeFile(1), 12)], isPlan: true)),
             ("manifest with no line", WriteManifest(new(chain, BackupTestSupport.Reference, 42, null, unvalidated), 0, [])),
         ];
     }
@@ -382,21 +383,22 @@ public sealed class BackupFormatMutationTests
         }
     }
 
-    private static byte[] Rewrite(byte[] content, bool isManifest)
+    private static byte[] Rewrite(byte[] content, string name)
     {
-        if (!isManifest)
+        if (name.StartsWith("change set", StringComparison.Ordinal))
         {
             var (header, lines) = ReadChangeSet(new MemoryStream(content));
             return WriteChangeSet(header, lines);
         }
 
-        using var reader = ManifestReader.Open(new MemoryStream(content));
+        bool isPlan = name is "plan";
+        using var reader = ManifestReader.Open(new MemoryStream(content), isPlan: isPlan);
         var manifestLines = new List<ManifestLine>();
 
         while (reader.TryRead(out var line))
             manifestLines.Add(line);
 
-        return WriteManifest(reader.Header, reader.BytesChange, manifestLines);
+        return WriteManifest(reader.Header, isPlan ? reader.BytesBefore : reader.BytesChange, manifestLines, isPlan);
     }
 
     private static (ChangeSetHeader Header, List<ChangeSetLine> Lines) ReadChangeSet(Stream stream)
@@ -422,15 +424,15 @@ public sealed class BackupFormatMutationTests
         return stream.ToArray();
     }
 
-    private static byte[] WriteManifest(ManifestHeader header, long bytesChange, IEnumerable<ManifestLine> lines)
+    private static byte[] WriteManifest(ManifestHeader header, long bytes, IEnumerable<ManifestLine> lines, bool isPlan = false)
     {
         var stream = new MemoryStream();
-        using var writer = new ManifestWriter(stream, header);
+        using var writer = new ManifestWriter(stream, header, isPlan: isPlan);
 
         foreach (var line in lines)
             writer.Write(line);
 
-        writer.Complete(bytesChange);
+        writer.Complete(bytes);
         return stream.ToArray();
     }
 

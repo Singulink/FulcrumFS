@@ -34,7 +34,7 @@ public sealed class BackupTargetWorkTests
         (await AskAsync()).ShouldBe(12);
 
         // The plan of an apply that never committed counts for nothing. Neither do the chains of another repository.
-        await h.CommitAsync(BackupChainLayout.GetPlanKey(20), RestoreTestHarness.Write(header, []));
+        await h.CommitAsync(BackupChainLayout.GetPlanKey(20), RestoreTestHarness.Write(header, [], isPlan: true));
         await AddChainAsync(new(Guid.NewGuid(), Guid.NewGuid()), 30, isClosed: false);
         (await AskAsync()).ShouldBe(12);
 

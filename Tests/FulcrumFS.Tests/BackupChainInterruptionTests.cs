@@ -536,7 +536,7 @@ public sealed class BackupChainInterruptionTests
         var foreign = new ManifestHeader(h.Address.ChainId, new ChangeSetReference(2, Guid.NewGuid()), 2, Reference(1), Times(2));
 
         // At a plan: the chain has another history, now and at the next run. Nothing was copied.
-        await StartAsync(1, BackupChainLayout.GetPlanKey(2), RestoreTestHarness.Write(foreign, []));
+        await StartAsync(1, BackupChainLayout.GetPlanKey(2), RestoreTestHarness.Write(foreign, [], isPlan: true));
         (await h.ShouldStopAsync()).ShouldBeOfType<BackupTargetStoppedException>();
         h.Fake.Calling = null;
         (await h.ShouldStopAsync()).ShouldBeOfType<BackupTargetStoppedException>();
@@ -580,6 +580,7 @@ public sealed class BackupChainInterruptionTests
     [TestMethod]
     [DataRow("its own", false)]
     [DataRow("cut short", true)]
+    [DataRow("with the bytes of a manifest", true)]
     [DataRow("no plan at all", true)]
     public async Task PlanThatIsThere_IsGoneOnByIfItIsComplete_AndReplacedIfItCannotBeRead(string what, bool isReplaced)
     {
@@ -593,8 +594,9 @@ public sealed class BackupChainInterruptionTests
         h.Fake.SetObject(h.Address, BackupChainLayout.GetGroupKey(file) + "/$main.txt", "main"u8.ToArray());
 
         var stream = new MemoryStream();
+        bool isPlan = what is not "with the bytes of a manifest";
 
-        using (var writer = new ManifestWriter(stream, new ManifestHeader(h.Address.ChainId, Reference(2), 2, Reference(1), Times(2))))
+        using (var writer = new ManifestWriter(stream, new ManifestHeader(h.Address.ChainId, Reference(2), 2, Reference(1), Times(2)), isPlan: isPlan))
         {
             // The chain had nothing of the group before.
             writer.Write(ManifestLine.Added(2, file, 4));
