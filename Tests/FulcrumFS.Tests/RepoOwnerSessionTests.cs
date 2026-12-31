@@ -237,7 +237,10 @@ public sealed class RepoOwnerSessionTests
         var error = await Should.ThrowAsync<IOException>(() => second.OpenAsync(create: false));
 
         stopwatch.Elapsed.ShouldBeGreaterThan(TimeSpan.FromMilliseconds(700));
-        Volatile.Read(ref takes).ShouldBeGreaterThan(1);
+
+        // How many takes fit into the wait depends on the machine, and a stalled one makes a single take. That takes are made again is tested with a
+        // hook, in RepoOwnerTakeTests.
+        Volatile.Read(ref takes).ShouldBeGreaterThanOrEqualTo(1);
         second.StepHook = null;
 
         // An operation waits as long and then gives up as for a repository that cannot be reached, with the same failure inside a timeout.
