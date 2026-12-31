@@ -288,6 +288,8 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
         Groups = new RepoGroups(Layout, Temp);
         Journal = new JournalEngine(Layout.Journal, this, timeProvider, options.Journal ?? new JournalEngineOptions());
         Events = new RepoEvents(this, timeProvider);
+        _referenceTime = options.ReferenceTime ??
+            (ReferenceEquals(timeProvider, TimeProvider.System) ? ReferenceTimeValidation.Shared : new ReferenceTimeValidation(timeProvider));
         BackupTargets = new RepoBackupTargets(
             this, timeProvider, options.BackupTargetWork ?? (options.BackupServices is null ? null : new BackupTargetWork(this, timeProvider)));
     }

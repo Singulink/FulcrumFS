@@ -46,6 +46,14 @@ internal sealed class RepoOwnerTestHarness
 
     public ManualTimeProvider Time { get; } = new(StartTime);
 
+    // The validation of the clock that the owners of the harness share, and those of another harness that is given it, as the repositories of a process do. The
+    // time of a question runs out only when the test moves the clock.
+    public ReferenceTimeValidation ReferenceTime
+    {
+        get => field ??= new ReferenceTimeValidation(Time, Time.ManualTimers);
+        init;
+    }
+
     public RepoLayout Layout => field ??= new RepoLayout(BaseDirectory);
 
     // An owner on the harness's clock. A caller's wait for a take is counted in real time all the same, as the owner counts it whatever clock it is
@@ -78,6 +86,7 @@ internal sealed class RepoOwnerTestHarness
             AllowUpgrade = allowUpgrade,
             BackupServices = backupServices,
             BackupTargetWork = backupTargetWork,
+            ReferenceTime = ReferenceTime,
         };
 
         return new RepoOwner(baseDirectory ?? BaseDirectory, Time, options);

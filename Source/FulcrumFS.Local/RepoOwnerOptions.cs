@@ -132,6 +132,12 @@ internal sealed class RepoOwnerOptions
     public IBackupTargetWork? BackupTargetWork { get; init; }
 
     /// <summary>
+    /// Gets the validation of the system clock that the instance shares with others in place of <see cref="ReferenceTimeValidation.Shared"/>, which must be on the
+    /// clock of the owner, or <see langword="null"/> in all production use.
+    /// </summary>
+    public ReferenceTimeValidation? ReferenceTime { get; init; }
+
+    /// <summary>
     /// The floor of free space when none is set: 256 MB.
     /// </summary>
     public const long DefaultMinimumFreeSpace = 256L * 1024 * 1024;

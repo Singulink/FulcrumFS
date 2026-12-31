@@ -161,7 +161,7 @@ internal sealed partial class RepoOwner
 
     /// <summary>
     /// MUST BE CALLED WITH <see cref="PolicyLock"/> HELD IN WRITE MODE. Sets what the instance knows of the policy once it is on disk, and gives the targets of
-    /// the policy their workers. Internal for the tests, which set it without writing anything.
+    /// the policy their workers. The reference time source is asked if the policy goes by it. Internal for the tests, which set it without writing anything.
     /// </summary>
     /// <param name="file">The policy, or <see langword="null"/> for none.</param>
     /// <param name="targets">What a session start has read of the targets, or <see langword="null"/> for a change of the policy.</param>
@@ -169,6 +169,10 @@ internal sealed partial class RepoOwner
     {
         _backupPolicy = file;
         BackupTargets.SetPolicy(file?.Policy, targets);
+
+        // Asks the reference time source, if the policy goes by it, so that the first seal usually finds an answer (the plan's 10.5). It waits for nothing.
+        if (file is not null)
+            AskForReferenceTime(file.Policy);
     }
 
     // The IDs of the targets that the policy names and the one before it does not, in the order of the policy, which is by ID.

@@ -45,19 +45,19 @@ internal sealed partial class RepoOwner
     /// <summary>
     /// Waits for the backup targets, as the public call does (see <see cref="FileRepo.WaitForTargetsAsync"/>). It takes the lock as every operation does.
     /// </summary>
-    /// <exception cref="InvalidOperationException">The policy does not name the target; or the call is made from inside a call of the provider or of a target, or
-    /// from inside a callback of a run whose session has ended.</exception>
+    /// <exception cref="InvalidOperationException">The policy does not name the target; or the call is made from inside a call of the provider, of a target or of the
+    /// reference time source, or from inside a callback of a run whose session has ended.</exception>
     /// <exception cref="IOException">The session ended while the call waited.</exception>
     /// <exception cref="TimeoutException">The repository lock could not be had within the usual access wait.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     public async Task<IReadOnlyList<BackupTargetStatus>> WaitForTargetsAsync(long? throughRun, string? targetId, CancellationToken cancellationToken)
     {
-        if (BackupTargets.IsInsideTargetCall)
+        if (BackupTargets.IsInsideTargetCall || IsInsideTimeSourceCall)
         {
             throw new InvalidOperationException(
-                "The backup targets cannot be waited for from inside the backup target provider or a backup target: the work on the targets waits for that " +
-                "call, and the call would wait for the work.");
+                "The backup targets cannot be waited for from inside the backup target provider, a backup target or the reference time source: the work on the " +
+                "targets waits for that call, and the call would wait for the work.");
         }
 
         while (true)

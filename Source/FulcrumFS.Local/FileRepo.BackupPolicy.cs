@@ -156,7 +156,8 @@ public sealed partial class FileRepo
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="throughRun"/> is not a positive number.</exception>
     /// <exception cref="ArgumentException"><paramref name="targetId"/> cannot be the ID of a target (see <see cref="BackupPolicyTarget.Id"/>).</exception>
     /// <exception cref="InvalidOperationException">The backup policy names no target with the ID <paramref name="targetId"/>, or no longer does; or the call is made
-    /// from inside the backup target provider while the instance works on a target; or the instance is read-only.</exception>
+    /// from inside the backup target provider while the instance works on a target, or from inside the reference time source while it is asked; or the instance is
+    /// read-only.</exception>
     /// <exception cref="TimeoutException">The repository's lock could not be had within the access wait.</exception>
     /// <exception cref="IOException">The instance lost the repository while the call waited.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
