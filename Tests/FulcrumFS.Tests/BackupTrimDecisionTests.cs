@@ -251,7 +251,7 @@ public sealed class BackupTrimDecisionTests
         var chain = NewChain(4) with { SealedBefore = new BackupRunBound(2, Hour(5)) };
 
         Trim(chain, manifests, Hour(5.2 + Retention)).Expired.ShouldBe(new BackupRunBound(4, Hour(4)));
-        RestoreSpanFinder.Find(chain, manifests, Hour(4.5), TimeSpan.Zero).Span.ShouldBe(new RestoreSpan(5, 4));
+        RestoreSpanFinder.Find(chain, manifests, Hour(5), TimeSpan.Zero).Span.ShouldBe(new RestoreSpan(5, 4));
 
         // It does not stand in the way of a new one either.
         Trim(chain with { AsOf = Reference(6) }, [.. manifests, Unvalidated(6)], Hour(20)).NewSealedBefore.ShouldBe(new BackupRunBound(6, Hour(20)));

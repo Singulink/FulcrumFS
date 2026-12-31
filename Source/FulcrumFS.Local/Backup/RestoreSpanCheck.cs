@@ -106,4 +106,10 @@ internal enum RestoreSpanProblem : byte
     /// missing for it.
     /// </summary>
     ManifestOfAnotherChain,
+
+    /// <summary>
+    /// The restore point less the margin is before every time that can be written, so no run could be known to have finished reading by then. Only
+    /// <see cref="RestoreSpanFinder"/> gives it.
+    /// </summary>
+    RestorePointTooEarly,
 }

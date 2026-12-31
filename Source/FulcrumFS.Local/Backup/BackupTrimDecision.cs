@@ -12,12 +12,9 @@ namespace FulcrumFS.Backup;
 /// <b>The effective time of a run</b> is when the first run at or after it was sealed whose times count (<see cref="BackupCountedTimes"/>), or the time of the
 /// record "sealed before" of the chain if that comes first. A run without one does not expire.</para>
 /// <para>
-/// <b>A run has expired</b> once its effective time is as old as the retention and a margin. A time that a reference source validated can be wrong by the
-/// offset that was allowed at that moment, which nothing records. It was at most the largest that a policy can have, so that is the margin, whatever the policy
-/// says now. A time that the system clock validated has none, since a policy that goes by that clock accepts it as it is. The record "sealed before" and the
-/// time of a close do not say which clock they are from, and have the margin always. The current time adds the offset that is allowed now if a reference source
-/// validated it. All of it is subtracted from the current time and never added to a stored one, so the longest retention that can be written expires nothing
-/// and overflows nothing.</para>
+/// <b>A run has expired</b> once its effective time is as old as the retention and its margin, which <see cref="BackupTimeCutoff"/> states. The record "sealed
+/// before" and the time of a close do not say which clock they are from. The current time adds the offset that is allowed now if a reference source validated
+/// it. All of it is subtracted from the current time, so the longest retention that can be written expires nothing and overflows nothing.</para>
 /// <para>
 /// <b>Runs expire from the oldest on,</b> and none expires while one before it has not, or while one up to it has a validated time that is not old enough,
 /// whether that counts or not. A manifest after the run that the chain is as of never expires, though its time counts for those before it.</para>
@@ -32,9 +29,8 @@ internal sealed class BackupTrimDecision
     private readonly DateTime _now;
     private readonly BackupCountedTimes _times;
 
-    // The latest time that is old enough, of those that can be wrong by the largest offset and of those that the system clock validated. Null if none is.
-    private readonly DateTime? _cutoff;
-    private readonly DateTime? _systemClockCutoff;
+    // The times that are old enough. Empty if the current time is not validated.
+    private readonly BackupTimeCutoff _cutoff;
 
     private long _previousRun;
 
@@ -84,8 +80,8 @@ internal sealed class BackupTrimDecision
         if (IsTimeValidated)
         {
             var offset = validatedBy is BackupTimeValidation.ReferenceSource ? chain.AllowedClockOffset : TimeSpan.Zero;
-            _systemClockCutoff = GetCutoff(offset);
-            _cutoff = GetCutoff(offset + BackupPolicy.MaxAllowedClockOffset);
+            var retention = chain.Retention > limits.MinimumRetention ? chain.Retention : limits.MinimumRetention;
+            _cutoff = new BackupTimeCutoff(now, retention > TimeSpan.MaxValue - offset ? TimeSpan.MaxValue : retention + offset);
         }
 
         TrimmedThroughRun = chain.TrimmedThrough?.Run ?? 0;
@@ -122,7 +118,7 @@ internal sealed class BackupTrimDecision
     /// Gets a value indicating whether nothing more expires, whatever the manifests are that were not added yet. They still matter for what
     /// <see cref="Complete"/> returns.
     /// </summary>
-    public bool IsDecided => _systemClockCutoff is null || _chain.IsBeingDeleted || _isTooLate || (_isBlocked && _lastFreeRun <= _expiredThrough);
+    public bool IsDecided => _cutoff.IsEmpty || _chain.IsBeingDeleted || _isTooLate || (_isBlocked && _lastFreeRun <= _expiredThrough);
 
     /// <summary>
     /// Adds the next manifest.
@@ -154,24 +150,24 @@ internal sealed class BackupTrimDecision
         if (lowestTime > _newestRunTime)
             _newestRunTime = lowestTime.Value;
 
-        if (manifest.LastRun > (_chain.AsOf?.Run ?? 0) || (lowestTime is { } lowest && !IsOldEnough(lowest, _cutoff)))
+        if (manifest.LastRun > (_chain.AsOf?.Run ?? 0) || (lowestTime is { } lowest && !_cutoff.IncludesOfUnknownClock(lowest)))
             _isBlocked = true;
 
         if (!_isBlocked)
             _lastFreeRun = manifest.LastRun;
 
         var problem = _times.Add(manifest);
-
-        if (problem is RestoreStepOverReason.NotValidated)
-            return expired;
-
         var times = manifest.Times;
+
+        // That includes a time that the system clock validated, where the chain goes by a reference source.
+        if (problem is RestoreStepOverReason.NotValidated || times.ValidatedBy is not { } timesValidatedBy)
+            return expired;
 
         if (times.SealedAt > _newestRunTime)
             _newestRunTime = times.SealedAt;
 
         // Also one that does not count. The runs before it go by a later one, which can say that it was sealed earlier, or have the smaller margin.
-        if (!IsOldEnough(times.SealedAt, times.ValidatedBy is BackupTimeValidation.SystemClock ? _systemClockCutoff : _cutoff))
+        if (!_cutoff.Includes(times.SealedAt, timesValidatedBy))
             _isTooLate = true;
 
         return problem is null ? UseTime(times.ReadTo) ?? expired : expired;
@@ -209,27 +205,17 @@ internal sealed class BackupTrimDecision
         // The times in chain.info are rounded up, which the last second that can be written has no room for.
         bool canRecord = _now <= _lastSecond;
         bool isCloseExpired = IsCloseExpired();
+        bool isNewestRunExpired = _cutoff.IncludesOfUnknownClock(_newestRunTime);
 
         return new()
         {
             Expired = expired,
             NewSealedBefore = canRecord && NeedsRecord(out long newestRun) ? new BackupRunBound(newestRun, _now) : null,
             NewCloseTime = canRecord && _chain.Closing is { Time: null } ? BackupTime.RoundUp(_now) : null,
-            IsChainExpired = isCloseExpired && IsOldEnough(_newestRunTime, _cutoff),
-            TimeThatKeepsChain = isCloseExpired && !IsOldEnough(_newestRunTime, _cutoff) ? _newestRunTime : null,
+            IsChainExpired = isCloseExpired && isNewestRunExpired,
+            TimeThatKeepsChain = isCloseExpired && !isNewestRunExpired ? _newestRunTime : null,
             IsTimeBeforeNewestRun = _now < _times.Newest || _now < _chain.TrimmedThrough?.Time,
         };
-    }
-
-    private static bool IsOldEnough(DateTime time, DateTime? cutoff) => time <= cutoff;
-
-    private DateTime? GetCutoff(TimeSpan margin)
-    {
-        var retention = _chain.Retention > _limits.MinimumRetention ? _chain.Retention : _limits.MinimumRetention;
-
-        // Neither subtraction can overflow, whatever the retention is.
-        long ticks = _now.Ticks - retention.Ticks;
-        return ticks < margin.Ticks ? null : new DateTime(ticks - margin.Ticks, DateTimeKind.Utc);
     }
 
     private BackupRunBound? Begin(long run)
@@ -250,7 +236,7 @@ internal sealed class BackupTrimDecision
 
         _lastRunOfRecord = _previousRun;
 
-        if (!IsOldEnough(record.Time, _cutoff))
+        if (!_cutoff.IncludesOfUnknownClock(record.Time))
             _isTooLate = true;
 
         return UseTime(record.Time);
@@ -285,6 +271,7 @@ internal sealed class BackupTrimDecision
     // By its own time. The close came after every run, so the chain has expired only if the newest time of a run is old enough too.
     private bool IsCloseExpired()
     {
-        return _chain.Closing is { Time: { } time } && IsOldEnough(time, _cutoff) && IsOldEnough(_limits.LowestCloseTime ?? default, _cutoff);
+        return _chain.Closing is { Time: { } time } && _cutoff.IncludesOfUnknownClock(time)
+            && _cutoff.IncludesOfUnknownClock(_limits.LowestCloseTime ?? default);
     }
 }

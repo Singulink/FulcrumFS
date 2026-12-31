@@ -10,8 +10,8 @@ internal sealed record RestoreSpanSuggestion
     /// <summary>
     /// Gets why there is no span, or <see cref="RestoreSpanProblem.None"/> if there is one. The finder gives no other problems than
     /// <see cref="RestoreSpanProblem.BeingDeleted"/>, <see cref="RestoreSpanProblem.BaseNotCompleted"/>,
-    /// <see cref="RestoreSpanProblem.BeforeFirstRestorableRun"/>, <see cref="RestoreSpanProblem.Trimmed"/> and
-    /// <see cref="RestoreSpanProblem.ManifestOfAnotherChain"/>.
+    /// <see cref="RestoreSpanProblem.RestorePointTooEarly"/>, <see cref="RestoreSpanProblem.BeforeFirstRestorableRun"/>,
+    /// <see cref="RestoreSpanProblem.Trimmed"/> and <see cref="RestoreSpanProblem.ManifestOfAnotherChain"/>.
     /// </summary>
     public RestoreSpanProblem Problem { get; init; }
 

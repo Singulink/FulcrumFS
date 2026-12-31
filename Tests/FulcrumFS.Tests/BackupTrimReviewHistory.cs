@@ -369,7 +369,7 @@ internal sealed class BackupTrimReviewHistory
 
                     foreach (int shift in new[] { 0, 1 })
                     {
-                        var point = time.AddSeconds(shift + (validation is Ref ? 1 : 0));
+                        var point = time.AddSeconds(margin + shift);
                         var oldSpan = RestoreSpanFinder.Find(state, oldList, point, TimeSpan.Zero);
                         var newSpan = RestoreSpanFinder.Find(state, newList, point, TimeSpan.Zero);
 

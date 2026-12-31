@@ -16,8 +16,6 @@ public sealed class BackupTrimReviewMarginTests
     // The review ran all of it. Set to 1 to do so.
     private const int Share = 20;
 
-    private const string SpanHelperFollowUp = "Waits for the follow-up of the span helper: RestoreSpanFinder is to use the margins of a trim.";
-
     public TestContext TestContext { get; set; } = null!;
 
     // The rule. Every time has a margin: an hour if a reference source validated it or if nothing says who did, and none if the system clock did. The current time
@@ -453,9 +451,9 @@ public sealed class BackupTrimReviewMarginTests
     [TestMethod]
     [DataRow(true, 0)]
     [DataRow(true, 60)]
-    [DataRow(false, 0, IgnoreMessage = SpanHelperFollowUp)]
-    [DataRow(false, 60, IgnoreMessage = SpanHelperFollowUp)]
-    public void Defect_SpanHelper_LeavesOutNoRunThatReadAfterTheRestorePoint(bool isProposed, int marginMinutes)
+    [DataRow(false, 0)]
+    [DataRow(false, 60)]
+    public void SpanHelper_LeavesOutNoRunThatReadAfterTheRestorePoint(bool isProposed, int marginMinutes)
     {
         int histories = 40_000 / Share;
         long spans = 0, bad = 0, worst = 0, refused = 0;
@@ -497,7 +495,6 @@ public sealed class BackupTrimReviewMarginTests
 
     // The helper follows the rule above on every kind of chain: with records, trimmed runs, runs that are merged or without a manifest, and either policy.
     [TestMethod]
-    [Ignore(SpanHelperFollowUp)]
     public void SpanHelper_FollowsTheRule()
     {
         long spans = 0;
@@ -539,10 +536,67 @@ public sealed class BackupTrimReviewMarginTests
         spans.ShouldBeGreaterThan(100_000);
     }
 
+    // Whatever the finder suggests, the check and the evaluator accept, and neither of the two takes a run that was trimmed. An interrupted trim can have left
+    // manifests of trimmed runs, and an interrupted merge one that covers them as well.
+    [TestMethod]
+    public void SpanHelper_SuggestsNoRunThatTheEvaluatorRefuses()
+    {
+        long spans = 0, empty = 0, trimmedChains = 0;
+        var harness = new RestoreTestHarness();
+
+        for (int seed = 0; seed < 400_000 / Share; seed++)
+        {
+            var random = new Random(seed);
+            var manifests = new List<ManifestHeader>();
+            long run = 0;
+
+            for (int i = random.Next(0, 7); i > 0; i--)
+            {
+                long first = run + random.Next(1, 3);
+                run = first + (random.Next(5) is 0 ? 2 : 0);
+                long read = random.Next(12) * (Hour / 2);
+                manifests.Add(Header(random.Next(5) is 0 ? 1 : first, run, At(read), At(read + (random.Next(4) * (Hour / 2))), random.Next(3) switch { 0 => null, 1 => Ref, _ => Sys }));
+            }
+
+            long asOf = Math.Max(1, run + random.Next(-1, 2));
+            var chain = NewChain(Policy(TimeSpan.FromDays(1), random.Next(2) is 0 ? Ref : Sys, TimeSpan.FromMinutes(5))) with
+            {
+                FirstRestorableRun = random.Next(1, 4),
+                AsOf = Reference(asOf),
+                TrimmedThrough = random.Next(3) > 0 ? new BackupRunBound(random.NextInt64(1, asOf + 1), At(random.Next(8) * (Hour / 2))) : null,
+                SealedBefore = random.Next(2) is 0 ? new BackupRunBound(random.NextInt64(1, run + 3), At(random.Next(14) * (Hour / 2))) : null,
+            };
+
+            for (int half = 0; half < 22; half++)
+            {
+                if (RestoreSpanFinder.Find(chain, manifests, At(half * (Hour / 2)), TimeSpan.Zero).Span is not { } span)
+                    continue;
+
+                RestoreSpanCheck.Check(chain, manifests, span.FirstRun, span.LastRun).ShouldBe(RestoreSpanProblem.None, $"seed {seed}, {span}");
+                NewEvaluator(span, chain.TrimmedThrough?.Run).Dispose();
+                spans++;
+                empty += span.IsEmpty ? 1 : 0;
+
+                if (chain.TrimmedThrough is not { } trimmed)
+                    continue;
+
+                trimmedChains++;
+                var refused = new RestoreSpan(trimmed.Run, span.LastRun);
+                RestoreSpanCheck.Check(chain with { FirstRestorableRun = 1 }, manifests, refused.FirstRun, refused.LastRun).ShouldBe(RestoreSpanProblem.Trimmed);
+                Should.Throw<ArgumentException>(() => NewEvaluator(refused, trimmed.Run));
+            }
+        }
+
+        Math.Min(empty, trimmedChains).ShouldBeGreaterThan(1000);
+        spans.ShouldBeGreaterThan(10_000);
+
+        RestoreEvaluator NewEvaluator(RestoreSpan span, long? trimmedThrough) =>
+            new(ChainId, span, trimmedThrough, [], harness.Directory, new RestoreEvaluatorOptions(), CancellationToken.None);
+    }
+
     // The smallest cases of it: a run finished reading at 10:00 with a clock that was an hour behind, which was allowed. A file was deleted at 09:55, and the run
     // reported it. The database is restored to 09:50.
     [TestMethod]
-    [Ignore(SpanHelperFollowUp)]
     [DataRow(Ref, 30, 0)]
     [DataRow(Sys, 30, 0)]
 
@@ -550,7 +604,7 @@ public sealed class BackupTrimReviewMarginTests
     // hour ahead, and the restore point that it calls 10:20 is 09:50.
     [DataRow(Ref, 60, 30)]
     [DataRow(Sys, 60, 30)]
-    public void Defect_SpanHelper_ForgetsTheOffsetThatWasAllowed(BackupTimeValidation newValidation, int marginMinutes, int databaseAheadMinutes)
+    public void SpanHelper_GoesByTheLargestOffset_WhateverThePolicySaysNow(BackupTimeValidation newValidation, int marginMinutes, int databaseAheadMinutes)
     {
         var chain = NewChain(Policy(TimeSpan.FromDays(9), Ref, TimeSpan.FromHours(1))) with { FirstRestorableRun = 1, AsOf = Reference(2) };
         var claimed = At(9 * Hour);
@@ -565,16 +619,17 @@ public sealed class BackupTrimReviewMarginTests
         RestoreSpanFinder.Find(chain, manifests, point, margin).Span!.Value.FirstRun.ShouldBe(1);
     }
 
-    // With the default margin and a clock of the database that is right, the hour is covered but for the second that is allowed.
+    // The hour is the whole of it, without a restore margin: a run whose time is an hour before the point is left out.
     [TestMethod]
     [DataRow(Ref)]
     [DataRow(Sys)]
-    public void Fact_SpanHelper_IsCoveredByTheDefaultMarginIfTheDatabaseIsRight(BackupTimeValidation newValidation)
+    public void SpanHelper_TakesNoMoreThanTheHour(BackupTimeValidation newValidation)
     {
         var chain = NewChain(Policy(TimeSpan.FromDays(9), newValidation, TimeSpan.FromSeconds(1))) with { FirstRestorableRun = 1, AsOf = Reference(2) };
         var claimed = At(9 * Hour);
         var manifests = new List<ManifestHeader> { Header(1, 1, claimed, claimed, Ref), Header(2, 2, At(20 * Hour), At(20 * Hour), Ref) };
-        RestoreSpanFinder.Find(chain, manifests, At((10 * Hour) - 1), RestoreSpanFinder.DefaultMargin).Span!.Value.FirstRun.ShouldBe(1);
+        RestoreSpanFinder.Find(chain, manifests, At((10 * Hour) - 1), TimeSpan.Zero).Span!.Value.FirstRun.ShouldBe(1);
+        RestoreSpanFinder.Find(chain, manifests, At(10 * Hour), TimeSpan.Zero).Span!.Value.FirstRun.ShouldBe(2);
     }
 
     // D4. The time of "trimmed-through" is a hundred days ahead and ignored, and the runs of today have their own times. A hundred days later it is no longer to

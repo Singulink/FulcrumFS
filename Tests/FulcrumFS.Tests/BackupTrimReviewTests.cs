@@ -233,40 +233,6 @@ public sealed class BackupTrimReviewTests
         TestContext.WriteLine($"{cases} decisions, {expiries} with an expiry, {records} with a new record");
     }
 
-    [TestMethod]
-    public void SpanFinder_IsAsBeforeTheMove()
-    {
-        long cases = 0, spans = 0, stepped = 0;
-
-        Parallel.For(0, 1_500_000 / Share, seed =>
-        {
-            var random = new Random(seed);
-            var (chain, manifests) = RandomChain(random, random.Next(2) is 0 ? 3 : 40);
-
-            for (int i = 0; i < 3; i++)
-            {
-                var point = At(random.Next(0, 45) * 1800);
-                var margin = TimeSpan.FromMinutes(random.Next(3) * 30);
-                var expected = BackupTrimReviewOldSpanFinder.Find(chain, manifests, point, margin);
-                var actual = RestoreSpanFinder.Find(chain, manifests, point, margin);
-
-                // The old helper did not report holes, so those are left out of the comparison.
-                if (actual with { Holes = expected.Holes } != expected)
-                    throw new InvalidOperationException($"seed {seed}: {expected} and now {actual}");
-
-                Interlocked.Increment(ref cases);
-
-                if (actual.Span is not null)
-                    Interlocked.Increment(ref spans);
-
-                if (actual.SteppedOver.Length > 0)
-                    Interlocked.Increment(ref stepped);
-            }
-        });
-
-        TestContext.WriteLine($"{cases} calls, {spans} with a span, {stepped} with runs that were stepped over");
-    }
-
     // A decision with limits expires nothing that the same one without them keeps, unless the trimmed-through run is lower with them, which can change the times
     // that count (see Fact_LimitsCanMakeARunExpireSooner). A closed chain never expires sooner.
     [TestMethod]

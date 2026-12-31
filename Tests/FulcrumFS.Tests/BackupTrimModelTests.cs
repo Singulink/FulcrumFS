@@ -388,10 +388,9 @@ public sealed class BackupTrimModelTests
                 }
             }
 
-            // And no span of a restore is narrower, nor wider than for a restore point a day before.
-            foreach (var manifest in before)
+            // And no span of a restore is narrower, nor wider than for a restore point a day before, and the hour that a time can have as its margin.
+            foreach (var restorePoint in before.SelectMany(m => new[] { m.Times.ReadTo, m.Times.ReadTo + _hour }))
             {
-                var restorePoint = manifest.Times.ReadTo + (Chain.TimeValidation is SystemClock ? TimeSpan.Zero : Offset);
                 var old = RestoreSpanFinder.Find(Chain, before, restorePoint, TimeSpan.Zero);
                 var now = RestoreSpanFinder.Find(Chain, Manifests, restorePoint, TimeSpan.Zero);
 
@@ -403,7 +402,7 @@ public sealed class BackupTrimModelTests
                 now.Span!.Value.LastRun.ShouldBe(span.LastRun, Name);
                 now.Span.Value.FirstRun.ShouldBeLessThanOrEqualTo(span.FirstRun, Name);
 
-                if (RestoreSpanFinder.Find(Chain, before, restorePoint - _day, TimeSpan.Zero).Span is { } widest)
+                if (RestoreSpanFinder.Find(Chain, before, restorePoint - _day - _hour, TimeSpan.Zero).Span is { } widest)
                     now.Span.Value.FirstRun.ShouldBeGreaterThanOrEqualTo(widest.FirstRun, Name);
             }
         }

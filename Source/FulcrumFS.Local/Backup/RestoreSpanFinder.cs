@@ -7,11 +7,12 @@ namespace FulcrumFS.Backup;
 /// <para>
 /// <b>The rule.</b> A restore leaves out every file whose deletion was reported before its first run, so each run before that one must have finished
 /// reading before the restore point, less a margin for the difference between the clocks. The latest that a run can have finished reading is its own
-/// <see cref="BackupRunTimes.ReadTo"/> if its times count, and otherwise that of the first run after it whose times do. The span begins at the first run for
-/// which that is too late, or for which there is no such time.</para>
+/// <see cref="BackupRunTimes.ReadTo"/> if its times count, and otherwise that of the first run after it whose times do. A run is left out if that is early
+/// enough, and so is every validated time of a run up to that one, whether it counts or not. The span begins at the first run for which that is not so.</para>
 /// <para>
-/// <b>Which times count</b> is the rule that a trim goes by as well (<see cref="BackupCountedTimes"/>). Here every time that was validated can count, whichever
-/// clock validated it.</para>
+/// <b>Which times count, and which are early enough,</b> are the rules that a trim goes by as well (<see cref="BackupCountedTimes"/>,
+/// <see cref="BackupTimeCutoff"/>). Here every time that was validated can count, whichever clock validated it. What the policy says now plays no part: neither
+/// its time validation nor its allowed clock offset tells what they were when a run was sealed.</para>
 /// <para>
 /// <b>Every doubt makes the span wider,</b> which is always safe: more files are put to the database. A merged manifest has the times of its newest run only,
 /// so its runs are in the span together or not at all.</para>
@@ -30,8 +31,8 @@ internal static class RestoreSpanFinder
     /// <param name="manifests">The headers of all committed manifests of the chain, in the order of their runs, which is that of their names. The plan of an
     /// apply is not one.</param>
     /// <param name="restorePoint">The point in time that the database is restored to, in UTC.</param>
-    /// <param name="margin">The most that the clocks of the database server and of the repository's host differ by. The allowed clock offset that the chain
-    /// records is added to it, unless the chain goes by the system clock.</param>
+    /// <param name="margin">The most that the clocks of the database server and of the repository's host differ by. The margins that the times of the runs have
+    /// themselves (<see cref="BackupTimeCutoff"/>) are added to it here.</param>
     /// <exception cref="ArgumentException">The restore point is not in UTC, the margin is negative, or the manifests are not in order.</exception>
     public static RestoreSpanSuggestion Find(BackupChainInfoFile chain, IEnumerable<ManifestHeader> manifests, DateTime restorePoint, TimeSpan margin)
     {
@@ -46,13 +47,16 @@ internal static class RestoreSpanFinder
         if (chain is not { AsOf: { } asOf, FirstRestorableRun: { } firstRestorableRun })
             return new() { Problem = RestoreSpanProblem.BaseNotCompleted };
 
-        var limit = GetLimit(chain, restorePoint, margin);
+        var cutoff = new BackupTimeCutoff(restorePoint, margin);
+
+        if (cutoff.IsEmpty)
+            return new() { Problem = RestoreSpanProblem.RestorePointTooEarly };
 
         // The manifests that held the times of the trimmed runs are gone, and nothing can tell which of the runs the span would begin at.
-        if (chain.TrimmedThrough?.Time > limit)
+        if (chain.TrimmedThrough is { } trimmedThrough && !cutoff.IncludesOfUnknownClock(trimmedThrough.Time))
             return new() { Problem = RestoreSpanProblem.Trimmed };
 
-        var search = new Search(limit, chain.TrimmedThrough, chain.SealedBefore);
+        var search = new Search(cutoff, chain.TrimmedThrough, chain.SealedBefore);
         long newestRun = chain.TrimmedThrough?.Run ?? 0;
         long previousRun = 0;
         var added = new List<ManifestHeader>();
@@ -100,25 +104,15 @@ internal static class RestoreSpanFinder
             .Select(run => new RestoreHole(manifests.Select(m => m.LastRun).Where(r => r < run).Append(trimmedThrough).Max(), run));
     }
 
-    // The time by which a run must have finished reading to be left out of the span.
-    private static DateTime GetLimit(BackupChainInfoFile chain, DateTime restorePoint, TimeSpan margin)
-    {
-        // A time that was validated by a reference source can be wrong by the offset that was allowed.
-        var offset = chain.TimeValidation is BackupTimeValidation.ReferenceSource ? chain.AllowedClockOffset : TimeSpan.Zero;
-        long ticks = Math.Max(0, restorePoint.Ticks - offset.Ticks);
-
-        return new DateTime(ticks - Math.Min(ticks, margin.Ticks), DateTimeKind.Utc);
-    }
-
     // Goes through the runs of a chain in their order.
-    private sealed class Search(DateTime limit, BackupRunBound? trimmedThrough, BackupRunBound? sealedBefore)
+    private sealed class Search(BackupTimeCutoff cutoff, BackupRunBound? trimmedThrough, BackupRunBound? sealedBefore)
     {
         // The run up to which every run is known to have finished reading in time.
         private long _runInTime = trimmedThrough?.Run ?? 0;
 
         private readonly BackupCountedTimes _times = new(trimmedThrough?.Run ?? 0, trimmedThrough?.Time ?? default, sealedBefore, countsSystemClock: true);
 
-        // Set once a time that counts is too late. The times that count are in order, so none after it can be early enough.
+        // Set once a time is too late, also one that does not count. No run after it is left out, whatever the later times say.
         private bool _isDecided;
 
         // The first run that is not known to have finished reading in time, of those that were gone through.
@@ -137,8 +131,11 @@ internal static class RestoreSpanFinder
             var problem = _times.Add(manifest);
             Include(manifest.FirstRun, manifest.LastRun, problem);
 
+            if (manifest.Times is { ValidatedBy: { } validatedBy, ReadTo: var readTo } && !cutoff.Includes(readTo, validatedBy))
+                _isDecided = true;
+
             if (problem is null)
-                UseTime(manifest.LastRun, manifest.Times.ReadTo);
+                UseTime(manifest.LastRun);
         }
 
         public void AddWithoutManifest(long run)
@@ -151,17 +148,20 @@ internal static class RestoreSpanFinder
 
         private void UseRecordBefore(long run)
         {
-            if (_times.TryUseRecordBefore(run, out var record))
-                UseTime(record.Run, record.Time);
+            if (!_times.TryUseRecordBefore(run, out var record))
+                return;
+
+            if (!cutoff.IncludesOfUnknownClock(record.Time))
+                _isDecided = true;
+
+            UseTime(record.Run);
         }
 
-        private void UseTime(long run, DateTime readTo)
+        // Uses the time that counts of a run, for that run and those before it, unless a time that is too late was found.
+        private void UseTime(long run)
         {
-            if (readTo > limit)
-            {
-                _isDecided = true;
+            if (_isDecided)
                 return;
-            }
 
             _runInTime = run;
             FirstRun = null;

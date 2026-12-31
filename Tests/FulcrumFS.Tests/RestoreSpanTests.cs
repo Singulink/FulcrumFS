@@ -4,7 +4,7 @@ using static FulcrumFS.RestoreTestHarness;
 namespace FulcrumFS;
 
 // The runs of a restore: whether a chain can serve them, and which ones the times of the runs suggest. A run finishes reading at the hour that is its number
-// unless a test says otherwise.
+// unless a test says otherwise, by a reference source, so that its time can be wrong by an hour: it counts as over an hour after what it says.
 [PrefixTestClass]
 public sealed class RestoreSpanTests
 {
@@ -95,13 +95,15 @@ public sealed class RestoreSpanTests
         RestoreSpanCheck.Check(Chain(asOf: 1, firstRestorableRun: 3), [Header(1)], 2, 1).ShouldBe(RestoreSpanProblem.BeforeFirstRestorableRun);
     }
 
-    // Validated runs 1 to 10, no margin, and a chain that goes by the system clock, which adds nothing.
+    // Validated runs 1 to 10, and no margin but that of their times.
     [TestMethod]
-    [DataRow(5.0, 6)]
-    [DataRow(4.99, 5)]
-    [DataRow(5.01, 6)]
-    [DataRow(9.99, 10)]
-    [DataRow(10.0, 11)]
+    [DataRow(5.0, 5)]
+    [DataRow(4.99, 4)]
+    [DataRow(5.01, 5)]
+    [DataRow(9.99, 9)]
+    [DataRow(10.0, 10)]
+    [DataRow(10.99, 10)]
+    [DataRow(11.0, 11)]
     [DataRow(1000.0, 11)]
     public void Find_BeginsAtTheFirstRunThatFinishedReadingTooLate(double restorePoint, long expected)
     {
@@ -114,22 +116,38 @@ public sealed class RestoreSpanTests
     }
 
     [TestMethod]
-    public void Find_TakesTheMargin_AndTheOffsetUnlessTheChainGoesByTheSystemClock()
+    public void Find_TakesTheMargin_AndAnHourUnlessTheSystemClockValidatedTheRun_WhateverThePolicySays()
     {
         RestoreSpanFinder.DefaultMargin.ShouldBe(TimeSpan.FromHours(1));
 
-        FirstRun(SystemClock, Hour(6), TimeSpan.FromHours(1)).ShouldBe(6);
-        FirstRun(SystemClock, Hour(6).AddTicks(-1), TimeSpan.FromHours(1)).ShouldBe(5);
-
-        // The offset is five minutes.
-        FirstRun(BackupTimeValidation.ReferenceSource, Hour(6), TimeSpan.FromHours(1)).ShouldBe(5);
-        FirstRun(BackupTimeValidation.ReferenceSource, Hour(6).AddMinutes(5), TimeSpan.FromHours(1)).ShouldBe(6);
-        FirstRun(BackupTimeValidation.ReferenceSource, Hour(6).AddMinutes(5).AddTicks(-1), TimeSpan.FromHours(1)).ShouldBe(5);
-
-        static long FirstRun(BackupTimeValidation validation, DateTime restorePoint, TimeSpan margin)
+        // The offset that the chains record is five minutes.
+        foreach (var policy in (BackupTimeValidation[])[SystemClock, BackupTimeValidation.ReferenceSource])
         {
-            return RestoreSpanFinder.Find(Chain(10, validation: validation), Validated(1, 10), restorePoint, margin).Span!.Value.FirstRun;
+            FirstRun(policy, SystemClock, Hour(6)).ShouldBe(6);
+            FirstRun(policy, SystemClock, Hour(6).AddTicks(-1)).ShouldBe(5);
+            FirstRun(policy, BackupTimeValidation.ReferenceSource, Hour(7)).ShouldBe(6);
+            FirstRun(policy, BackupTimeValidation.ReferenceSource, Hour(7).AddTicks(-1)).ShouldBe(5);
         }
+
+        static long FirstRun(BackupTimeValidation policy, BackupTimeValidation validatedBy, DateTime restorePoint)
+        {
+            var manifests = Enumerable.Range(1, 10).Select(r => Header(r, r, Times(r, validatedBy)));
+            return RestoreSpanFinder.Find(Chain(10, validation: policy), manifests, restorePoint, TimeSpan.FromHours(1)).Span!.Value.FirstRun;
+        }
+    }
+
+    // Run 2 is too late by its hour, and run 3, which the system clock validated, is not. What holds run 2 holds run 3 as well, and also where the time of run
+    // 2 does not count.
+    [TestMethod]
+    [DataRow(2.0)]
+    [DataRow(1.9)]
+    public void Find_RunThatIsTooLate_HoldsThoseAfterIt_WhetherItsTimeCountsOrNot(double secondRun)
+    {
+        ManifestHeader[] manifests = [Header(1, 1, Times(1.95, SystemClock)), Header(2, 2, Times(secondRun)), Header(3, 3, Times(2.1, SystemClock))];
+        var chain = Chain(3, firstRestorableRun: 1);
+
+        Find(chain, manifests, 2.5).Span.ShouldBe(new RestoreSpan(2, 3));
+        Find(chain, manifests, 3.1).Span.ShouldBe(new RestoreSpan(4, 3));
     }
 
     [TestMethod]
@@ -137,15 +155,25 @@ public sealed class RestoreSpanTests
     {
         var chain = Chain(10);
 
-        foreach (var margin in (TimeSpan[])[TimeSpan.Zero, TimeSpan.FromHours(1), TimeSpan.MaxValue])
-        {
-            RestoreSpanFinder.Find(chain, Validated(1, 10), DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc), margin)
-                .Problem.ShouldBe(RestoreSpanProblem.BeforeFirstRestorableRun);
-        }
+        var first = DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc);
+        RestoreSpanFinder.Find(chain, Validated(1, 10), first, TimeSpan.Zero).Problem.ShouldBe(RestoreSpanProblem.BeforeFirstRestorableRun);
 
         var last = DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc);
         RestoreSpanFinder.Find(chain, Validated(1, 10), last, TimeSpan.Zero).Span.ShouldBe(new RestoreSpan(11, 10));
-        RestoreSpanFinder.Find(chain, Validated(1, 10), last, TimeSpan.MaxValue).Problem.ShouldBe(RestoreSpanProblem.BeforeFirstRestorableRun);
+
+        // Less the margin they are before every time that there is. That is no span from run 1, and not the empty one of a chain without manifests.
+        var trimmed = Chain(10) with { TrimmedThrough = new BackupRunBound(10, Hour(10)) };
+
+        foreach (var (point, margin) in ((DateTime, TimeSpan)[])[(first, TimeSpan.FromTicks(1)), (first, TimeSpan.MaxValue), (last, TimeSpan.MaxValue)])
+        {
+            var tooEarly = new RestoreSpanSuggestion { Problem = RestoreSpanProblem.RestorePointTooEarly };
+            RestoreSpanFinder.Find(chain, Validated(1, 10), point, margin).ShouldBe(tooEarly);
+            RestoreSpanFinder.Find(Chain(10, firstRestorableRun: 1), Validated(1, 10), point, margin).ShouldBe(tooEarly);
+            RestoreSpanFinder.Find(trimmed, [], point, margin).ShouldBe(tooEarly);
+        }
+
+        // There is a time that the system clock could have validated, and none of another clock.
+        RestoreSpanFinder.Find(trimmed, [], first.AddMinutes(59), TimeSpan.Zero).Problem.ShouldBe(RestoreSpanProblem.Trimmed);
 
         Should.Throw<ArgumentException>(() => RestoreSpanFinder.Find(chain, [], DateTime.SpecifyKind(last, DateTimeKind.Local), TimeSpan.Zero));
         Should.Throw<ArgumentException>(() => RestoreSpanFinder.Find(chain, [], last, TimeSpan.FromTicks(-1)));
@@ -173,7 +201,7 @@ public sealed class RestoreSpanTests
         ]);
 
         // The time of run 6 vouches for them, and only 7 is left without one after it.
-        suggestion = Find(Chain(7, validation: SystemClock), manifests, 6);
+        suggestion = Find(Chain(7, validation: SystemClock), manifests, 7);
         suggestion.Span.ShouldBe(new RestoreSpan(7, 7));
         suggestion.SteppedOver.ShouldBe([new(7, 7, RestoreStepOverReason.NotValidated)]);
     }
@@ -199,8 +227,8 @@ public sealed class RestoreSpanTests
         Find(chain, manifests, 1000).Span.ShouldBe(new RestoreSpan(3, 4));
 
         chain = chain with { SealedBefore = new BackupRunBound(4, Hour(8)) };
-        Find(chain, manifests, 7.9).Span.ShouldBe(new RestoreSpan(3, 4));
-        Find(chain, manifests, 8).Span.ShouldBe(new RestoreSpan(5, 4));
+        Find(chain, manifests, 8.9).Span.ShouldBe(new RestoreSpan(3, 4));
+        Find(chain, manifests, 9).Span.ShouldBe(new RestoreSpan(5, 4));
 
         // A run after those that it is about does not get its time from it, and one that says it is earlier does not count.
         Find(chain with { AsOf = Reference(5) }, [.. manifests, Header(5, 5, Times(9, null))], 1000).Span.ShouldBe(new RestoreSpan(5, 5));
@@ -219,14 +247,14 @@ public sealed class RestoreSpanTests
         foreach (var manifests in (ManifestHeader[][])[Validated(6, 10), Validated(4, 10)])
         {
             // The second has two manifests that an interrupted trim left, which do not change what is gone.
-            Find(chain, manifests, 4.99).Problem.ShouldBe(RestoreSpanProblem.Trimmed);
-            Find(chain, manifests, 4.99).Span.ShouldBeNull();
-            Find(chain, manifests, 5).Span.ShouldBe(new RestoreSpan(6, 10));
-            Find(chain, manifests, 7.5).Span.ShouldBe(new RestoreSpan(8, 10));
+            Find(chain, manifests, 5.99).Problem.ShouldBe(RestoreSpanProblem.Trimmed);
+            Find(chain, manifests, 5.99).Span.ShouldBeNull();
+            Find(chain, manifests, 6).Span.ShouldBe(new RestoreSpan(6, 10));
+            Find(chain, manifests, 8.5).Span.ShouldBe(new RestoreSpan(8, 10));
         }
 
         // The time counts for those after it as well.
-        Find(chain, [Header(6, 6, Times(4.5)), .. Validated(7, 10)], 6.5).ShouldBe(new RestoreSpanSuggestion
+        Find(chain, [Header(6, 6, Times(4.5)), .. Validated(7, 10)], 7.5).ShouldBe(new RestoreSpanSuggestion
         {
             Span = new RestoreSpan(6, 10),
             SteppedOver = [new(6, 6, RestoreStepOverReason.OutOfOrder)],
@@ -234,8 +262,8 @@ public sealed class RestoreSpanTests
 
         // A repository that was idle for longer than its retention.
         chain = chain with { TrimmedThrough = new BackupRunBound(10, Hour(12)), SealedBefore = new BackupRunBound(10, Hour(12)) };
-        Find(chain, [], 12).Span.ShouldBe(new RestoreSpan(11, 10));
-        Find(chain, [], 11.99).Problem.ShouldBe(RestoreSpanProblem.Trimmed);
+        Find(chain, [], 13).Span.ShouldBe(new RestoreSpan(11, 10));
+        Find(chain, [], 12.99).Problem.ShouldBe(RestoreSpanProblem.Trimmed);
     }
 
     [TestMethod]
@@ -243,12 +271,12 @@ public sealed class RestoreSpanTests
     {
         var chain = Chain(10, firstRestorableRun: 4, SystemClock);
 
-        Find(chain, Validated(1, 10), 3).Span.ShouldBe(new RestoreSpan(4, 10));
-        Find(chain, Validated(1, 10), 2.99).Problem.ShouldBe(RestoreSpanProblem.BeforeFirstRestorableRun);
-        Find(chain, Validated(1, 10), 2.99).Span.ShouldBeNull();
+        Find(chain, Validated(1, 10), 4).Span.ShouldBe(new RestoreSpan(4, 10));
+        Find(chain, Validated(1, 10), 3.99).Problem.ShouldBe(RestoreSpanProblem.BeforeFirstRestorableRun);
+        Find(chain, Validated(1, 10), 3.99).Span.ShouldBeNull();
 
         // Because of a run without a validated time, which the refusal names.
-        var refused = Find(chain, [Header(1), Header(2), Header(3, 3, Times(3, null)), .. Validated(4, 10)], 3.5);
+        var refused = Find(chain, [Header(1), Header(2), Header(3, 3, Times(3, null)), .. Validated(4, 10)], 4.5);
         refused.Problem.ShouldBe(RestoreSpanProblem.BeforeFirstRestorableRun);
         refused.SteppedOver.ShouldBe([new(3, 3, RestoreStepOverReason.NotValidated)]);
 
@@ -265,26 +293,26 @@ public sealed class RestoreSpanTests
         var chain = Chain(12, validation: SystemClock);
         ManifestHeader[] manifests = [Header(1), Header(2, 6), Header(7, 11), Header(12)];
 
-        Find(chain, manifests, 11).Span.ShouldBe(new RestoreSpan(12, 12));
-        Find(chain, manifests, 10.9).Span.ShouldBe(new RestoreSpan(7, 12));
-        Find(chain, manifests, 5.9).Span.ShouldBe(new RestoreSpan(2, 12));
+        Find(chain, manifests, 12).Span.ShouldBe(new RestoreSpan(12, 12));
+        Find(chain, manifests, 11.9).Span.ShouldBe(new RestoreSpan(7, 12));
+        Find(chain, manifests, 6.9).Span.ShouldBe(new RestoreSpan(2, 12));
 
         // One that has no validated time is stepped over with all its runs.
-        var suggestion = Find(chain, [Header(1), Header(2, 6), Header(7, 11, Times(11, null)), Header(12)], 11.5);
+        var suggestion = Find(chain, [Header(1), Header(2, 6), Header(7, 11, Times(11, null)), Header(12)], 12.5);
         suggestion.Span.ShouldBe(new RestoreSpan(7, 12));
         suggestion.SteppedOver.ShouldBe([new(7, 11, RestoreStepOverReason.NotValidated)]);
 
         // One that covers the first restorable run and runs before it takes the points inside it with it.
-        Find(Chain(12, firstRestorableRun: 4, SystemClock), [Header(1, 6), .. Validated(7, 12)], 5)
+        Find(Chain(12, firstRestorableRun: 4, SystemClock), [Header(1, 6), .. Validated(7, 12)], 6)
             .Problem.ShouldBe(RestoreSpanProblem.BeforeFirstRestorableRun);
     }
 
     // The merged manifest is there and some of its members are too, whose own times still count.
     [TestMethod]
-    [DataRow(6.5, 7)]
-    [DataRow(5.5, 6)]
-    [DataRow(4.5, 2)]
-    [DataRow(8.0, 9)]
+    [DataRow(7.5, 7)]
+    [DataRow(6.5, 6)]
+    [DataRow(5.5, 2)]
+    [DataRow(9.0, 9)]
     public void Find_BesideTheMembersOfAMergeThatWasInterrupted(double restorePoint, long expected)
     {
         ManifestHeader[] manifests = [Header(1), Header(5), Header(6), Header(2, 8), Header(9)];
@@ -304,7 +332,7 @@ public sealed class RestoreSpanTests
     }
 
     // Five runs, each with a right time, with none, or with one that is too early or too late, with and without the record of the newest runs, against the
-    // definition: the latest that a run can have finished reading is the first time that counts at or after it.
+    // definition: the latest that a run can have finished reading is the first time that counts at or after it, and none up to that one is too late.
     [TestMethod]
     public void Find_InEveryArrangementOfTimes_IsWhatTheDefinitionSays()
     {
@@ -335,7 +363,7 @@ public sealed class RestoreSpanTests
                 for (double restorePoint = -2; restorePoint <= 8; restorePoint += 0.5)
                 {
                     long firstRun = Find(chain, manifests, restorePoint).Span!.Value.FirstRun;
-                    long expected = FirstRunByDefinition(manifests, chain.SealedBefore, Hour(restorePoint));
+                    long expected = FirstRunByDefinition(manifests, chain.SealedBefore, Hour(restorePoint - 1));
 
                     if (firstRun != expected)
                         firstRun.ShouldBe(expected, $"arrangement {arrangement}, record {record}, restore point {restorePoint}");
@@ -370,9 +398,9 @@ public sealed class RestoreSpanTests
 
         foreach (var manifest in manifests)
         {
-            var latest = times.Where(t => t.Run >= manifest.LastRun).Select(t => t.ReadTo).DefaultIfEmpty(DateTime.MaxValue).First();
+            var (run, latest) = times.Where(t => t.Run >= manifest.LastRun).DefaultIfEmpty((0, DateTime.MaxValue)).First();
 
-            if (latest > limit)
+            if (latest > limit || manifests.Any(m => m.LastRun <= run && m.Times.ValidatedBy is not null && m.Times.ReadTo > limit))
                 return manifest.LastRun;
         }
 

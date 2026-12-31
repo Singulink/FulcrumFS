@@ -13,8 +13,8 @@ public sealed class RestoreSpanReviewTests
     public required TestContext TestContext { get; set; }
 
     // Four runs, each with a right time, none, one that is too early and one that is too late; every way to merge them; every trim that a trim can make; the
-    // record of sealed runs at every run and at three times; chain.info at the newest manifest, one behind it, and one ahead; points at, just before and just
-    // after every time that there is.
+    // record of sealed runs at every run and at three times; chain.info at the newest manifest, one behind it, and one ahead; points at and just before
+    // every time that there is, and an hour later. The system clock validated the times of the runs 2 and 3, which therefore have no margin.
     [TestMethod]
     public void Find_InEveryChain_IsWhatTheDefinitionSays_AndPassesTheCheck()
     {
@@ -24,7 +24,9 @@ public sealed class RestoreSpanReviewTests
 
         for (int arrangement = 0; arrangement < 1 << (2 * Runs); arrangement++)
         {
-            var times = Enumerable.Range(1, Runs).Select(r => shifts[(arrangement >> (2 * (r - 1))) & 3] is { } s ? Times(r + s) : Times(r, null)).ToList();
+            var times = Enumerable.Range(1, Runs).Select(r => shifts[(arrangement >> (2 * (r - 1))) & 3] is { } s
+                ? Times(r + s, r is 2 or 3 ? SystemClock : BackupTimeValidation.ReferenceSource)
+                : Times(r, null)).ToList();
 
             for (int cuts = 0; cuts < 1 << (Runs - 1); cuts++)
             {
@@ -68,7 +70,8 @@ public sealed class RestoreSpanReviewTests
                             var left = all.Where(m => m.LastRun > (trimmed?.LastRun ?? 0)).ToList();
                             var points = all.SelectMany(m => (DateTime[])[m.Times.ReadTo, m.Times.SealedAt])
                                 .Concat(record is { } r ? [r.Time] : []).Concat(bound is { } b ? [b] : [])
-                                .Distinct().SelectMany(p => (DateTime[])[p.AddTicks(-1), p, p.AddTicks(1)]);
+                                .SelectMany(p => (DateTime[])[p, p.AddHours(1)]).Distinct()
+                                .SelectMany(p => (DateTime[])[p.AddTicks(-1), p]);
 
                             foreach (var point in points)
                             {
@@ -328,16 +331,16 @@ public sealed class RestoreSpanReviewTests
         }
     }
 
-    // As it is: the offset of the policy of today is taken for a run that was sealed under a longer one. Run 5 finished reading at 5:00 by the true time and
-    // recorded 4:10, which an offset of an hour allowed. A restore to 4:30 then leaves out its deletions.
+    // The offset of the policy of today is not taken for a run that was sealed under a longer one. Run 5 finished reading at 5:00 by the true time and recorded
+    // 4:10, which an offset of an hour allowed. A restore to 4:30 must not leave out its deletions.
     [TestMethod]
-    public void OffsetThatWasMadeShorter_IsTakenForTheRunsBeforeIt()
+    public void OffsetThatWasMadeShorter_IsNotTakenForTheRunsBeforeIt()
     {
         var late = Times(4 + (10 / 60.0));
         ManifestHeader[] manifests = [Header(1), Header(2), Header(3), Header(5, 5, late), Header(6)];
 
         FirstRun(TimeSpan.FromHours(1)).ShouldBe(5);
-        FirstRun(TimeSpan.FromMinutes(5)).ShouldBe(6);
+        FirstRun(TimeSpan.FromMinutes(5)).ShouldBe(5);
 
         long FirstRun(TimeSpan offset)
         {
@@ -388,12 +391,24 @@ public sealed class RestoreSpanReviewTests
         return null;
     }
 
-    // The runs whose times do not count, after the last that is known to have finished in time and before the first that is known not to have.
-    private static List<RestoreSteppedOverRuns> SteppedOverByDefinition(BackupChainInfoFile chain, List<ManifestHeader> manifests, DateTime limit)
+    // The first run with a validated time that is too late, whether it counts or not, or with a record that counts and is. A time has a margin of an hour unless
+    // the system clock validated it.
+    private static long GetFirstTooLate(BackupChainInfoFile chain, List<ManifestHeader> manifests, DateTime point)
     {
         var counted = Counted(manifests, chain.TrimmedThrough, chain.SealedBefore);
-        long inTime = counted.Where(c => c.ReadTo <= limit).Select(c => c.Run).DefaultIfEmpty(0).Max();
-        long tooLate = counted.Where(c => c.ReadTo > limit).Select(c => c.Run).DefaultIfEmpty(long.MaxValue).Min();
+
+        return manifests.Where(m => m.LastRun > (chain.TrimmedThrough?.Run ?? 0) && m.Times.ValidatedBy is { } by &&
+                m.Times.ReadTo > point.AddHours(by is SystemClock ? 0 : -1)).Select(m => m.LastRun)
+            .Concat(counted.Where(c => chain.SealedBefore == new BackupRunBound(c.Run, c.ReadTo) && c.ReadTo > point.AddHours(-1)).Select(c => c.Run))
+            .DefaultIfEmpty(long.MaxValue).Min();
+    }
+
+    // The runs whose times do not count, after the last that is known to have finished in time and up to the first that is known not to have.
+    private static List<RestoreSteppedOverRuns> SteppedOverByDefinition(BackupChainInfoFile chain, List<ManifestHeader> manifests, DateTime point)
+    {
+        var counted = Counted(manifests, chain.TrimmedThrough, chain.SealedBefore);
+        long tooLate = GetFirstTooLate(chain, manifests, point);
+        long inTime = counted.Where(c => c.Run < tooLate).Select(c => c.Run).DefaultIfEmpty(0).Max();
         var stepped = new List<RestoreSteppedOverRuns>();
 
         foreach (var m in manifests.Where(m => m.LastRun > inTime && m.LastRun <= tooLate && !counted.Any(c => c.Run == m.LastRun && c.ReadTo == m.Times.ReadTo)))
@@ -410,19 +425,22 @@ public sealed class RestoreSpanReviewTests
         return stepped;
     }
 
-    private static string FindByDefinition(BackupChainInfoFile chain, List<ManifestHeader> manifests, DateTime limit)
+    private static string FindByDefinition(BackupChainInfoFile chain, List<ManifestHeader> manifests, DateTime point)
     {
         long newest = Math.Max(chain.AsOf!.Value.Run, manifests.Select(m => m.LastRun).DefaultIfEmpty(0).Max());
         long trimmed = chain.TrimmedThrough?.Run ?? 0;
         var counted = Counted(manifests, chain.TrimmedThrough, chain.SealedBefore);
         long firstRun = newest + 1;
 
-        if (chain.TrimmedThrough?.Time > limit)
+        long tooLate = GetFirstTooLate(chain, manifests, point);
+
+        if (chain.TrimmedThrough?.Time > point.AddHours(-1))
             return nameof(RestoreSpanProblem.Trimmed);
 
         for (long run = trimmed + 1; run <= newest; run++)
         {
-            if (!(GetLatest(counted, run) <= limit))
+            // The run that it goes by is before the first that is too late.
+            if (!counted.Any(c => c.Run >= run && c.Run < tooLate))
             {
                 firstRun = run;
                 break;

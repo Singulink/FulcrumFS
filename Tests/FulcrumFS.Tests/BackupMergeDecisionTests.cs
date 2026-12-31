@@ -44,9 +44,9 @@ public sealed class BackupMergeDecisionTests
         var chain = Chain(60, firstRestorableRun: 26);
         ManifestHeader[] manifests = [Header(24), Header(25, 25, Times(25, null)), Header(26, 26, Times(26, null)), .. Validated(27, 40)];
 
-        // Before the merge the chain serves every restore point from 27 on, and it still does.
+        // Before the merge the chain serves every restore point from an hour after 27 on, and it still does.
         Merge(chain, manifests).ShouldBe([new(26, 27, 2), new(28, 40, 13)]);
-        RestoreSpanFinder.Find(chain, [Header(24), manifests[1], Header(26, 27), Header(28, 40)], Hour(27.1), TimeSpan.Zero)
+        RestoreSpanFinder.Find(chain, [Header(24), manifests[1], Header(26, 27), Header(28, 40)], Hour(28.1), TimeSpan.Zero)
             .Span.ShouldBe(new RestoreSpan(28, 60));
 
         // Where they have a time without it, it is a member like the others.
