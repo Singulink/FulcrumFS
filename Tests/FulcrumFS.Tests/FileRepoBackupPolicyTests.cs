@@ -101,6 +101,35 @@ public sealed class FileRepoBackupPolicyTests
     }
 
     [TestMethod]
+    public async Task WaitForTargets_ReportsEveryTargetOfThePolicy_OrTheOneNamedInAnyCase()
+    {
+        var owners = new RepoOwnerTestHarness();
+        var repo = NewRepo(owners);
+        await repo.EnsureCreatedAsync(TestContext.CancellationToken);
+        (await repo.WaitForTargetsAsync(cancellationToken: TestContext.CancellationToken)).ShouldBeEmpty();
+        await repo.SetBackupPolicyAsync(NewPolicy("offsite", "local"), cancellationToken: TestContext.CancellationToken);
+
+        var statuses = await repo.WaitForTargetsAsync(1, cancellationToken: TestContext.CancellationToken);
+        statuses.Select(s => (s.TargetId, s.State, s.AppliedThroughRun)).ShouldBe(
+            [("local", BackupTargetState.Behind, null), ("offsite", BackupTargetState.Behind, null)]);
+
+        var status = (await repo.WaitForTargetsAsync(targetId: "OffSite", cancellationToken: TestContext.CancellationToken)).ShouldHaveSingleItem();
+        (status.TargetId, status.LastAppliedAt, status.ChainBytes, status.LastTrimmedAt, status.TrimmedThroughRun, status.TrimSkipped, status.Failure)
+            .ShouldBe(("offsite", null, null, null, null, false, null));
+
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() => repo.WaitForTargetsAsync(0));
+        await Should.ThrowAsync<ArgumentException>(() => repo.WaitForTargetsAsync(targetId: "a b"));
+        await Should.ThrowAsync<InvalidOperationException>(() => repo.WaitForTargetsAsync(targetId: "third"));
+
+        await repo.DisposeAsync();
+        await Should.ThrowAsync<ObjectDisposedException>(() => repo.WaitForTargetsAsync());
+
+        // An instance without services opens the repository for the call, and says why nothing gets to the targets.
+        await using var next = FileRepoTestHarness.NewRepo(owners);
+        (await next.WaitForTargetsAsync(cancellationToken: TestContext.CancellationToken)).ShouldAllBe(s => s.State == BackupTargetState.NotProvided);
+    }
+
+    [TestMethod]
     public async Task SetBackupPolicy_WithArgumentsThatAreNotValid_OrOnceDisposed_Fails()
     {
         var owners = new RepoOwnerTestHarness();

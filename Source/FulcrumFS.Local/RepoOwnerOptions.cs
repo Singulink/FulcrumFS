@@ -126,6 +126,16 @@ internal sealed class RepoOwnerOptions
     public FileRepoBackupServices? BackupServices { get; init; }
 
     /// <summary>
+    /// Gets what does the work on a backup target, or <see langword="null"/> if there is nothing that does: the instance then makes no backups, whatever
+    /// policy the repository has.
+    /// </summary>
+    /// <remarks>
+    /// SEAM (the plan's 16.4, slices T3 and T4): the work against a <see cref="BackupTarget"/> is not built yet, so the repository leaves this unset and only the
+    /// tests give one.
+    /// </remarks>
+    public IBackupTargetWork? BackupTargetWork { get; init; }
+
+    /// <summary>
     /// The floor of free space when none is set: 256 MB.
     /// </summary>
     public const long DefaultMinimumFreeSpace = 256L * 1024 * 1024;

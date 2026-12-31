@@ -276,6 +276,7 @@ internal sealed partial class RepoOwner
                 _hold = null;
                 _ready = false;
                 entered = _run;
+                BackupTargets.EndSession();
             }
         }
 

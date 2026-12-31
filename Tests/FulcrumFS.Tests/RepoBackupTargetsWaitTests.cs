@@ -1,0 +1,586 @@
+using FulcrumFS.Backup;
+using static FulcrumFS.BackupPolicyTestSupport;
+using static FulcrumFS.BackupTargetWorkTestHarness;
+
+namespace FulcrumFS;
+
+// The waits for the backup targets (the plan's 7.8), and the other calls that reach a target beside the passes: the question for its highest number (9.2) and the
+// closing of chains that get no more backups (9.1).
+[PrefixTestClass]
+public sealed class RepoBackupTargetsWaitTests
+{
+    private static readonly TimeSpan _timeout = RepoOwnerTestHarness.Timeout;
+    private static readonly TimeSpan _shortWait = TimeSpan.FromMilliseconds(300);
+
+    public required TestContext TestContext { get; set; }
+
+    // What a wait returns at once
+
+    [TestMethod]
+    public async Task Wait_WhereNothingCanBringATargetToTheRun_ReturnsAtOnce()
+    {
+        await using (var none = await OpenAsync())
+            (await none.WaitAsync()).ShouldBeEmpty();
+
+        await using var h = await OpenAsync("local", "offsite");
+
+        // No run has completed, and then the target has no chain.
+        (await h.WaitAsync()).Select(s => (s.TargetId, s.State)).ShouldBe([("local", BackupTargetState.Behind), ("offsite", BackupTargetState.Behind)]);
+        (await h.WaitAsync(1)).Select(s => s.AppliedThroughRun).ShouldBe([null, null]);
+        h.CompleteRun(1, "local");
+        await h.SettleAsync(1, "local");
+        (await h.WaitAsync(targetId: "offsite")).ShouldHaveSingleItem().State.ShouldBe(BackupTargetState.Behind);
+        (await h.WaitAsync(targetId: "local")).ShouldHaveSingleItem().AppliedThroughRun.ShouldBe(1);
+
+        // A run that has not been made, or whose steps have not completed.
+        h.Targets.NoteSealed(ChangeSet(2));
+        (await h.WaitAsync(2, "local")).ShouldHaveSingleItem().AppliedThroughRun.ShouldBe(1);
+        (await h.WaitAsync(100, "local")).ShouldHaveSingleItem().AppliedThroughRun.ShouldBe(1);
+        h.Work.RunsOf("local").ShouldBe([1]);
+
+        // A session in which no run has completed starts nothing for a wait.
+        h.Work.Script("local", _ => throw new IOException("The target cannot be reached."));
+        h.CompleteRun(2);
+        await h.WaitForStateAsync("local", BackupTargetState.Failed);
+        RepoOwnerTestHarness.FailHealthCheck(h.Owner);
+
+        // The wait takes the lock, as every operation does.
+        (await h.WaitAsync(2, "local")).ShouldHaveSingleItem().State.ShouldBe(BackupTargetState.Behind);
+        (h.Owner.IsLockHeld, h.Work.PassesOf("local").Count).ShouldBe((true, 2));
+    }
+
+    [TestMethod]
+    public async Task Wait_ForATargetThatThePolicyDoesNotName_Throws()
+    {
+        await using var h = await OpenAsync("local");
+        (await Should.ThrowAsync<InvalidOperationException>(() => h.WaitAsync(targetId: "offsite"))).Message.ShouldContain("'offsite'");
+    }
+
+    // What a wait waits for
+
+    [TestMethod]
+    public async Task Wait_ReturnsOnceThePassThatItFindsHasEnded()
+    {
+        await using var h = await OpenWithChainsAsync("local", "offsite");
+        var held = h.Work.HoldNext("local");
+        h.CompleteRun(2);
+        await held.EnteredAsync();
+
+        // The wait for the one target that is through does not wait for the other.
+        (await h.WaitAsync(2, "offsite")).ShouldHaveSingleItem().AppliedThroughRun.ShouldBe(2);
+        (await h.WaitAsync(1, "local")).ShouldHaveSingleItem().State.ShouldBe(BackupTargetState.ApplyRunning);
+
+        var all = h.WaitAsync();
+        var one = h.WaitAsync(2, "local");
+        await Task.Delay(50, TestContext.CancellationToken);
+        (all.IsCompleted, one.IsCompleted).ShouldBe((false, false));
+
+        held.Release();
+        (await all).Select(s => s.AppliedThroughRun).ShouldBe([2, 2]);
+        (await one).ShouldHaveSingleItem().AppliedThroughRun.ShouldBe(2);
+        h.Work.RunsOf("local").ShouldBe([1, 2]);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Wait_ReportsTheFailureOfThePass_AndStartsNoOther(bool isStopped)
+    {
+        await using var h = await OpenWithChainsAsync("local");
+        var held = h.Work.HoldNext("local");
+        h.CompleteRun(2);
+        await held.EnteredAsync();
+
+        var wait = h.WaitAsync();
+        Exception failure = isStopped ? new BackupTargetStoppedException("The chain is closed.") : new IOException("The target cannot be reached.");
+        held.Fail(failure);
+
+        var status = (await wait).ShouldHaveSingleItem();
+        (status.State, status.AppliedThroughRun, status.Failure)
+            .ShouldBe((isStopped ? BackupTargetState.Stopped : BackupTargetState.Failed, 1, failure));
+        h.Work.RunsOf("local").ShouldBe([1, 2]);
+    }
+
+    [TestMethod]
+    public async Task TwoWaits_ForATargetThatIsBehind_StartOnePassTogether()
+    {
+        await using var h = await OpenWithChainsAsync("local", "offsite");
+        h.Work.Script("local", _ => throw new IOException("The target cannot be reached."));
+        h.CompleteRun(2);
+        await h.WaitForStateAsync("local", BackupTargetState.Failed);
+
+        h.Work.Script("local", null);
+        var held = h.Work.HoldNext("local");
+        var first = h.WaitAsync();
+        var second = h.WaitAsync(2, "local");
+        await held.EnteredAsync();
+        h.StatusOf("local").Failure.ShouldNotBeNull();
+        held.Release();
+
+        (await first).Select(s => s.AppliedThroughRun).ShouldBe([2, 2]);
+        (await second).ShouldHaveSingleItem().AppliedThroughRun.ShouldBe(2);
+        h.Work.RunsOf("local").ShouldBe([1, 2, 2]);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Wait_ForARunThatThePassUnderWayDoesNotReach_StartsTheOneThatDoes(bool isFailing)
+    {
+        await using var h = await OpenWithChainsAsync("local");
+        var held = h.Work.HoldNext("local");
+        h.CompleteRun(2);
+        await held.EnteredAsync();
+        h.CompleteRun(3);
+        var wait = h.WaitAsync(3, "local");
+
+        if (isFailing)
+            held.Fail(new IOException("The target cannot be reached."));
+        else
+            held.Release();
+
+        (await wait).ShouldHaveSingleItem().AppliedThroughRun.ShouldBe(3);
+        await h.SettleAsync(3, "local");
+        h.StatusOf("local").Failure.ShouldBeNull();
+        h.Work.RunsOf("local").ShouldBe([1, 2, 3]);
+    }
+
+    [TestMethod]
+    public async Task Wait_DuringTheBase_ReturnsWithTheRunsThatCompletedMeanwhile()
+    {
+        await using var h = await OpenAsync("local");
+        var held = h.Work.HoldNext("local");
+        h.CompleteRun(1, "local");
+        await held.EnteredAsync();
+        h.CompleteRun(2);
+
+        var wait = h.WaitAsync();
+        held.Release();
+        (await wait).ShouldHaveSingleItem().AppliedThroughRun.ShouldBe(2);
+        h.Work.RunsOf("local").ShouldBe([1, 2]);
+    }
+
+    [TestMethod]
+    public async Task Wait_ReturnsOnceTheTargetHasTheRun_ThoughThePassGoesOn()
+    {
+        await using var h = await OpenWithChainsAsync("local");
+        var more = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        h.Work.Script("local", async pass =>
+        {
+            await ScriptedBackupTargetWork.SucceedAsync(pass);
+            await more.Task;
+        });
+
+        h.CompleteRun(2);
+        var status = (await h.WaitAsync()).ShouldHaveSingleItem();
+        (status.State, status.AppliedThroughRun).ShouldBe((BackupTargetState.ApplyRunning, 2));
+
+        more.SetResult();
+        await h.SettleAsync(2, "local");
+    }
+
+    // What ends a wait
+
+    [TestMethod]
+    public async Task Wait_ThatIsCancelled_LeavesThePassAlone()
+    {
+        await using var h = await OpenWithChainsAsync("local");
+        var held = h.Work.HoldNext("local");
+        h.CompleteRun(2);
+        var pass = await held.EnteredAsync();
+        using var cancellation = new CancellationTokenSource();
+
+        var wait = h.WaitAsync(cancellationToken: cancellation.Token);
+        await cancellation.CancelAsync();
+        await Should.ThrowAsync<OperationCanceledException>(() => wait);
+
+        pass.CancellationToken.IsCancellationRequested.ShouldBeFalse();
+        held.Release();
+        await h.SettleAsync(2, "local");
+    }
+
+    [TestMethod]
+    [DataRow("session end")]
+    [DataRow("dispose")]
+    public async Task Wait_WhoseSessionEnds_Throws_WhileThePassHangs(string what)
+    {
+        await using var h = await OpenWithChainsAsync("local");
+        var held = h.Work.HoldNext("local", ignoresCancellation: true);
+        h.CompleteRun(2);
+        await held.EnteredAsync();
+        var all = h.WaitAsync();
+        var one = h.WaitAsync(2, "local");
+
+        if (what is "dispose")
+        {
+            await h.Owner.DisposeAsync().AsTask().WaitAsync(_timeout, TestContext.CancellationToken);
+            await Should.ThrowAsync<ObjectDisposedException>(() => all);
+            await Should.ThrowAsync<ObjectDisposedException>(() => one);
+            await Should.ThrowAsync<ObjectDisposedException>(() => h.WaitAsync());
+        }
+        else
+        {
+            RepoOwnerTestHarness.FailHealthCheck(h.Owner);
+            await Should.ThrowAsync<IOException>(() => all);
+            await Should.ThrowAsync<IOException>(() => one);
+        }
+
+        held.Release();
+    }
+
+    [TestMethod]
+    public async Task Wait_WhoseTargetIsTakenAway_Throws_AndOneForAllGoesOnWithoutIt()
+    {
+        await using var h = await OpenWithChainsAsync("local", "offsite");
+        var gone = h.Work.HoldNext("local", ignoresCancellation: true);
+        var stays = h.Work.HoldNext("offsite");
+        h.CompleteRun(2);
+        await gone.EnteredAsync();
+        await stays.EnteredAsync();
+        var all = h.WaitAsync();
+        var one = h.WaitAsync(2, "local");
+
+        await h.ChangeTargetsAsync("offsite").WaitAsync(_timeout, TestContext.CancellationToken);
+        await Should.ThrowAsync<InvalidOperationException>(() => one);
+        all.IsCompleted.ShouldBeFalse();
+
+        stays.Release();
+        (await all).ShouldHaveSingleItem().TargetId.ShouldBe("offsite");
+        gone.Release();
+    }
+
+    // Where a wait is made from
+
+    [TestMethod]
+    [DataRow("provider")]
+    [DataRow("target")]
+    public async Task Wait_FromInsideACallOfTheHost_IsRefused(string from)
+    {
+        await using var h = await OpenWithChainsAsync("local");
+        var refused = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? started = null;
+
+        if (from is "provider")
+        {
+            h.Provider.Inside = (_, _) => TryAsync();
+        }
+        else
+        {
+            h.Work.Script("local", async pass =>
+            {
+                await TryAsync();
+                await ScriptedBackupTargetWork.SucceedAsync(pass);
+            });
+        }
+
+        h.CompleteRun(2);
+        (await refused.Task.WaitAsync(_timeout, TestContext.CancellationToken)).ShouldBeOfType<InvalidOperationException>();
+
+        // What the call has started and what goes on after it is no longer inside it.
+        await started!.WaitAsync(_timeout, TestContext.CancellationToken);
+        await h.SettleAsync(2, "local");
+
+        async Task TryAsync()
+        {
+            started ??= WaitLaterAsync();
+            var error = await Should.ThrowAsync<InvalidOperationException>(() => h.WaitAsync());
+            refused.TrySetResult(error);
+        }
+
+        async Task WaitLaterAsync()
+        {
+            await RepoOwnerTestHarness.WaitUntilAsync(() => !h.Targets.IsInsideTargetCall);
+            await h.WaitAsync();
+        }
+    }
+
+    [TestMethod]
+    public async Task Wait_FromInsideACallbackOfARun_IsMade()
+    {
+        await using var h = await OpenWithChainsAsync("local");
+        h.Work.Script("local", _ => throw new IOException("The target cannot be reached."));
+        h.CompleteRun(2);
+        await h.WaitForStateAsync("local", BackupTargetState.Failed);
+        h.Work.Script("local", null);
+
+        h.Owner.TryEnterRun(out var run).ShouldBe(RepoRunEntry.Entered);
+
+        using (run)
+        {
+            var statuses = await run!.CallOutAsync(
+                async (_, token) => await h.WaitAsync(cancellationToken: token), 0, TestContext.CancellationToken);
+            statuses.ShouldHaveSingleItem().AppliedThroughRun.ShouldBe(2);
+        }
+    }
+
+    // The question for the highest number
+
+    [TestMethod]
+    public async Task Question_IsAskedOfEveryTargetWithoutAChain_AtTheSameTime()
+    {
+        await using var h = await OpenAsync("local", "offsite", "third");
+        h.CompleteRun(1, "local");
+        await h.SettleAsync(1, "local");
+        int asked = 0;
+        var bothAsked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool isInside = true;
+
+        h.Work.HighestRun = async (target, token) =>
+        {
+            isInside &= h.Targets.IsInsideTargetQuestion && h.Targets.IsInsideTargetCall;
+
+            if (Interlocked.Increment(ref asked) is 2)
+                bothAsked.SetResult();
+
+            await bothAsked.Task.WaitAsync(token);
+            return target is "third" ? 42 : 0;
+        };
+
+        var answers = await h.Targets.AskHighestRunsAsync(TestContext.CancellationToken).WaitAsync(_timeout, TestContext.CancellationToken);
+        answers.ShouldBe([new BackupTargetHighestRun("offsite", 0), new BackupTargetHighestRun("third", 42)]);
+        (asked, isInside, h.Targets.IsInsideTargetQuestion).ShouldBe((2, true, false));
+
+        // It starts nothing by itself.
+        h.Work.PassesOf("third").ShouldBeEmpty();
+        h.StateOf("third").ShouldBe((BackupTargetState.Behind, null));
+    }
+
+    [TestMethod]
+    public async Task Question_ThatFails_OrWhoseTargetIsNotProvided_LeavesTheTargetOut()
+    {
+        await using var h = await OpenAsync("local", "offsite", "unknown");
+        h.Work.HighestRun = (target, _) => target is "local" ? throw new IOException("The target cannot be reached.") : Task.FromResult(0L);
+
+        (await h.Targets.AskHighestRunsAsync(TestContext.CancellationToken)).ShouldHaveSingleItem().TargetId.ShouldBe("offsite");
+        h.Targets.GetStatuses().Select(s => (s.TargetId, s.State)).ShouldBe(
+            [("local", BackupTargetState.Failed), ("offsite", BackupTargetState.Behind), ("unknown", BackupTargetState.NotProvided)]);
+        h.StatusOf("local").Failure!.Message.ShouldBe("The target cannot be reached.");
+
+        h.Work.HighestRun = (_, _) => Task.FromResult(7L);
+        (await h.Targets.AskHighestRunsAsync(TestContext.CancellationToken)).Select(a => a.TargetId).ShouldBe(["local", "offsite"]);
+        h.StatusOf("local").Failure.ShouldBeNull();
+    }
+
+    [TestMethod]
+    public async Task Question_ToATargetThatHangs_IsGivenUpAfterTheAccessWait_AndNotAskedAgainBeforeItHasReturned()
+    {
+        await using var h = await OpenAsync(_shortWait, "local");
+        var answer = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int asked = 0;
+
+        h.Work.HighestRun = (_, _) =>
+        {
+            Interlocked.Increment(ref asked);
+            return answer.Task;
+        };
+
+        (await h.Targets.AskHighestRunsAsync(TestContext.CancellationToken).WaitAsync(_timeout, TestContext.CancellationToken)).ShouldBeEmpty();
+        (h.StatusOf("local").State, h.StatusOf("local").Failure).ShouldBe(
+            (BackupTargetState.Failed, h.StatusOf("local").Failure.ShouldBeOfType<TimeoutException>()));
+
+        (await h.Targets.AskHighestRunsAsync(TestContext.CancellationToken)).ShouldBeEmpty();
+        asked.ShouldBe(1);
+
+        // An answer that comes too late is not used.
+        answer.SetResult(3);
+        h.Work.HighestRun = (_, _) => Task.FromResult(5L);
+        IReadOnlyList<BackupTargetHighestRun> answers = [];
+        await RepoOwnerTestHarness.WaitUntilAsync(() => (answers = h.Targets.AskHighestRunsAsync(CancellationToken.None).GetAwaiter().GetResult()).Count > 0);
+        answers.ShouldBe([new BackupTargetHighestRun("local", 5)]);
+    }
+
+    [TestMethod]
+    [DataRow("token")]
+    [DataRow("session end")]
+    [DataRow("dispose")]
+    public async Task Question_IsCutShort(string what)
+    {
+        await using var h = await OpenAsync("local");
+        using var cancellation = new CancellationTokenSource();
+        var asked = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var never = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        h.Work.HighestRun = (_, token) =>
+        {
+            asked.TrySetResult(token);
+            return never.Task;
+        };
+
+        var question = h.Targets.AskHighestRunsAsync(cancellation.Token);
+        var questionToken = await asked.Task.WaitAsync(_timeout, TestContext.CancellationToken);
+
+        switch (what)
+        {
+            case "token":
+                await cancellation.CancelAsync();
+                await Should.ThrowAsync<OperationCanceledException>(() => question.WaitAsync(_timeout));
+                h.StatusOf("local").Failure.ShouldBeNull();
+                break;
+
+            case "session end":
+                RepoOwnerTestHarness.FailHealthCheck(h.Owner);
+                (await question.WaitAsync(_timeout, TestContext.CancellationToken)).ShouldBeEmpty();
+                break;
+
+            default:
+                await h.Owner.DisposeAsync().AsTask().WaitAsync(_timeout, TestContext.CancellationToken);
+                (await question.WaitAsync(_timeout, TestContext.CancellationToken)).ShouldBeEmpty();
+                break;
+        }
+
+        questionToken.IsCancellationRequested.ShouldBeTrue();
+        never.SetResult(1);
+    }
+
+    // The closing of chains
+
+    [TestMethod]
+    public async Task LeftoversThatASessionStartRemoves_AreClosedByTheNextRun_Once()
+    {
+        await using var h = await OpenWithChainsAsync("local");
+        await h.Owner.DisposeAsync();
+        var (chain, begun) = (Guid.NewGuid(), Guid.NewGuid());
+
+        // Both files of a target can name one chain. A file that names none is removed all the same.
+        WriteCursor(h.Repo, "offsite", chain, 1);
+        WriteBase(h.Repo, "offsite", chain, 1);
+        WriteBase(h.Repo, "third", begun, 1);
+        File.WriteAllText(h.Repo.Layout.Backup.GetCursorFile("third").PathExport, "version=1\n");
+
+        await h.OpenOwnerAsync();
+        TargetFiles(h.Repo.Layout).ShouldBe(["local"]);
+        (h.Work.Closings.Count, h.Targets.IsWorkDue).ShouldBe((0, true));
+
+        h.Work.Closing = (target, _) => target is "third" ? throw new IOException("The target cannot be reached.") : Task.CompletedTask;
+        h.CompleteRun(2);
+        await RepoOwnerTestHarness.WaitUntilAsync(() => h.Work.Closings.Count is 2);
+        h.Work.Closings.Order().ShouldBe([("offsite", chain), ("third", begun)]);
+
+        // One that failed is not tried again.
+        await h.SettleAsync(2, "local");
+        h.CompleteRun(3);
+        await h.SettleAsync(3, "local");
+        (h.Work.Closings.Count, h.Targets.IsWorkDue).ShouldBe((2, false));
+    }
+
+    [TestMethod]
+    public async Task LeftoversThatATakeRemovesThatFailsAfterwards_AreClosedAllTheSame()
+    {
+        await using var h = await OpenWithChainsAsync("local");
+        RepoOwnerTestHarness.FailHealthCheck(h.Owner);
+        var chain = Guid.NewGuid();
+        WriteCursor(h.Repo, "offsite", chain, 1);
+
+        h.Owner.StepHook = step =>
+        {
+            if (step is RepoOwnerStep.JournalSessionStarted)
+                throw new IOException("The volume has gone.");
+        };
+
+        await Should.ThrowAsync<IOException>(() => h.Owner.TakeOnceAsync(cancellationToken: TestContext.CancellationToken));
+        TargetFiles(h.Repo.Layout).ShouldBe(["local"]);
+
+        h.Owner.StepHook = null;
+        await h.Owner.EnsureLockAsync(TestContext.CancellationToken);
+        h.CompleteRun(2);
+        await RepoOwnerTestHarness.WaitUntilAsync(() => h.Work.Closings.Count is 1);
+        h.Work.Closings.ShouldBe([("offsite", chain)]);
+    }
+
+    [TestMethod]
+    public async Task ClosingThatTheEndOfTheSessionCutsShort_IsMadeAgainAfterTheNextSessionsFirstRun()
+    {
+        await using var h = await OpenWithChainsAsync("local");
+        await h.Owner.DisposeAsync();
+        var chain = Guid.NewGuid();
+        WriteCursor(h.Repo, "offsite", chain, 1);
+        await h.OpenOwnerAsync();
+
+        h.Work.Closing = (_, token) => Task.Delay(Timeout.Infinite, token);
+        h.CompleteRun(2);
+        await RepoOwnerTestHarness.WaitUntilAsync(() => h.Work.Closings.Count is 1);
+
+        RepoOwnerTestHarness.FailHealthCheck(h.Owner);
+        await h.Owner.EnsureLockAsync(TestContext.CancellationToken);
+        h.Work.Closing = (_, _) => Task.CompletedTask;
+
+        int run = 2;
+        await RepoOwnerTestHarness.WaitUntilAsync(() =>
+        {
+            h.CompleteRun(++run);
+            return h.Work.Closings.Count is 2;
+        });
+
+        h.Work.Closings.ShouldBe([("offsite", chain), ("offsite", chain)]);
+    }
+
+    [TestMethod]
+    [DataRow("closed")]
+    [DataRow("fails")]
+    [DataRow("hangs")]
+    public async Task PolicyChange_ClosesTheChainsOfTheLeftoversThatItRemoves_AndNamesThoseThatItCannotClose(string what)
+    {
+        await using var h = await OpenAsync(what is "hangs" ? _shortWait : null, "local");
+        var chain = Guid.NewGuid();
+        WriteCursor(h.Repo, "offsite", chain, 1);
+
+        h.Work.Closing = (_, _) =>
+        {
+            // The change is made by then, and nothing is held.
+            (h.Owner.BackupPolicy, h.Owner.PolicyLock.IsHeldForWrite).ShouldBe((NewPolicy("local", "offsite"), false));
+            h.Owner.TryEnterRun(out var run).ShouldBe(RepoRunEntry.Entered);
+            run!.Dispose();
+
+            return what switch
+            {
+                "fails" => throw new IOException("The target cannot be reached."),
+                "hangs" => new TaskCompletionSource().Task,
+                _ => Task.CompletedTask,
+            };
+        };
+
+        var result = await h.Owner.SetBackupPolicyAsync(NewPolicy("local", "offsite"), BackupPolicyChanges.None, TestContext.CancellationToken)
+            .WaitAsync(_timeout, TestContext.CancellationToken);
+
+        result.Changed.ShouldBeTrue();
+        h.Work.Closings.ShouldBe([("offsite", chain)]);
+        result.ChainsLeftOpen.Select(c => (c.TargetId, c.ChainId)).ShouldBe(what is "closed" ? [] : [("offsite", chain)]);
+    }
+
+    [TestMethod]
+    public async Task PolicyChange_ThatFailsOnceItHasRemovedLeftovers_LeavesTheirChainsToTheNextRun()
+    {
+        await using var h = await OpenWithChainsAsync("local");
+        var chain = Guid.NewGuid();
+        WriteCursor(h.Repo, "offsite", chain, 1);
+
+        h.Owner.StepHook = step =>
+        {
+            if (step is RepoOwnerStep.PolicyDirectoriesReady)
+                throw new InvalidOperationException("The call was interrupted.");
+        };
+
+        await Should.ThrowAsync<InvalidOperationException>(
+            () => h.Owner.SetBackupPolicyAsync(NewPolicy("local", "offsite"), BackupPolicyChanges.None, TestContext.CancellationToken));
+
+        h.Owner.StepHook = null;
+        (TargetFiles(h.Repo.Layout).Count, h.Work.Closings.Count).ShouldBe((1, 0));
+
+        h.CompleteRun(2);
+        await RepoOwnerTestHarness.WaitUntilAsync(() => h.Work.Closings.Count is 1);
+        h.Work.Closings.ShouldBe([("offsite", chain)]);
+    }
+
+    [TestMethod]
+    public async Task Attach_NamesTheChainsOfTheLeftoversThatItRemoves_AndClosesNone()
+    {
+        await using var h = await OpenAsync();
+        var chain = Guid.NewGuid();
+        WriteCursor(h.Repo, "local", chain, 1);
+
+        var result = await h.Owner.SetBackupPolicyAsync(NewPolicy("local"), BackupPolicyChanges.None, TestContext.CancellationToken);
+        result.ChainsLeftOpen.Select(c => (c.TargetId, c.ChainId)).ShouldBe([("local", chain)]);
+        (h.Work.Closings.Count, TargetFiles(h.Repo.Layout).Count).ShouldBe((0, 0));
+    }
+}

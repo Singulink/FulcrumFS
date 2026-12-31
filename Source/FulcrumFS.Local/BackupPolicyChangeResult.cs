@@ -5,14 +5,16 @@ namespace FulcrumFS;
 /// </summary>
 public sealed class BackupPolicyChangeResult
 {
-    internal static readonly BackupPolicyChangeResult Unchanged = new(changed: false, attached: false, targetsAdded: []);
+    internal static readonly BackupPolicyChangeResult Unchanged = new(changed: false, attached: false, targetsAdded: [], chainsLeftOpen: []);
 
-    // SEAM (the plan's 9.1, phase 3): the removal of a target fills TargetsRemoved, and it and the detach fill ChainsLeftOpen.
-    internal BackupPolicyChangeResult(bool changed, bool attached, IReadOnlyList<string> targetsAdded)
+    // SEAM (the plan's 9.1, phase 3): the removal of a target fills TargetsRemoved, and it and the detach add to ChainsLeftOpen.
+    internal BackupPolicyChangeResult(
+        bool changed, bool attached, IReadOnlyList<string> targetsAdded, IReadOnlyList<BackupChainLeftOpen> chainsLeftOpen)
     {
         Changed = changed;
         Attached = attached;
         TargetsAdded = targetsAdded;
+        ChainsLeftOpen = chainsLeftOpen;
     }
 
     /// <summary>
@@ -39,5 +41,5 @@ public sealed class BackupPolicyChangeResult
     /// <summary>
     /// Gets the chains that get no more backups and that the call could not close. Empty if there are none.
     /// </summary>
-    public IReadOnlyList<BackupChainLeftOpen> ChainsLeftOpen { get; } = [];
+    public IReadOnlyList<BackupChainLeftOpen> ChainsLeftOpen { get; }
 }

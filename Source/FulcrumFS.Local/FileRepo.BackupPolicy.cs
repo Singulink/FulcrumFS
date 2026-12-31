@@ -7,7 +7,7 @@ namespace FulcrumFS;
 /// </content>
 public sealed partial class FileRepo
 {
-    // SEAM (the plan's 9.1 and 7.8, phase 3): WaitForTargetsAsync, RemoveBackupPolicyAsync and StartNewBackupChainAsync go here.
+    // SEAM (the plan's 9.1 and 7.8, phase 3): RemoveBackupPolicyAsync and StartNewBackupChainAsync go here.
 
     /// <summary>
     /// Gets the backup policy that is attached to the repository, or <see langword="null"/> if it has none.
@@ -125,5 +125,73 @@ public sealed partial class FileRepo
 
         EndOperation();
         return result;
+    }
+
+    /// <summary>
+    /// Waits until the targets of the backup policy have the changes of the housekeeping runs, for a caller that needs a backup to have arrived.
+    /// </summary>
+    /// <param name="throughRun">The number of the run whose changes, with those of every run before it, the targets are to have; or <see langword="null"/> for the
+    /// newest run that has reported changes.</param>
+    /// <param name="targetId">The ID of the one target to wait for, in any case, whatever the others do; or <see langword="null"/> for every target of the
+    /// policy.</param>
+    /// <param name="cancellationToken">A cancellation token that ends the wait. The work on the targets goes on.</param>
+    /// <returns>The status of each target that was waited for, ordered by ID; empty if the repository has no backup policy.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>The call returns when each target has the run or cannot get it for now,</b> so the caller looks at what it returns: a target has the run if its
+    /// <see cref="BackupTargetStatus.AppliedThroughRun"/> has reached it, whatever its state is, since the work on the target may still go on. If a target is
+    /// behind and nothing is working on it, the call starts the work, and a failure of that work, or of the work that it found under way, is reported in the
+    /// status and not thrown (see <see cref="BackupTargetStatus.Failure"/>).</para>
+    /// <para>
+    /// <b>It never waits for a housekeeping run.</b> A target gets the changes of a run once that run is over, and its first full backup is started by a run. Where
+    /// a run is needed first, the call returns at once and the target is <see cref="BackupTargetState.Behind"/>. That is also so in an instance that has just
+    /// opened the repository, or opened it again, until its first run is over. To bring a backup up to date, call
+    /// <see cref="RunHousekeepingAsync(CancellationToken)"/> and then this.</para>
+    /// <para>
+    /// The first full backup of a target can take as long as copying the whole repository, and work on a target that does not answer has no limit of its own: use
+    /// the token, or name the target that matters.</para>
+    /// <para>
+    /// <b>This version of the library does not make the backups yet,</b> so every target is behind and the call returns at once.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="throughRun"/> is not a positive number.</exception>
+    /// <exception cref="ArgumentException"><paramref name="targetId"/> cannot be the ID of a target (see <see cref="BackupPolicyTarget.Id"/>).</exception>
+    /// <exception cref="InvalidOperationException">The backup policy names no target with the ID <paramref name="targetId"/>, or no longer does; or the call is made
+    /// from inside the backup target provider while the instance works on a target; or the instance is read-only.</exception>
+    /// <exception cref="TimeoutException">The repository's lock could not be had within the access wait.</exception>
+    /// <exception cref="IOException">The instance lost the repository while the call waited.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
+    /// <exception cref="ObjectDisposedException">The instance has been disposed, also while the call waited.</exception>
+    public Task<IReadOnlyList<BackupTargetStatus>> WaitForTargetsAsync(
+        long? throughRun = null, string? targetId = null, CancellationToken cancellationToken = default)
+    {
+        if (RefuseIfReadOnly() is { } refusal)
+            return Task.FromException<IReadOnlyList<BackupTargetStatus>>(refusal);
+
+        return WaitForTargetsCoreAsync(throughRun, targetId, cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<BackupTargetStatus>> WaitForTargetsCoreAsync(long? throughRun, string? targetId, CancellationToken cancellationToken)
+    {
+        if (throughRun is <= 0)
+            throw new ArgumentOutOfRangeException(nameof(throughRun), throughRun, "The number of a run is positive.");
+
+        if (targetId is not null)
+            targetId = BackupTargetId.Normalize(targetId);
+
+        ThrowIfDisposed();
+        IReadOnlyList<BackupTargetStatus> statuses;
+
+        try
+        {
+            statuses = await Owner.WaitForTargetsAsync(throughRun, targetId, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            EndOperation(isFailing: true);
+            throw;
+        }
+
+        EndOperation();
+        return statuses;
     }
 }

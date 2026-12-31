@@ -1,0 +1,170 @@
+namespace FulcrumFS;
+
+/// <content>
+/// The gate of the plan's 9.3: who is inside, and what it says about how far the targets are.
+/// </content>
+internal sealed partial class RepoBackupTargets
+{
+    /// <summary>
+    /// Reads the gate: how far every target of the policy is, and through which change set all of them are.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It is what the repository knows by itself, from the cursors. A reclaim first compares each target's chain with its cursor, through the writer of that
+    /// chain (the plan's 9.3, steps 1 and 2), and reports one that does not match with <see cref="NoteStopped"/>.</para>
+    /// <para>
+    /// A reclaim reads it inside each entry of the gate that it destroys something in. Nothing takes a target or its cursor away without having waited for
+    /// that entry, and a cursor only moves on, so what is read there holds until the entry is left. A target that is added meanwhile needs nothing that was
+    /// deleted before its base began.</para>
+    /// </remarks>
+    public BackupGateReading ReadGate()
+    {
+        lock (_sync)
+        {
+            var targets = _workers.ConvertAll(w => new BackupGateTarget(w.Target, w.Position.Problem is null ? w.Position.Cursor : null, w.IsStopped));
+
+            return new BackupGateReading(targets, _session is null ? null : GetDestroyableThrough(targets));
+        }
+    }
+
+    /// <summary>
+    /// Notes that the chain of a target does not match its cursor, as a reclaim found it. The target is stopped and holds the gate until a pass for it has
+    /// completed.
+    /// </summary>
+    public void NoteStopped(string targetId, Exception reason)
+    {
+        lock (_sync)
+        {
+            _workers.Find(w => w.Target.Id == targetId)?.End(PassEnd.Stopped, reason);
+            NotifyLocked();
+        }
+    }
+
+    internal BackupTargetPosition GetPosition(BackupTargetPass pass)
+    {
+        lock (_sync)
+            return FindLocked(pass)?.Position ?? BackupTargetPosition.None;
+    }
+
+    // Enters the gate for a pass, and confirms ownership inside it. The check is made while the entry is held and gives the hold up if it fails, which waits for
+    // nothing, so it cannot wait for the entry.
+    internal bool TryEnterGate(BackupTargetPass pass)
+    {
+        lock (_sync)
+        {
+            if (pass.IsRevoked)
+                return false;
+
+            pass.EntriesHeld++;
+        }
+
+        bool isOwner = false;
+
+        try
+        {
+            isOwner = _owner.ConfirmOwnership();
+        }
+        finally
+        {
+            if (!isOwner)
+                ExitGate(pass, revoke: true);
+        }
+
+        return isOwner;
+    }
+
+    internal void ExitGate(BackupTargetPass pass, bool revoke = false)
+    {
+        lock (_sync)
+        {
+            if (revoke)
+                pass.Revoke();
+
+            if (--pass.EntriesHeld is 0)
+                NotifyLocked();
+        }
+    }
+
+    // Sets how far the target of a pass is, once that is on disk. A pass that was cancelled while it wrote has written all the same.
+    internal void Move(BackupTargetPass pass, Func<BackupTargetPosition, BackupTargetPosition> move, bool isCursor)
+    {
+        lock (_sync)
+        {
+            if (FindLocked(pass) is not { } worker)
+                return;
+
+            worker.Position = move(worker.Position);
+
+            if (isCursor)
+                worker.LastAppliedAt = _time.GetUtcNow();
+        }
+    }
+
+    internal void ReportChain(BackupTargetPass pass, BackupChainReport report)
+    {
+        lock (_sync)
+        {
+            if (!pass.IsRevoked && FindLocked(pass) is { } worker)
+                worker.Report = report;
+        }
+    }
+
+    // The worker of the target that a pass is made for, or null if the policy has dropped the target since.
+    private Worker? FindLocked(BackupTargetPass pass) => _workers.Find(w => ReferenceEquals(w.Slot.Pass, pass) && w.Target == pass.Target);
+
+    // Waits until no cancelled pass of the slots is inside the gate. A pass that was not cancelled is not waited for.
+    private async Task WaitUntilOutsideAsync(Func<Slot, bool> isWaitedFor, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            Task changed;
+
+            lock (_sync)
+            {
+                if (!_slots.Values.Any(s => s.Pass is { IsRevoked: true, EntriesHeld: > 0 } && isWaitedFor(s)))
+                    return;
+
+                changed = GetChangedLocked();
+            }
+
+            await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // The lowest cursor, or null while a target holds the gate: one without a cursor, whose base has not completed or whose files cannot be read, and one
+    // that is stopped. Two cursors at one number with different IDs cannot both be of this repository's change sets, and hold it as well.
+    private static ChangeSetReference? GetDestroyableThrough(List<BackupGateTarget> targets)
+    {
+        ChangeSetReference? lowest = null;
+
+        foreach (var target in targets)
+        {
+            if (target.Cursor is not { AsOf: var asOf } || target.IsStopped)
+                return null;
+
+            if (lowest is null || asOf.Run < lowest.Value.Run)
+                lowest = asOf;
+            else if (asOf.Run == lowest.Value.Run && asOf.Id != lowest.Value.Id)
+                return null;
+        }
+
+        return lowest;
+    }
+}
+
+/// <summary>
+/// What the gate says at one moment (see <see cref="RepoBackupTargets.ReadGate"/>).
+/// </summary>
+/// <param name="Targets">Every target of the policy, by ID.</param>
+/// <param name="DestroyableThrough">The last change set that every target has, by the cursors: what the change sets up to it list as deleted may be destroyed,
+/// once the chains are found to match the cursors. <see langword="null"/> if nothing may be: a target has no cursor or is stopped, there is no policy, or the
+/// instance has no session.</param>
+internal sealed record BackupGateReading(IReadOnlyList<BackupGateTarget> Targets, ChangeSetReference? DestroyableThrough);
+
+/// <summary>
+/// How far one target is, for the gate.
+/// </summary>
+/// <param name="Target">The target as the policy names it.</param>
+/// <param name="Cursor">Its cursor, with which its chain is to be compared, or <see langword="null"/> if it has none that can be read.</param>
+/// <param name="IsStopped">Whether its chain has failed a check and no pass has completed since.</param>
+internal sealed record BackupGateTarget(BackupPolicyTarget Target, BackupCursorFile? Cursor, bool IsStopped);

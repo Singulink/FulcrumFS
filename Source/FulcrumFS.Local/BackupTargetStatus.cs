@@ -1,0 +1,64 @@
+namespace FulcrumFS;
+
+/// <summary>
+/// Describes the state of one target of a repository's backup policy at one moment, as the instance knows it.
+/// </summary>
+public sealed class BackupTargetStatus
+{
+    // SEAM (the plan's 7.8 and 9.1, slices T4 and T5): the other chains of the repository that the base of the target found open there. They are described by
+    // the type that lists the chains of a target, which comes with that listing.
+    internal BackupTargetStatus(string targetId, BackupTargetState state)
+    {
+        TargetId = targetId;
+        State = state;
+    }
+
+    /// <summary>
+    /// Gets the ID of the target.
+    /// </summary>
+    public string TargetId { get; }
+
+    /// <summary>
+    /// Gets the state of the target.
+    /// </summary>
+    public BackupTargetState State { get; }
+
+    /// <summary>
+    /// Gets the number of the last run whose changes the target has, or <see langword="null"/> if its first full backup is not complete.
+    /// </summary>
+    public long? AppliedThroughRun { get; internal init; }
+
+    /// <summary>
+    /// Gets when the target last received the changes of a run completely, by the system clock, or <see langword="null"/> if it has not since the instance was
+    /// created.
+    /// </summary>
+    public DateTimeOffset? LastAppliedAt { get; internal init; }
+
+    /// <summary>
+    /// Gets the size in bytes of the chain of backups on the target, or <see langword="null"/> if the instance does not know it.
+    /// </summary>
+    public long? ChainBytes { get; internal init; }
+
+    /// <summary>
+    /// Gets when the instance last removed from the chain what is older than the retention of the policy, or <see langword="null"/> if it does not know of such
+    /// a trim or the target trims its chain itself.
+    /// </summary>
+    public DateTimeOffset? LastTrimmedAt { get; internal init; }
+
+    /// <summary>
+    /// Gets the run that the chain is trimmed through, or <see langword="null"/> if the instance does not know of a trim or the target trims its chain itself.
+    /// </summary>
+    public long? TrimmedThroughRun { get; internal init; }
+
+    /// <summary>
+    /// Gets a value indicating whether a trim that was due was skipped because the system clock had not been validated. Always <see langword="false"/> for a
+    /// target that trims its chain itself.
+    /// </summary>
+    public bool TrimSkipped { get; internal init; }
+
+    /// <summary>
+    /// Gets why the target is <see cref="BackupTargetState.Stopped"/> or <see cref="BackupTargetState.Failed"/>, or what the last work on it failed with while
+    /// it is being tried again; <see langword="null"/> if there was no failure since the last work that succeeded.
+    /// </summary>
+    public Exception? Failure { get; internal init; }
+}

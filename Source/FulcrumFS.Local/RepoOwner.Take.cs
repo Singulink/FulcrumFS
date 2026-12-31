@@ -453,7 +453,11 @@ internal sealed partial class RepoOwner
             //    the run, which observes its cancellation; the callers of the take are bounded by their own waits. It is the first step of the
             //    session start (the plan's 5.5), made here because an upgrade that is carried on writes into the journal directory, where a run of
             //    the session that has just ended would still remove temporary files and empty day folders.
+            //
+            //    The work on the backup targets was cancelled when the session before ended, and is not waited for, because a call to a target can hang. What
+            //    it was changing in the repository at that moment is, so that nothing of the session before writes a cursor or destroys a group from here on.
             await StopRunAsync().ConfigureAwait(false);
+            await BackupTargets.WaitUntilGateIsEmptyAsync(cancellationToken).ConfigureAwait(false);
 
             // A repository of format version 1 or 2 is upgraded, or refused, and an upgrade that is under way carried on, before anything else
             // reads the info file. What the upgrade did is handed on with what the session start finds.
@@ -505,6 +509,7 @@ internal sealed partial class RepoOwner
 
                 _hold = hold;
                 _repositoryId = info.RepositoryId.GetValueOrDefault();
+                BackupTargets.OpenSession();
                 ArmHealthCheckTimerLocked();
                 _ready = true;
                 isHeld = true;

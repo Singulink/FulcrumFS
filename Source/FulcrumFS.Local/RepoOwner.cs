@@ -282,6 +282,7 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
         Groups = new RepoGroups(Layout, Temp);
         Journal = new JournalEngine(Layout.Journal, this, timeProvider, options.Journal ?? new JournalEngineOptions());
         Events = new RepoEvents(this, timeProvider);
+        BackupTargets = new RepoBackupTargets(this, timeProvider, options.BackupTargetWork);
     }
 
     /// <summary>
@@ -365,10 +366,16 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     /// <list type="number">
     /// <item>the entry of a run (<see cref="TryEnterRun"/>), for a call that sets the policy; the take, for a session start, which has waited for the
     /// run to return before it gets here;</item>
+    /// <item>the gate of the backup targets (see <see cref="BackupTargetPass"/>), which both of them close and wait to be empty before they ask for this lock,
+    /// a session start for every target and a call that sets the policy for the targets that it takes away;</item>
     /// <item>this lock: in write mode for those two, in read mode for a commit that removes, which holds nothing else when it enters;</item>
     /// <item>the lock of a file (<see cref="FileLocks"/>), which only a commit takes in here, and which it only tries;</item>
-    /// <item>the short locks of the owner's state and of the journal, inside which nothing is waited for.</item>
+    /// <item>the short locks of the owner's state and of the journal, inside which nothing is waited for, and last the short lock of the backup targets, which
+    /// is taken inside the one of the owner's state.</item>
     /// </list>
+    /// <para>
+    /// <b>Whoever is inside the gate waits for nothing in this list</b> but the short locks. The pass of a target holds none of it while it calls the target or the
+    /// provider, and nothing in this list is ever held while a pass, a question to a target or the closing of a chain is waited for.</para>
     /// <para>
     /// <b>Whoever holds this lock never waits for anything above it:</b> not for a run, not for a take, and not for a file's lock. So a commit never waits
     /// for a run on account of an attach, which has the entry before it asks for this lock, and the three cannot wait for each other in a circle. The steps
@@ -665,7 +672,8 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     /// <para>
     /// What is not bounded is the wait for a run that is inside its steps, which the plan asks for: the lock is given up only when the run has
     /// returned. A removal at commit that is under way is waited for as well, for the group that it is on and no longer than the usual access
-    /// wait: it stops before its next group.</para>
+    /// wait: it stops before its next group. So is what the work on a backup target is changing in the repository. The work itself is cancelled and not waited
+    /// for (see <see cref="BackupTargets"/>).</para>
     /// <para>
     /// <b>A dispose made from inside one of the run's own callbacks</b> (see <see cref="IsInsideRunCallback"/>) returns at once, since the run
     /// waits for that callback (the plan's 7.7). It cancels the run as any dispose does, and the rest of it, the lock given up included, is done
@@ -697,6 +705,7 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
                 _isDisposed = true;
                 _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 _ready = false;
+                BackupTargets.NoteDisposed();
 
                 take = _take;
                 run = _run;
@@ -765,7 +774,10 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
         // that it acts in has just ended. The group that it is on is waited for, as far as the usual access wait goes, so that nothing is moved
         // once the lock is free. So is the locked step of a variant operation, which is short. A volume that does not answer for longer is the one
         // case that is not waited out.
-        Task? removals = null;
+        //
+        // The passes of the backup targets were cancelled when the instance was marked, and are not waited for, since a call to a target can hang. What one
+        // of them is changing in the repository at this moment is inside the gate, and is waited for in the same way and within the same time.
+        var removals = Task.CompletedTask;
 
         lock (_sync)
         {
@@ -773,15 +785,12 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
                 removals = (_actingReturned = new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
         }
 
-        if (removals is not null)
+        try
         {
-            try
-            {
-                await removals.WaitAsync(_options.AccessWait).ConfigureAwait(false);
-            }
-            catch (TimeoutException)
-            {
-            }
+            await Task.WhenAll(removals, BackupTargets.WaitUntilGateIsEmptyAsync(CancellationToken.None)).WaitAsync(_options.AccessWait).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
         }
 
         hold?.Release();

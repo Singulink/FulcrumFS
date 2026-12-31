@@ -559,6 +559,7 @@ public sealed class FileRepoReadOnlyTests
             ("RunHousekeepingAsync", () => reader.RunHousekeepingAsync(token)),
             ("RunHousekeepingAsync", () => reader.RunHousekeepingAsync(DateTimeOffset.UtcNow, token)),
             ("SetBackupPolicyAsync", () => reader.SetBackupPolicyAsync(RepoOwnerTestHarness.Policy, cancellationToken: token)),
+            ("WaitForTargetsAsync", () => reader.WaitForTargetsAsync(cancellationToken: token)),
         ];
     }
 

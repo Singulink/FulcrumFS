@@ -61,9 +61,14 @@ internal sealed partial class RepoOwner
     /// <para>
     /// <b>Inside the entry,</b> in this order: the leftovers of targets that the policy before does not name, or names with another content kind, are removed
     /// from <c>backup/targets/</c>, all of them at an attach, so that none is there when a target of that ID starts its chain; the directories of the backup
-    /// are created; <see cref="PolicyLock"/> is entered in write mode, for no longer than the usual access wait; <c>backup/policy</c> is written, which is the
-    /// moment at which a change has happened; and an attach then writes the info file, which is the moment at which an attach has. The memory of the instance
-    /// follows, the lock is released and the entry left, and a run is noted as due.</para>
+    /// are created; the work on the targets that the change takes away is cancelled and the gate closed to it, which waits for no pass (see
+    /// <see cref="RepoBackupTargets.CloseForAsync"/>); <see cref="PolicyLock"/> is entered in write mode, for no longer than the usual access wait;
+    /// <c>backup/policy</c> is written, which is the moment at which a change has happened; and an attach then writes the info file, which is the moment at
+    /// which an attach has. The memory of the instance follows, the lock is released and the entry left, and a run is noted as due. The work on a target that
+    /// stays goes on, and the run brings the values of the policy to its chain.</para>
+    /// <para>
+    /// <b>With nothing held,</b> at the end, the chains that the leftovers named are closed, for no longer than the usual access wait. One that cannot be is
+    /// left open and named in the result. If the call fails once the leftovers are gone, the next run closes them.</para>
     /// <para>
     /// <b>Ownership</b> is confirmed before the first of these changes and twice in each try of each of the two writes, before its temporary file is written
     /// and right before that is moved into place, never from an earlier confirmation. A write that fails is tried again until the usual access wait has passed
@@ -120,29 +125,62 @@ internal sealed partial class RepoOwner
 
             await RefuseUnknownTargetsAsync(added, cancellationToken).ConfigureAwait(false);
 
-            using var run = await EnterForPolicyAsync(cancellationToken).ConfigureAwait(false);
+            // The chains that the leftovers named, which get no more backups.
+            var chains = new List<BackupChainLeftOpen>();
 
-            // The session ended before the entry was had, or the policy is another one than was compared. Nothing was changed: the call starts over.
-            if (run is null || _backupPolicy != current)
-                continue;
+            using (var run = await EnterForPolicyAsync(cancellationToken).ConfigureAwait(false))
+            {
+                // The session ended before the entry was had, or the policy is another one than was compared. Nothing was changed: the call starts over.
+                if (run is null || _backupPolicy != current)
+                    continue;
 
-            await ChangePolicyAsync(run, current, file, content, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await ChangePolicyAsync(run, current, file, content, chains, cancellationToken).ConfigureAwait(false);
+                }
+                catch when (current is not null)
+                {
+                    // The files that named them are gone, so nothing but this call knows of them.
+                    BackupTargets.CloseAtNextRun(chains);
+                    throw;
+                }
+            }
+
             NoteRunDue(RepoRunDue.LeftByOperation);
 
-            return new BackupPolicyChangeResult(changed: true, attached: current is null, added);
+            IReadOnlyList<BackupChainLeftOpen> leftOpen = chains;
+
+            // An attach closes only a chain that it is told to close (decision 182): one that a repository without a policy still has a cursor of is named and
+            // left as it is.
+            if (current is not null)
+                leftOpen = await BackupTargets.CloseChainsAsync(chains, _lifetime.Token).ConfigureAwait(false);
+
+            return new BackupPolicyChangeResult(changed: true, attached: current is null, added, leftOpen);
         }
     }
 
     /// <summary>
-    /// MUST BE CALLED WITH <see cref="PolicyLock"/> HELD IN WRITE MODE. Sets what the instance knows of the policy once it is on disk. Internal for the tests,
-    /// which set it without writing anything.
+    /// MUST BE CALLED WITH <see cref="PolicyLock"/> HELD IN WRITE MODE. Sets what the instance knows of the policy once it is on disk, and gives the targets of
+    /// the policy their workers. Internal for the tests, which set it without writing anything.
     /// </summary>
-    internal void SetLoadedPolicy(BackupPolicyFile? file) => _backupPolicy = file;
+    /// <param name="file">The policy, or <see langword="null"/> for none.</param>
+    /// <param name="targets">What a session start has read of the targets, or <see langword="null"/> for a change of the policy.</param>
+    internal void SetLoadedPolicy(BackupPolicyFile? file, RepoBackupTargets.LoadedState? targets = null)
+    {
+        _backupPolicy = file;
+        BackupTargets.SetPolicy(file?.Policy, targets);
+    }
 
     // The IDs of the targets that the policy names and the one before it does not, in the order of the policy, which is by ID.
     private static List<string> GetAddedTargets(BackupPolicy? current, BackupPolicy policy)
     {
         return [.. policy.Targets.Where(t => current is null || !current.Targets.Any(c => c.Id == t.Id)).Select(t => t.Id)];
+    }
+
+    // The IDs of the targets that the policy before names and this one does not, or names with other content.
+    private static List<string> GetTargetsTakenAway(BackupPolicy? current, BackupPolicy policy)
+    {
+        return [.. (current?.Targets ?? []).Where(t => !policy.Targets.Contains(t)).Select(t => t.Id)];
     }
 
     // The changes that cannot be undone, each of which the caller has to allow. All that are not allowed are named in one message.
@@ -287,8 +325,11 @@ internal sealed partial class RepoOwner
     //
     // ACTS BY PATH: every change follows an ownership check that was made for it. A stale instance that wrote backup/policy or the info file would change the
     // repository of its owner for good, so the two writes never go by an earlier confirmation.
+    //
+    // Adds the chains that the leftovers named to the list as soon as the leftovers are gone, so that the caller has them if the change fails after that.
     private async Task ChangePolicyAsync(
-        RepoRun run, BackupPolicyFile? current, BackupPolicyFile file, byte[] content, CancellationToken cancellationToken)
+        RepoRun run, BackupPolicyFile? current, BackupPolicyFile file, byte[] content, List<BackupChainLeftOpen> chains,
+        CancellationToken cancellationToken)
     {
         var entryToken = run.CancellationToken;
         bool isWriting = false;
@@ -302,12 +343,15 @@ internal sealed partial class RepoOwner
 
             // Every leftover has to go before a target can start a chain: a cursor that stayed would let an old chain go on although change sets in between
             // are gone. So one that cannot be deleted fails the call.
-            RemoveTargetLeftovers(current?.Policy, isRequired: true);
+            chains.AddRange(RemoveTargetLeftovers(current?.Policy, isRequired: true));
             CreateBackupDirectories();
 
             StepHook?.Invoke(RepoOwnerStep.PolicyDirectoriesReady);
             cancellationToken.ThrowIfCancellationRequested();
 
+            // Before the policy lock: what is inside the gate is waited for, and no commit is to wait for that. A target that is named with other content is
+            // taken away and added again. If the change fails, the work goes on where it was cancelled.
+            using var closing = await BackupTargets.CloseForAsync(GetTargetsTakenAway(current?.Policy, file.Policy), linked.Token).ConfigureAwait(false);
             using var policyHold = await PolicyLock.TryEnterWriteGuardAsync(PolicyLockWait, linked.Token).ConfigureAwait(false);
 
             if (!policyHold.IsEntered)
@@ -496,6 +540,9 @@ internal sealed partial class RepoOwner
         if (loaded is null && _backupPolicy is null)
             return;
 
+        // How far each target is, for its worker. No pass of the session before writes any of these files now: the take has waited for the gate.
+        var targets = loaded is null ? null : RepoBackupTargets.Load(Layout.Backup, loaded.Policy);
+
         using (var policyHold = await PolicyLock.TryEnterWriteGuardAsync(PolicyLockWait, cancellationToken).ConfigureAwait(false))
         {
             if (!policyHold.IsEntered)
@@ -505,7 +552,7 @@ internal sealed partial class RepoOwner
                     "access wait.");
             }
 
-            SetLoadedPolicy(loaded);
+            SetLoadedPolicy(loaded, targets);
         }
 
         if (loaded is null)
@@ -515,8 +562,9 @@ internal sealed partial class RepoOwner
         if (!ConfirmOwnership(hold))
             throw new IOException("The repository lock was lost while the session was being started.");
 
-        // What cannot be deleted now is found again by the next session start, and by the call that adds a target.
-        RemoveTargetLeftovers(loaded.Policy, isRequired: false);
+        // What cannot be deleted now is found again by the next session start, and by the call that adds a target. A session start calls no target, so the
+        // chains that the leftovers name are left to step 8 of the next run. They are kept if the take fails after this, since the files are gone.
+        BackupTargets.CloseAtNextRun(RemoveTargetLeftovers(loaded.Policy, isRequired: false));
     }
 
     // Removes the cursors and base files of the targets that a policy does not name, or all of them if there is none, and the temporary files beside them.
@@ -526,18 +574,17 @@ internal sealed partial class RepoOwner
     // kind was changed, which removes the target and adds it again under the same ID, and that was interrupted before the files of the old one were gone.
     // One that cannot be parsed records none, so it stays for whoever works on the target to report.
     //
-    // SEAM (the plan's 9.1 and 5.5 step 7, slices P7 and P9): a leftover names a chain that gets no more backups. Whoever builds the closing of a chain
-    // reads the chain's ID from it before it is deleted, and closes the chain in step 8 of the next run, or in the call. What a session start notes of it has
-    // to outlast the take, which can still fail after this. Until a target can be removed there is no leftover but one that something outside the library
-    // put there.
-    private void RemoveTargetLeftovers(BackupPolicy? policy, bool isRequired)
+    // Returns the chains that the files that were removed name, each once: they get no more backups. A file that cannot be read names none, and its chain stays
+    // open. Until a target can be removed (slice P9) there is no leftover but one that something outside the library put there.
+    private List<BackupChainLeftOpen> RemoveTargetLeftovers(BackupPolicy? policy, bool isRequired)
     {
         var directory = Layout.Backup.TargetsDirectory;
+        var chains = new List<BackupChainLeftOpen>();
 
         try
         {
             if (!directory.Exists)
-                return;
+                return chains;
 
             foreach (var file in directory.GetChildFiles().ToList())
             {
@@ -546,16 +593,29 @@ internal sealed partial class RepoOwner
                 if (!BackupDirectory.TryParseTargetFileName(name, out string? targetId, out bool isBase))
                     continue;
 
-                if (policy?.Targets.FirstOrDefault(t => t.Id == targetId) is { } target)
-                {
-                    // Nothing reads a temporary file, and the next write of the file beside it replaces it.
-                    bool isTemporary = name.Length != file.Name.Length;
+                var target = policy?.Targets.FirstOrDefault(t => t.Id == targetId);
 
-                    if (isTemporary || ReadRecordedContent(file, isBase) is not { } content || content == target.Content)
-                        continue;
+                // Nothing reads a temporary file, and the next write of the file beside it replaces it.
+                if (target is not null && name.Length != file.Name.Length)
+                    continue;
+
+                (Guid ChainId, BackupTargetContent Content)? recorded = null;
+
+                try
+                {
+                    recorded = ReadRecordedChain(file, isBase);
+                }
+                catch (IOException) when (target is null)
+                {
                 }
 
+                if (target is not null && (recorded is not { } known || known.Content == target.Content))
+                    continue;
+
                 file.Delete();
+
+                if (recorded is { } chain && !chains.Exists(c => c.TargetId == targetId && c.ChainId == chain.ChainId))
+                    chains.Add(new BackupChainLeftOpen(targetId, chain.ChainId));
             }
 
             // Not flushed (see DurableIO): what the call writes after this is flushed, and a power loss that undoes a deletion undoes that as well.
@@ -564,11 +624,17 @@ internal sealed partial class RepoOwner
         {
         }
 
+        return chains;
+
         // Null if the file cannot be parsed.
-        static BackupTargetContent? ReadRecordedContent(IAbsoluteFilePath file, bool isBase)
+        static (Guid ChainId, BackupTargetContent Content)? ReadRecordedChain(IAbsoluteFilePath file, bool isBase)
         {
             byte[] bytes = BackupKeyFile.Read(file);
-            return isBase ? BackupBaseFile.Parse(bytes).File?.Content : BackupCursorFile.Parse(bytes).File?.Content;
+
+            if (isBase)
+                return BackupBaseFile.Parse(bytes).File is { } begun ? (begun.ChainId, begun.Content) : null;
+
+            return BackupCursorFile.Parse(bytes).File is { } cursor ? (cursor.ChainId, cursor.Content) : null;
         }
     }
 

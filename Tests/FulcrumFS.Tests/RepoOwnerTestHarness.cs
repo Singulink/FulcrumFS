@@ -61,7 +61,7 @@ internal sealed class RepoOwnerTestHarness
         IAbsoluteDirectoryPath? baseDirectory = null, TimeSpan? accessWait = null, TimeSpan? sessionStartCleanupWait = null,
         TimeSpan? takeRetryDelay = null, long minimumFreeSpace = 0, JournalEngineOptions? journal = null, DeletedFileRemoval? removalRule = null,
         IIndeterminateFileResolver? resolver = null, HousekeepingSchedule? schedule = null, bool allowUpgrade = false,
-        FileRepoBackupServices? backupServices = null)
+        FileRepoBackupServices? backupServices = null, IBackupTargetWork? backupTargetWork = null)
     {
         var options = new RepoOwnerOptions
         {
@@ -77,6 +77,7 @@ internal sealed class RepoOwnerTestHarness
             Journal = journal,
             AllowUpgrade = allowUpgrade,
             BackupServices = backupServices,
+            BackupTargetWork = backupTargetWork,
         };
 
         return new RepoOwner(baseDirectory ?? BaseDirectory, Time, options);
