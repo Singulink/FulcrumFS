@@ -4,7 +4,8 @@ namespace FulcrumFS.Backup;
 
 /// <summary>
 /// The order of files in a change set and a manifest: by shard, then by file ID, which is the order of the paths <c>{shard}/{shard}/{file-id}</c> of their
-/// groups (see <see cref="RepoLayout.GetGroupDirectory(Guid)"/>). So a sorted file can be read in step with a walk of the tree.
+/// groups (see <see cref="RepoLayout.GetGroupDirectory(Guid)"/>). So a sorted file can be read in step with a walk of the tree, or with a listing of a chain:
+/// these paths are ASCII, for which every order of text that this library uses is the same (see <see cref="BackupKeyOrder"/>).
 /// </summary>
 internal static class BackupFileOrder
 {

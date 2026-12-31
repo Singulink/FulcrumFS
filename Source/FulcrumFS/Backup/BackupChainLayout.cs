@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Text;
+
 namespace FulcrumFS.Backup;
 
 /// <summary>
@@ -15,6 +18,7 @@ namespace FulcrumFS.Backup;
 ///   backups/{run}.plan                    the plan of an apply that is under way (ManifestFormat)
 ///                                         on a file-system target only:
 ///   fulcrumfs.info                        marks a backup chain
+///   fulcrumfs.lock                        the lease
 ///   temp/                                 what is being written
 /// </code>
 /// <para>
@@ -69,8 +73,13 @@ internal static class BackupChainLayout
     /// to the file ID and one name after a group.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Whatever else a target is given, it refuses before the text becomes a part of a path: one with <c>..</c> in it or an absolute path would reach out of
-    /// the chain. The name of an entry of a group is not looked at beyond that it is one name on every platform.
+    /// the chain.</para>
+    /// <para>
+    /// The name of an entry of a group is not looked at beyond that it is one name on every platform, is well-formed text and is its own lower case, as every
+    /// name that a repository gives is. So no two keys differ only by case, which a file system that ignores case could not keep apart, and every key has a
+    /// UTF-8 form (see <see cref="BackupKeyOrder"/>).</para>
     /// </remarks>
     public static bool IsKey(ReadOnlySpan<char> key)
     {
@@ -92,7 +101,7 @@ internal static class BackupChainLayout
         Span<char> expectedPath = stackalloc char[GroupPathLength];
         FormatGroupPath(fileGuid, expectedPath);
 
-        return path.SequenceEqual(expectedPath) && PathFormat.Universal.IsValidEntryName(name[1..], PathOptions.None);
+        return path.SequenceEqual(expectedPath) && PathFormat.Universal.IsValidEntryName(name[1..], PathOptions.None) && IsWellFormedLowerCase(name[1..]);
     }
 
     /// <summary>
@@ -161,4 +170,17 @@ internal static class BackupChainLayout
     /// Gets the key of the plan of the apply of a run.
     /// </summary>
     public static string GetPlanKey(long run) => $"{BackupsDirectoryKey}/{new BackupRunFileName(BackupRunFileKind.ManifestPlan, run)}";
+
+    private static bool IsWellFormedLowerCase(ReadOnlySpan<char> text)
+    {
+        while (text.Length > 0)
+        {
+            if (Rune.DecodeFromUtf16(text, out var rune, out int length) is not OperationStatus.Done || Rune.ToLowerInvariant(rune) != rune)
+                return false;
+
+            text = text[length..];
+        }
+
+        return true;
+    }
 }

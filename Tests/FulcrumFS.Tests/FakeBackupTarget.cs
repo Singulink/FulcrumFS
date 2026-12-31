@@ -248,7 +248,7 @@ internal sealed class FakeBackupTarget(int seed, TimeProvider? timeProvider = nu
                 // A listing gives no tag, which a target is free to leave out.
                 page = _chains.TryGetValue(user.Address, out var chain)
                     ? [.. chain.Objects
-                        .Where(o => o.Key.StartsWith(prefix, StringComparison.Ordinal) && string.CompareOrdinal(o.Key, last) > 0)
+                        .Where(o => o.Key.StartsWith(prefix, StringComparison.Ordinal) && BackupKeyOrder.Compare(o.Key, last) > 0)
                         .Take(PageLength)
                         .Select(o => GetInfo(o.Key, o.Value) with { Tag = null }),]
                     : [];
@@ -479,7 +479,7 @@ internal sealed class FakeBackupTarget(int seed, TimeProvider? timeProvider = nu
     private sealed class Chain
     {
         // What can be seen.
-        public SortedDictionary<string, StoredObject> Objects { get; } = new(StringComparer.Ordinal);
+        public SortedDictionary<string, StoredObject> Objects { get; } = new(BackupKeyOrder.Comparer);
 
         // What the holder has put and deleted and not flushed, in the order of its calls.
         public List<Change> Changes { get; } = [];

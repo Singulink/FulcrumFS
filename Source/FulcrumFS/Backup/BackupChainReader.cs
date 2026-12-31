@@ -23,7 +23,7 @@ internal abstract class BackupChainReader : IAsyncDisposable
     public abstract ValueTask<BackupObjectInfo?> TryGetInfoAsync(string key, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Lists every object whose key begins with a prefix, in the ordinal order of the keys.
+    /// Lists every object whose key begins with a prefix, in the order of the UTF-8 bytes of the keys (see <see cref="BackupKeyOrder"/>).
     /// </summary>
     /// <param name="prefix">Any text, such as the key of a directory with a <c>/</c> after it. An empty one lists the whole chain.</param>
     /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>

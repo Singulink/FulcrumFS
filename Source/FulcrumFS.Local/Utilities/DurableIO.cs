@@ -19,6 +19,9 @@ namespace FulcrumFS.Utilities;
 /// run writes into a group it could not move out, the time of the last run, and any deletion. A deletion undone by a power loss comes back only
 /// together with everything after it, including the record or the marker that drives it, so the deletion is made again.</para>
 /// <para>
+/// A backup target in a directory flushes more than a repository does, its deletions included, because its contract promises it (see
+/// <see cref="FileSystemBackupWriter"/>).</para>
+/// <para>
 /// The flushes are those of the path library: by path (<see cref="IAbsoluteFilePath.FlushToDisk(bool)"/> and <see
 /// cref="IAbsoluteDirectoryPath.FlushToDisk(bool)"/>) and through an open stream or handle (<see cref="FilePath.FlushToDisk(SafeFileHandle)"/>). This class
 /// adds the length an add keeps and an observer for the tests.</para>

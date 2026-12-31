@@ -1,3 +1,4 @@
+using System.Text;
 using FulcrumFS.Backup;
 using FulcrumFS.Utilities;
 
@@ -509,7 +510,7 @@ public abstract class BackupTargetConformanceTests
     // --- Listings ---
 
     [TestMethod]
-    public async Task List_GivesTheKeysOfAPrefix_InOrdinalOrder_OverSeveralPages()
+    public async Task List_GivesTheKeysOfAPrefix_InTheOrderOfTheirBytes_OverSeveralPages()
     {
         await using var host = await CreateHostAsync();
         var target = host.GetTarget();
@@ -517,11 +518,11 @@ public abstract class BackupTargetConformanceTests
         var file = FileId.CreateSecure().Guid;
         string group = BackupChainLayout.GetGroupKey(file);
 
-        // Names whose ordinal order is not that of a language, and a listing of more than two pages.
+        // Names whose order is not that of a language, and a listing of more than two pages. The last two are in another order as UTF-16.
         List<string> keys =
         [
-            .. ((string[])["$main.jpg", "a-b.jpg", "a.jpg", "a@1.del", "a@2.$main.jpg.alias", "a@2.del", "a_b.jpg", "ab", "z@10", "z@9"])
-                .Select(n => $"{group}/{n}"),
+            .. ((string[])["$main.jpg", "a-b.jpg", "a.jpg", "a@1.del", "a@2.$main.jpg.alias", "a@2.del", "a_b.jpg", "ab", "z@10", "z@9",
+                "z@9.\uFF5A", "z@9.\U00010428",]).Select(n => $"{group}/{n}"),
             .. NewVariantKeys((2 * host.PageLength) + 1),
             BackupChainLayout.GetIndeterminateKey(file),
             BackupChainLayout.GetIndeterminateKey(FileId.CreateSecure().Guid),
@@ -545,7 +546,8 @@ public abstract class BackupTargetConformanceTests
 
         string[] prefixes =
         [
-            string.Empty, "files/", "files", group + "/", group + "/a", group + "/a@2", "indeterminate/", "backups/", "backups/00000000", "c", "chain.info",
+            string.Empty, "files/", "files", group + "/", group + "/a", group + "/a@2", group + "/z@9.\U00010428", "indeterminate/", "backups/",
+            "backups/00000000", "c", "chain.info", group[..7], group[..^1], group[..10],
             BackupChainLayout.GetManifestKey(10), "files/zz/", "x", "/", "../", "temp/", "chain.info/",
         ];
 
@@ -629,6 +631,9 @@ public abstract class BackupTargetConformanceTests
         [
             string.Empty, "fulcrumfs.info", "fulcrumfs.lock", "lease", "temp", "temp/", "files", "files/", group, group + "/", "backups", "Chain.info",
             "chain.info/", "/chain.info", "./chain.info", "files/../chain.info", $"../{chain.ChainId:D}/chain.info",
+
+            // Names that a file system could take for that of another key, or that have no UTF-8 form.
+            group + "/Thumb.jpg", group + "/thumb.JPG", group + "/thumb.\u00DC", group + "/thumb.\uD801", group + "/thumb.\uDC28x",
         ];
 
         foreach (string text in noKeys)
@@ -1091,7 +1096,11 @@ public abstract class BackupTargetConformanceTests
 
     private static IEnumerable<string> NewVariantKeys(int count) => Enumerable.Range(0, count).Select(_ => NewVariantKey());
 
-    private static string[] Sorted(params string[] keys) => [.. keys.Order(StringComparer.Ordinal)];
+    // By the bytes themselves and not by BackupKeyOrder, so that an error in that would show.
+    private static string[] Sorted(params string[] keys)
+    {
+        return [.. keys.OrderBy(Encoding.UTF8.GetBytes, Comparer<byte[]>.Create((x, y) => x.AsSpan().SequenceCompareTo(y)))];
+    }
 
     private static BackupContent Content(byte[] content) => BackupContent.FromBytes(content);
 

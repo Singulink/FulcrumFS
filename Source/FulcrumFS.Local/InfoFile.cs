@@ -239,6 +239,24 @@ internal sealed class InfoFile
     }
 
     /// <summary>
+    /// Creates the content of the info file of a new backup chain on a file-system target: that of a repository of format version 3, with the flag that marks
+    /// it as a chain and the ID of the repository that the chain belongs to.
+    /// </summary>
+    /// <param name="repositoryId">The ID of the repository.</param>
+    /// <param name="created">The time the chain is created, in UTC.</param>
+    /// <exception cref="ArgumentException"><paramref name="repositoryId"/> is empty, or <paramref name="created"/> is not in UTC.</exception>
+    public static InfoFile CreateNewForBackupChain(Guid repositoryId, DateTime created)
+    {
+        if (repositoryId == Guid.Empty)
+            throw new ArgumentException("The repository ID must not be empty.", nameof(repositoryId));
+
+        if (created.Kind is not DateTimeKind.Utc)
+            throw new ArgumentException("The creation time must be in UTC.", nameof(created));
+
+        return new InfoFile(CurrentVersions, repositoryId, created, false, false, false, true, []);
+    }
+
+    /// <summary>
     /// Reads the info file of the repository with the specified base directory (see the remarks of <see cref="InfoFile"/> for what is accepted).
     /// </summary>
     /// <remarks>

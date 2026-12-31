@@ -1,3 +1,4 @@
+using System.Text;
 using FulcrumFS.Backup;
 
 namespace FulcrumFS;
@@ -134,6 +135,7 @@ public sealed class BackupNameTests
     [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/$main.jpg", false)]
     [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/con@2.c#", false)]
     [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/x.$main.jpg.alias", false)]
+    [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/x.\u00FC\U00010428", false)]
     public void Keys_OfAChain_AreRecognized(string key, bool isPutByACommit)
     {
         BackupChainLayout.IsKey(key).ShouldBeTrue();
@@ -164,6 +166,9 @@ public sealed class BackupNameTests
     [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/x/y")]
     [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/x\\y")]
     [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/c:x")]
+    [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/X")]
+    [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/x.\u00DC")]
+    [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/x.\U00010400")]
     [DataRow("files\\2b\\7c\\01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3\\x")]
     [DataRow("files/00/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/$main")]
     [DataRow("files/2b/7c/00000000-0000-0000-0000-000000000000/$main")]
@@ -171,6 +176,37 @@ public sealed class BackupNameTests
     {
         BackupChainLayout.IsKey(text).ShouldBeFalse();
         BackupChainLayout.IsCommitKey(text).ShouldBeFalse();
+    }
+
+    // Not data rows: an unpaired surrogate does not survive the way of a row to its test.
+    [TestMethod]
+    public void Keys_ThatAreNoWellFormedText_AreNotRecognized()
+    {
+        const string Group = "files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/";
+
+        foreach (string name in (string[])["x.\uD801", "x.\uDC28", "x.\uD801y", "x.\uDC28\uD801"])
+            BackupChainLayout.IsKey(Group + name).ShouldBeFalse();
+    }
+
+    [TestMethod]
+    public void KeyOrder_IsThatOfTheBytes()
+    {
+        string[] keys =
+        [
+            string.Empty, "$", "-", ".", "/", "a", "a.", "a.\u00FC", "a.\uD7FF", "a.\uE000", "a.\uFF5A", "a.\uFFFF", "a.\U00010000", "a.\U00010001",
+            "a.\U00010428", "a.\U0010FFFF", "a.\U0010FFFFb", "ab", "b",
+        ];
+
+        foreach (string x in keys)
+        {
+            foreach (string y in keys)
+            {
+                int expected = Math.Sign(Encoding.UTF8.GetBytes(x).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(y)));
+
+                Math.Sign(BackupKeyOrder.Compare(x, y)).ShouldBe(expected, $"'{x}' and '{y}'");
+                Math.Sign(((IComparer<string>)BackupKeyOrder.Comparer).Compare(x, y)).ShouldBe(expected);
+            }
+        }
     }
 
     [TestMethod]
