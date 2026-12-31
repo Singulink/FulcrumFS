@@ -246,12 +246,12 @@ public sealed class ReferenceTimeValidationReviewTests
         refused.ShouldBe(0);
     }
 
-    // The clock is right or wrong by a number of hours that it never has twice, so that every step shows in it. The monotonic clock stands still, so the time that a
-    // look gives says by itself whether it was right.
+    // The clock is right or wrong by a number of hours that it never has twice, so that every step shows in it. The monotonic clock moves only by whole minutes, so
+    // that the source can be asked again, and a look gives its reading with the time, which says by itself whether that was right.
     [TestMethod]
     public async Task ManyLooks_WhileTheClockIsSetAllTheTime_NeverValidateAWrongTime()
     {
-        var right = _time.UtcNow;
+        var start = _time.UtcNow;
         var source = new ScriptedTimeSource();
         bool isOver = false;
         int validated = 0;
@@ -259,7 +259,7 @@ public sealed class ReferenceTimeValidationReviewTests
 
         source.Script = async _ =>
         {
-            var offset = _time.UtcNow - right;
+            var offset = RealOffset;
             await Task.Yield();
             return offset;
         };
@@ -274,7 +274,7 @@ public sealed class ReferenceTimeValidationReviewTests
                 {
                     Interlocked.Increment(ref validated);
 
-                    if (time.UtcNow != right.UtcDateTime)
+                    if ((time.UtcNow - TimeSpan.FromTicks(time.Timestamp) - start.UtcDateTime).Duration() > _allowed)
                         Interlocked.Increment(ref wrong);
                 }
             }
@@ -284,9 +284,12 @@ public sealed class ReferenceTimeValidationReviewTests
         {
             for (int hours = 1; hours <= 20_000; hours++)
             {
-                _time.UtcNow = right.AddHours(hours % 2 is 0 ? hours : -hours);
+                if (hours % 50 is 0)
+                    _time.Advance(SourceTimeValidation.RetryDelay);
+
+                _time.UtcNow += TimeSpan.FromHours(hours % 2 is 0 ? hours : -hours);
                 Thread.SpinWait(200);
-                _time.UtcNow = right;
+                _time.UtcNow -= TimeSpan.FromHours(hours % 2 is 0 ? hours : -hours);
                 Thread.SpinWait(hours % 50 is 0 ? 100_000 : 2_000);
             }
         });
@@ -397,9 +400,9 @@ public sealed class ReferenceTimeValidationReviewTests
     // An hour in which the source never helps, with a look of each repository every 15 minutes.
     [TestMethod]
     [DataRow("fails at once", 1, 4)]
-    [DataRow("fails at once", 1000, 7)]
-    [DataRow("times out", 1000, 7)]
-    [DataRow("disagrees", 1000, 7)]
+    [DataRow("fails at once", 1000, 8)]
+    [DataRow("times out", 1000, 8)]
+    [DataRow("disagrees", 1000, 8)]
     public async Task Source_ThatFailsForAnHour_IsAskedLessAndLessOften_HoweverManyRepositoriesLook(string how, int repositories, int expected)
     {
         int returned = 0;
@@ -496,7 +499,7 @@ public sealed class ReferenceTimeValidationReviewTests
         await using var first = new RepoOwner(new RepoOwnerTestHarness().BaseDirectory, TimeProvider.System, options);
         await using var second = new RepoOwner(new RepoOwnerTestHarness().BaseDirectory, TimeProvider.System, options);
 
-        (await first.LookAtTimeAsync(policy, SourceTimeValidation.MaxAge, TestContext.CancellationToken)).IsValidated.ShouldBeTrue();
+        (await first.LookAtTimeAsync(policy.TimeValidation, policy.AllowedClockOffset, SourceTimeValidation.MaxAge, TestContext.CancellationToken)).IsValidated.ShouldBeTrue();
         second.LookAtTime(policy).IsValidated.ShouldBeTrue();
         source.Calls.ShouldBe(1);
     }

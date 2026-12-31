@@ -11,9 +11,14 @@ namespace FulcrumFS.Backup;
 /// <see cref="RenewalStep"/>. Ordinary clocks drift apart by seconds in a day, and an answer would otherwise end before it is renewed: at 50 parts in a million that
 /// left 41 of 960 looks in ten days without one. There is one call of the source at a time, whoever looks.</para>
 /// <para>
-/// <b>After a question that did not help</b> the source is not asked for <see cref="RetryDelay"/>, and twice as long after each further one, up to 16 times that. It did
-/// not help if it failed or if its offset is not allowed for whoever asked. An answer that helps ends this. So does a step of the clock, after which a source that
-/// had answered is asked at once and one that had failed after <see cref="RetryDelay"/>. <see cref="Ask"/> goes by <see cref="RetryDelay"/> alone.</para>
+/// <b>After a question that did not help</b> the source is not asked for <see cref="RetryDelay"/>, and twice as long after each further one, up to
+/// <see cref="MaxRetryDelay"/>. It did not help if it failed or if its offset is not allowed for whoever asked. An answer that helps ends this. So does a step of the
+/// clock, after which a source that had answered is asked at once and one that had failed after <see cref="RetryDelay"/>. <see cref="Ask"/> goes by
+/// <see cref="RetryDelay"/> alone.</para>
+/// <para>
+/// <b>The source is called twice in any minute at most,</b> whatever the reason and whoever looks: no third call is made within <see cref="RetryDelay"/> of the first of
+/// the two before it. A clock that is set or moves again and again, or that cannot be read, would have it asked at every look otherwise. Two, so that a look
+/// that waits can ask again after a step. Until the minute is over a look says what it knows, and one that waits has nothing to wait for.</para>
 /// <para>
 /// <b>What an answer is.</b> The offset that the source measured, kept for every caller, whose own allowed offset decides what it means. It holds for
 /// <see cref="MaxAge"/> from when the source was called. The system clock moves away from the reference by as much as it moves against the monotonic clock, so
@@ -43,9 +48,16 @@ internal sealed class SourceTimeValidation(TimeProvider clock, TimeProvider time
     public static readonly TimeSpan RenewalAge = TimeSpan.FromHours(20);
 
     /// <summary>
-    /// The time after a question that did not help in which the source is not asked again. It doubles with each further one (see <see cref="GetRetryDelay"/>).
+    /// The time after a question that did not help in which the source is not asked again. It doubles with each further one (see <see cref="GetRetryDelay"/>). It is
+    /// also the time in which the source is not called more than twice.
     /// </summary>
     public static readonly TimeSpan RetryDelay = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// The longest time after a question that did not help in which the source is not asked again. It is shorter than the 15 minutes at which a repository looks
+    /// by default, which would otherwise just miss it, and find only at every other look that the source has recovered.
+    /// </summary>
+    public static readonly TimeSpan MaxRetryDelay = TimeSpan.FromMinutes(14);
 
     /// <summary>
     /// The longest time that a question takes.
@@ -65,9 +77,6 @@ internal sealed class SourceTimeValidation(TimeProvider clock, TimeProvider time
     // The questions that one look waits for: a second one only if the clock was set during the first.
     private const int MaxQuestionsPerLook = 2;
 
-    // How often the time to the next question doubles.
-    private const int MaxDoublings = 4;
-
     // The question whose call the flow of execution is inside. One for the process, since a question is asked for every repository.
     private static readonly AsyncLocal<Question?> _inside = new();
 
@@ -78,6 +87,10 @@ internal sealed class SourceTimeValidation(TimeProvider clock, TimeProvider time
 
     // The question whose call has not returned, which may have ended.
     private Question? _question;
+
+    // The monotonic readings at the last call of the source and at the one before it, or null if there was none.
+    private long? _lastCallAt;
+    private long? _callBeforeLastAt;
 
     // The questions in a row that did not help, or null if the last one did.
     private Fruitless? _fruitless;
@@ -97,7 +110,12 @@ internal sealed class SourceTimeValidation(TimeProvider clock, TimeProvider time
     /// Returns the time after a question that did not help in which only <see cref="Ask"/> has the source asked again.
     /// </summary>
     /// <param name="count">The number of questions in a row that did not help, that one included.</param>
-    public static TimeSpan GetRetryDelay(int count) => RetryDelay * (1 << Math.Min(count - 1, MaxDoublings));
+    public static TimeSpan GetRetryDelay(int count)
+    {
+        // Doubled no more often than it takes to reach the longest time, so that no count overflows.
+        var delay = RetryDelay * (1 << Math.Min(count - 1, 4));
+        return delay < MaxRetryDelay ? delay : MaxRetryDelay;
+    }
 
     /// <summary>
     /// See <see cref="ReferenceTimeValidation.Look"/>.
@@ -187,6 +205,12 @@ internal sealed class SourceTimeValidation(TimeProvider clock, TimeProvider time
             time = toRenewal > time ? toRenewal : time;
         }
 
+        if (_callBeforeLastAt is { } callAt)
+        {
+            var toThirdCall = RetryDelay - clock.GetElapsedTime(callAt, now.Timestamp);
+            time = toThirdCall > time ? toThirdCall : time;
+        }
+
         return time;
     }
 
@@ -233,7 +257,10 @@ internal sealed class SourceTimeValidation(TimeProvider clock, TimeProvider time
             }
 
             // Read here and not in the look: the pool can take its time, and only what the clock does from here on matters to what the source measures.
-            question.AskedAt = ClockReading.Read(clock);
+            var now = ClockReading.Read(clock);
+
+            question.AskedAt = now;
+            (_callBeforeLastAt, _lastCallAt) = (_lastCallAt, now.Timestamp);
         }
 
         // Noted in the flow of this method, which the source is called in and which ends with it.

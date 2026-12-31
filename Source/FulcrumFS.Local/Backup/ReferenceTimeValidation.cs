@@ -82,14 +82,16 @@ internal sealed class ReferenceTimeValidation
     /// <summary>
     /// Reads the system clock and says whether it is validated by an answer that is not too old for the caller, and waits for an answer of the source if it is not.
     /// An answer is waited for no longer than a question may take (see <see cref="SourceTimeValidation.QuestionLimit"/>), or twice that if the clock was set
-    /// meanwhile.
+    /// meanwhile. If the source cannot be asked yet there is nothing to wait for, and the look says so at once.
     /// </summary>
     /// <param name="validation">What times are validated against, from the policy or from the chain.</param>
     /// <param name="allowedClockOffset">How far the system clock may be from the reference, from the policy or from the chain.</param>
     /// <param name="source">The reference time source, or <see langword="null"/> if there is none.</param>
     /// <param name="greatestAge">The greatest age of an answer that the caller accepts: with an older one the look asks and waits, as it does with none. Less than
-    /// <see cref="SourceTimeValidation.RetryDelay"/> counts as that, since the source is not asked more often, and no answer counts for longer than
-    /// <see cref="SourceTimeValidation.MaxAge"/> whatever this is.</param>
+    /// <see cref="SourceTimeValidation.RetryDelay"/> counts as that, and no answer counts for longer than <see cref="SourceTimeValidation.MaxAge"/> whatever this is.
+    /// After questions that did not help, also those of others, the source is not asked for up to <see cref="SourceTimeValidation.MaxRetryDelay"/>, in which there is
+    /// no newer answer to be had: a caller that accepts less than that can find the time not validated for as long, though the last answer still counts for others.
+    /// </param>
     /// <param name="cancellationToken">A token that ends the wait, and not the question, which others may wait for.</param>
     /// <returns>The time of the clock when the wait was over. It is not validated if the source did not answer, cannot be asked again yet, or disagrees with the
     /// clock.</returns>

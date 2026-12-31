@@ -270,20 +270,63 @@ public sealed class ReferenceTimeValidationTests
     public async Task LookThatWaits_WhileTheClockIsSetAgainAndAgain_GivesUpAfterTheSecondQuestion()
     {
         var source = new ScriptedTimeSource();
-        var never = new TaskCompletionSource<TimeSpan?>();
 
-        // The third question is asked, for whoever looks next, and this look does not wait for it.
         source.Script = _ =>
         {
-            if (source.Calls is 3)
-                return new(never.Task);
-
             _time.UtcNow += TimeSpan.FromHours(1);
             return new(TimeSpan.Zero);
         };
 
-        (await LookAsync(source)).NotValidated!.Reason.ShouldBe(TimeNotValidatedReason.ClockStepped);
+        // There is no third call within a minute of the first, for this look or for any other.
+        var time = await LookAsync(source);
+        (time.NotValidated!.Reason, time.NotValidated.NextTryAt).ShouldBe((TimeNotValidatedReason.ClockStepped, time.UtcNow + SourceTimeValidation.RetryDelay));
+        _time.Advance(SourceTimeValidation.RetryDelay - _tick);
+        (await LookAsync(source)).IsValidated.ShouldBeFalse();
+        Look(source);
+        _time.ManualTimersSet.ShouldBe(0);
+        source.Calls.ShouldBe(2);
+
+        source.Script = null;
+        _time.Advance(_tick);
+        (await LookAsync(source)).IsValidated.ShouldBeTrue();
+        source.Calls.ShouldBe(3);
+    }
+
+    // The same with calls that are a minute apart, where the third is made. It is for whoever looks next: this look does not wait for it.
+    [TestMethod]
+    public async Task LookThatWaits_WhileTheClockIsSetAgainAndAgain_WaitsForNoThirdQuestion()
+    {
+        // The time of a question does not run out when the test moves the clock.
+        var validation = new ReferenceTimeValidation(_time, TimeProvider.System);
+        var source = new ScriptedTimeSource();
+        var third = new TaskCompletionSource<TimeSpan?>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        source.Script = _ =>
+        {
+            if (source.Calls is 3)
+                return new(third.Task);
+
+            _time.Advance(SourceTimeValidation.RetryDelay);
+            _time.UtcNow += TimeSpan.FromHours(1);
+            return new(TimeSpan.Zero);
+        };
+
+        var look = await validation.LookAsync(BackupTimeValidation.ReferenceSource, _allowed, source, SourceTimeValidation.MaxAge, TestContext.CancellationToken);
+        look.NotValidated!.Reason.ShouldBe(TimeNotValidatedReason.ClockStepped);
         await WaitForCallsAsync(source, 3);
+        validation.Look(BackupTimeValidation.ReferenceSource, _allowed, source).NotValidated!.Reason.ShouldBe(TimeNotValidatedReason.ClockStepped);
+        third.SetResult(null);
+    }
+
+    [TestMethod]
+    [DataRow(4, true)]
+    [DataRow(5, false)]
+    public void Clocks_AreReadUpToFiveTimes_ToReadThemTogether(int pauses, bool isTogether)
+    {
+        var clock = new PausingClock(_time) { Pause = _second, PausesLeft = pauses };
+        var reading = ClockReading.Read(clock);
+        (reading.IsTogether, clock.PausesLeft).ShouldBe((isTogether, 0));
+        reading.UtcNow.ShouldBe(RepoOwnerTestHarness.StartTime.UtcDateTime + TimeSpan.FromTicks(reading.Timestamp));
     }
 
     [TestMethod]
@@ -487,24 +530,25 @@ public sealed class ReferenceTimeValidationTests
         SourceTimeValidation.QuestionLimit.ShouldBe(TimeSpan.FromSeconds(10));
         SourceTimeValidation.MaxClockStep.ShouldBe(_second);
         ClockReading.MaxGap.ShouldBe(TimeSpan.FromMilliseconds(10));
-        Enumerable.Range(1, 7).Select(n => SourceTimeValidation.GetRetryDelay(n).TotalMinutes).ShouldBe([1, 2, 4, 8, 16, 16, 16]);
+        Enumerable.Range(1, 7).Select(n => SourceTimeValidation.GetRetryDelay(n).TotalMinutes).ShouldBe([1, 2, 4, 8, 14, 14, 14]);
+        Enumerable.Range(5, 100).ShouldAllBe(n => SourceTimeValidation.GetRetryDelay(n) == TimeSpan.FromMinutes(14));
     }
 
     [TestMethod]
     [DataRow("fails")]
     [DataRow("is not allowed")]
-    public async Task Source_ThatDoesNotHelp_IsAskedAfterTwiceTheTimeEachTime_UpTo16Minutes(string what)
+    public async Task Source_ThatDoesNotHelp_IsAskedAfterTwiceTheTimeEachTime_UpTo14Minutes(string what)
     {
         TimeSpan? bad = what is "fails" ? null : TimeSpan.FromHours(1);
         var source = new ScriptedTimeSource { Offset = bad };
         (await LookAsync(source)).IsValidated.ShouldBeFalse();
 
-        foreach (int minutes in (int[])[1, 2, 4, 8, 16, 16])
+        foreach (int minutes in (int[])[1, 2, 4, 8, 14, 14])
             await ShouldBeAskedAfterAsync(minutes);
 
         // An answer that helps ends it, and it begins anew with the next question that does not.
         source.Offset = TimeSpan.Zero;
-        await ShouldBeAskedAfterAsync(16);
+        await ShouldBeAskedAfterAsync(14);
         source.Offset = bad;
         await ShouldBeAskedAfterAsync((int)SourceTimeValidation.RenewalAge.TotalMinutes);
         await ShouldBeAskedAfterAsync(1);
@@ -551,6 +595,40 @@ public sealed class ReferenceTimeValidationTests
         _time.Advance(_tick);
         (await LookAsync(source)).IsValidated.ShouldBeTrue();
         source.Calls.ShouldBe(6);
+    }
+
+    // Whether each question in a row failed (F), was refused (R) or was answered but dropped for a step (D), and the minutes until the next one.
+    [TestMethod]
+    [DataRow("RRF", 4)]
+    [DataRow("FFR", 4)]
+    [DataRow("FFDF", 1)]
+    [DataRow("RRDR", 1)]
+    public async Task QuestionsThatDoNotHelp_AreCountedTogether_AndAnAnswerThatIsDroppedEndsTheCount(string questions, int minutes)
+    {
+        var source = new ScriptedTimeSource();
+
+        for (int i = 0; i < questions.Length; i++)
+        {
+            char question = questions[i];
+
+            source.Script = _ =>
+            {
+                if (question is 'D')
+                    _time.UtcNow += TimeSpan.FromHours(1);
+
+                return new(question is 'F' ? null : question is 'R' ? TimeSpan.FromHours(5) : TimeSpan.Zero);
+            };
+
+            Look(source).IsValidated.ShouldBeFalse();
+            await WaitForCallsAsync(source, i + 1);
+            await WaitUntilNothingIsAskedAsync();
+
+            // The one after a step is asked at once.
+            if (i < questions.Length - 1 && question is not 'D')
+                _time.Advance(SourceTimeValidation.GetRetryDelay(i + 1));
+        }
+
+        Look(source).NotValidated!.NextTryAt.ShouldBe(_time.UtcNow.UtcDateTime + TimeSpan.FromMinutes(minutes));
     }
 
     // Why a time is not validated
@@ -832,12 +910,20 @@ public sealed class ReferenceTimeValidationTests
     {
         public TimeSpan Pause { get; set; }
 
+        public int PausesLeft { get; set; } = int.MaxValue;
+
         public override long TimestampFrequency => time.TimestampFrequency;
 
         public override DateTimeOffset GetUtcNow()
         {
             var now = time.GetUtcNow();
-            time.Advance(Pause);
+
+            if (PausesLeft > 0)
+            {
+                PausesLeft--;
+                time.Advance(Pause);
+            }
+
             return now;
         }
 

@@ -9,6 +9,7 @@ namespace FulcrumFS;
 public sealed class RepoOwnerReferenceTimeTests
 {
     private static readonly TimeSpan _timeout = RepoOwnerTestHarness.Timeout;
+    private static readonly TimeSpan _allowed = TimeSpan.FromMinutes(5);
     private static readonly BackupPolicy _policy = new(Month, "local");
 
     public required TestContext TestContext { get; set; }
@@ -82,7 +83,7 @@ public sealed class RepoOwnerReferenceTimeTests
         await using var owner = await OpenAsync(h, source);
 
         owner.LookAtTime(NewPolicy("local")).ShouldBe(new(h.Time.UtcNow.UtcDateTime, h.Time.GetTimestamp(), BackupTimeValidation.SystemClock));
-        (await owner.LookAtTimeAsync(NewPolicy("local"), SourceTimeValidation.MaxAge, TestContext.CancellationToken)).ValidatedBy.ShouldBe(BackupTimeValidation.SystemClock);
+        (await owner.LookAtTimeAsync(BackupTimeValidation.SystemClock, _allowed, SourceTimeValidation.MaxAge, TestContext.CancellationToken)).ValidatedBy.ShouldBe(BackupTimeValidation.SystemClock);
         source.Calls.ShouldBe(0);
     }
 
@@ -102,7 +103,7 @@ public sealed class RepoOwnerReferenceTimeTests
         var h = await CreateAsync(_policy);
         await using var noSource = await OpenAsync(h, null);
         noSource.LookAtTime(_policy).NotValidated.ShouldBe(new TimeNotValidated(TimeNotValidatedReason.NoSource));
-        (await noSource.LookAtTimeAsync(_policy, SourceTimeValidation.MaxAge, TestContext.CancellationToken)).IsValidated.ShouldBeFalse();
+        (await noSource.LookAtTimeAsync(BackupTimeValidation.ReferenceSource, _allowed, SourceTimeValidation.MaxAge, TestContext.CancellationToken)).IsValidated.ShouldBeFalse();
         noSource.IsInsideTimeSourceCall.ShouldBeFalse();
     }
 
@@ -119,7 +120,7 @@ public sealed class RepoOwnerReferenceTimeTests
                 owners.Add(await OpenAsync(await CreateAsync(_policy, first), source));
 
             foreach (var owner in owners)
-                (await owner.LookAtTimeAsync(_policy, SourceTimeValidation.MaxAge, TestContext.CancellationToken)).IsValidated.ShouldBeTrue();
+                (await owner.LookAtTimeAsync(BackupTimeValidation.ReferenceSource, _allowed, SourceTimeValidation.MaxAge, TestContext.CancellationToken)).IsValidated.ShouldBeTrue();
 
             owners[0].LookAtTime(new BackupPolicy(Month, "local") { AllowedClockOffset = TimeSpan.FromMinutes(1) }).IsValidated.ShouldBeFalse();
             source.Calls.ShouldBe(1);
@@ -128,6 +129,35 @@ public sealed class RepoOwnerReferenceTimeTests
         {
             foreach (var owner in owners)
                 await owner.DisposeAsync();
+        }
+    }
+
+    // A trim goes by what the chain records, which can be behind the policy.
+    [TestMethod]
+    public async Task LookForATrim_GoesByTheValuesThatItIsGiven_AndNotByThePolicy()
+    {
+        var h = await CreateAsync(_policy);
+        var source = new ScriptedTimeSource { Offset = TimeSpan.FromMinutes(2) };
+        await using var owner = await OpenAsync(h, source);
+        var hour = TimeSpan.FromHours(1);
+
+        (await LookAsync(BackupTimeValidation.ReferenceSource, _allowed)).ValidatedBy.ShouldBe(BackupTimeValidation.ReferenceSource);
+        var refused = (await LookAsync(BackupTimeValidation.ReferenceSource, TimeSpan.FromMinutes(1))).NotValidated.ShouldNotBeNull();
+        (refused.Reason, refused.LastOffset).ShouldBe((TimeNotValidatedReason.OffsetNotAllowed, source.Offset));
+        (await LookAsync(BackupTimeValidation.SystemClock, _allowed)).ValidatedBy.ShouldBe(BackupTimeValidation.SystemClock);
+
+        // An answer that is too old for it, and a pass that ends while another is waited for.
+        source.Hold();
+        h.Time.Advance(hour + TimeSpan.FromTicks(1));
+        using var cancellation = new CancellationTokenSource();
+        var look = owner.LookAtTimeAsync(BackupTimeValidation.ReferenceSource, _allowed, hour, cancellation.Token).AsTask();
+        look.IsCompleted.ShouldBeFalse();
+        await cancellation.CancelAsync();
+        await Should.ThrowAsync<OperationCanceledException>(() => look);
+
+        ValueTask<CheckedTime> LookAsync(BackupTimeValidation validation, TimeSpan allowed)
+        {
+            return owner.LookAtTimeAsync(validation, allowed, hour, TestContext.CancellationToken);
         }
     }
 
@@ -154,7 +184,7 @@ public sealed class RepoOwnerReferenceTimeTests
         {
             var owner = await OpenAsync(h, source);
             await source.Asked.WaitAsync(_timeout, TestContext.CancellationToken);
-            var look = owner.LookAtTimeAsync(_policy, SourceTimeValidation.MaxAge, TestContext.CancellationToken).AsTask();
+            var look = owner.LookAtTimeAsync(BackupTimeValidation.ReferenceSource, _allowed, SourceTimeValidation.MaxAge, TestContext.CancellationToken).AsTask();
 
             // The clock does not move, so the question is not over while the session ends, starts again and is disposed.
             await TakeAgainAsync(owner).WaitAsync(_timeout, TestContext.CancellationToken);
