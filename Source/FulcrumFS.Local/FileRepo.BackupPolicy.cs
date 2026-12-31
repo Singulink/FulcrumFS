@@ -58,10 +58,15 @@ public sealed partial class FileRepo
     /// <see cref="FileRepoOptions.UseBackupServices"/>) whose provider knows every target that is added. The provider is asked for each of them, and whether
     /// a target can be reached is not looked at. A policy that begins to validate times against a reference time source needs services that have one.</para>
     /// <para>
+    /// <b>What the provider throws comes out of the call unchanged,</b> whatever its type, and nothing was changed then. The one exception is a cancellation
+    /// that the provider made by itself, such as the timeout of an HTTP request: it comes out inside an <see cref="IOException"/>, so that an
+    /// <see cref="OperationCanceledException"/> always means that <paramref name="cancellationToken"/> was cancelled.</para>
+    /// <para>
     /// <b>It is made between housekeeping runs.</b> The call waits for a run that is under way, for as long as that takes, and a run that comes meanwhile
     /// waits for the call. Transactions go on. Only a commit that removes the files it deleted (see <see cref="DeletedFileRemoval.AtCommit"/>) and the
-    /// writing of the policy keep each other waiting, neither for longer than <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/>. The next run is made
-    /// sooner on account of the change.</para>
+    /// writing of the policy keep each other waiting, neither for longer than <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/>. After a
+    /// change a run is due within about one interval of <see cref="FileRepoOptions.Housekeeping"/>. Under <see cref="HousekeepingSchedule.Manual"/> the
+    /// application makes it.</para>
     /// <para>
     /// <b>Files that are deleted already when a policy is attached get no copy in any backup.</b> A file whose deletion has committed, and that
     /// <see cref="FileRepoOptions.DeletedFileRemoval"/> still keeps in the repository, loses what is left of its delay: the first housekeeping run that backs
@@ -85,7 +90,8 @@ public sealed partial class FileRepo
     /// changed. Or the repository has a format that this library cannot own.</exception>
     /// <exception cref="TimeoutException">The repository's lock could not be had within the access wait, or commits that remove their deleted files kept the
     /// policy from being written for that long. The policy was not changed.</exception>
-    /// <exception cref="IOException">The policy could not be written, or the instance lost the repository while the call was under way.</exception>
+    /// <exception cref="IOException">The policy could not be written, or the instance lost the repository while the call was under way; or the provider
+    /// cancelled a request by itself, whose <see cref="OperationCanceledException"/> is the inner exception.</exception>
     /// <exception cref="InvalidDataException">The repository's info file or the backup policy that it has cannot be read.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled. The policy was not changed.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>

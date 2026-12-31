@@ -35,24 +35,58 @@ internal static class BackupKeyFile
     /// <para>
     /// On Windows the rename fails while any other handle is open on the file. The file is then unchanged, and the caller tries again for as long as it waits
     /// for access to the repository.</para>
+    /// <para>
+    /// A caller that has to confirm ownership between the two steps makes them itself (see <see cref="WriteTemporary"/> and <see cref="MoveIntoPlace"/>).</para>
     /// </remarks>
     /// <exception cref="IOException">The file could not be written, flushed or renamed. It is then the old one or the new one; the temporary file is deleted if
     /// it can be.</exception>
     public static void Write(IAbsoluteFilePath file, ReadOnlySpan<byte> content)
     {
+        WriteTemporary(file, content);
+        MoveIntoPlace(file);
+    }
+
+    /// <summary>
+    /// MUST BE CALLED WHILE HOLDING THE REPOSITORY LOCK. Makes the first step of <see cref="Write"/>: writes the content to the temporary file beside the file
+    /// and flushes it. The file is as it was.
+    /// </summary>
+    /// <exception cref="IOException">The temporary file could not be written or flushed. It is deleted if it can be.</exception>
+    public static void WriteTemporary(IAbsoluteFilePath file, ReadOnlySpan<byte> content)
+    {
         var tempFile = BackupDirectory.GetTemporaryFile(file);
 
         try
         {
-            using (var stream = tempFile.OpenStream(FileMode.Create, FileAccess.Write, FileShare.Read, bufferSize: 0))
-            {
-                stream.Write(content);
+            using var stream = tempFile.OpenStream(FileMode.Create, FileAccess.Write, FileShare.Read, bufferSize: 0);
+            stream.Write(content);
 
-                // Flushed before the rename, so that a power loss cannot leave the file renamed but empty.
-                DurableIO.FlushFile(stream);
-            }
+            // Flushed before the rename, so that a power loss cannot leave the file renamed but empty.
+            DurableIO.FlushFile(stream);
+        }
+        catch
+        {
+            tempFile.TryDelete(out _);
+            throw;
+        }
+    }
 
+    /// <summary>
+    /// MUST BE CALLED WHILE HOLDING THE REPOSITORY LOCK. Makes the second step of <see cref="Write"/>: renames the temporary file that
+    /// <see cref="WriteTemporary"/> has written over the file, and flushes the directory.
+    /// </summary>
+    /// <param name="file">The path of the file.</param>
+    /// <param name="movedHook">The test hook that is called after the rename, before the directory is flushed; <see langword="null"/> in all production
+    /// use.</param>
+    /// <exception cref="IOException">The file could not be renamed, and is the old one; or the directory could not be flushed, and the file is the new one. The
+    /// temporary file is deleted if it can be.</exception>
+    public static void MoveIntoPlace(IAbsoluteFilePath file, Action? movedHook = null)
+    {
+        var tempFile = BackupDirectory.GetTemporaryFile(file);
+
+        try
+        {
             tempFile.MoveTo(file, overwrite: true);
+            movedHook?.Invoke();
             DurableIO.FlushDirectory(file.ParentDirectory);
         }
         catch

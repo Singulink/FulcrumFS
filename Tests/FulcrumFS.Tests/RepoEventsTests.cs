@@ -14,6 +14,8 @@ public sealed class RepoEventsTests
     private const string Stage = "stage";
 
     private static readonly TimeSpan Timeout = RepoOwnerTestHarness.Timeout;
+
+    // For the late commit whose take is made to fail. A take that has to succeed is waited for with the usual wait: on a loaded machine it can take longer.
     private static readonly TimeSpan _shortWait = TimeSpan.FromMilliseconds(300);
 
     // What is queued, raised by the next operation
@@ -249,7 +251,7 @@ public sealed class RepoEventsTests
 
         // The commit stands: the file is kept for the lost transaction, and no run raises the event again.
         away!.Dispose();
-        await h.Owner.EnsureLockAsync();
+        (await h.Owner.TryEnsureLockAsync(Timeout)).Status.ShouldBe(RepoLockStatus.Held);
         await new RepoHousekeeping(h.Owner, h.Repo.Time).RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 
         (raised.Count, h.HasGroup(file)).ShouldBe((2, true));
@@ -282,7 +284,7 @@ public sealed class RepoEventsTests
 
         await transaction.DisposeAsync();
         away!.Dispose();
-        await h.Owner.EnsureLockAsync();
+        (await h.Owner.TryEnsureLockAsync(Timeout)).Status.ShouldBe(RepoLockStatus.Held);
 
         // The dispose that follows does not raise it again.
         (calls, h.HasGroup(file)).ShouldBe((1, true));
@@ -310,7 +312,7 @@ public sealed class RepoEventsTests
 
         await transaction.DisposeAsync();
         away!.Dispose();
-        await h.Owner.EnsureLockAsync();
+        (await h.Owner.TryEnsureLockAsync(Timeout)).Status.ShouldBe(RepoLockStatus.Held);
     }
 
     [TestMethod]

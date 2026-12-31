@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using FulcrumFS.Backup;
 using FulcrumFS.Journal;
+using FulcrumFS.Utilities;
 using static FulcrumFS.BackupPolicyTestSupport;
 
 namespace FulcrumFS;
@@ -16,8 +17,9 @@ public sealed class RepoOwnerPolicyTests
 
     private static readonly RepoOwnerStep[] _attachSteps =
     [
-        RepoOwnerStep.PolicyChangeEntered, RepoOwnerStep.PolicyDirectoriesReady, RepoOwnerStep.PolicyFileWriting, RepoOwnerStep.PolicyFileWritten,
-        RepoOwnerStep.PolicyInfoFileWriting, RepoOwnerStep.PolicyInfoFileWritten,
+        RepoOwnerStep.PolicyChangeEntered, RepoOwnerStep.PolicyDirectoriesReady,
+        RepoOwnerStep.PolicyFileWriting, RepoOwnerStep.PolicyFileReady, RepoOwnerStep.PolicyFileMoved, RepoOwnerStep.PolicyFileWritten,
+        RepoOwnerStep.PolicyInfoFileWriting, RepoOwnerStep.PolicyInfoFileReady, RepoOwnerStep.PolicyInfoFileMoved, RepoOwnerStep.PolicyInfoFileWritten,
     ];
 
     public required TestContext TestContext { get; set; }
@@ -72,12 +74,14 @@ public sealed class RepoOwnerPolicyTests
         result.TargetsRemoved.ShouldBeEmpty();
         result.ChainsLeftOpen.ShouldBeEmpty();
 
-        // Three checks: before the first change of all, and before each of the two writes.
+        // Five checks: before the first change of all, and for each of the two writes before its temporary file and right before the move.
         steps.ShouldBe([
             RepoOwnerStep.PolicyChangeEntered, RepoOwnerStep.Probing, RepoOwnerStep.SessionIdChecking,
             RepoOwnerStep.PolicyDirectoriesReady,
-            RepoOwnerStep.Probing, RepoOwnerStep.SessionIdChecking, RepoOwnerStep.PolicyFileWriting, RepoOwnerStep.PolicyFileWritten,
-            RepoOwnerStep.Probing, RepoOwnerStep.SessionIdChecking, RepoOwnerStep.PolicyInfoFileWriting, RepoOwnerStep.PolicyInfoFileWritten,
+            RepoOwnerStep.Probing, RepoOwnerStep.SessionIdChecking, RepoOwnerStep.PolicyFileWriting, RepoOwnerStep.PolicyFileReady,
+            RepoOwnerStep.Probing, RepoOwnerStep.SessionIdChecking, RepoOwnerStep.PolicyFileMoved, RepoOwnerStep.PolicyFileWritten,
+            RepoOwnerStep.Probing, RepoOwnerStep.SessionIdChecking, RepoOwnerStep.PolicyInfoFileWriting, RepoOwnerStep.PolicyInfoFileReady,
+            RepoOwnerStep.Probing, RepoOwnerStep.SessionIdChecking, RepoOwnerStep.PolicyInfoFileMoved, RepoOwnerStep.PolicyInfoFileWritten,
         ]);
 
         // No last number and no cursor: nothing has been sealed, and no target has a chain.
@@ -87,6 +91,38 @@ public sealed class RepoOwnerPolicyTests
         (await owner.WaitForRunAsync().WaitAsync(_timeout).ContinueWith(t => t.IsCompletedSuccessfully)).ShouldBeTrue();
 
         provider.Requests.ShouldBe([("local", repositoryId), ("offsite", repositoryId)]);
+    }
+
+    [TestMethod]
+    [DoNotParallelize] // DurableIO.Observer is process-wide.
+    public async Task Attach_FlushesTheDirectoriesAndThePolicy_BeforeTheInfoFileIsWritten()
+    {
+        var h = new RepoOwnerTestHarness();
+        await using var owner = await OpenAsync(h);
+        var backup = h.Layout.Backup;
+        string root = h.BaseDirectory.PathExport;
+        var flushed = new List<string>();
+
+        DurableIO.Observer = path =>
+        {
+            if (path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                flushed.Add(path);
+        };
+
+        try
+        {
+            await SetAsync(owner, NewPolicy("local"));
+        }
+        finally
+        {
+            DurableIO.Observer = null;
+        }
+
+        flushed.ShouldBe([
+            backup.ChangesDirectory.PathExport, backup.TargetsDirectory.PathExport, backup.Directory.PathExport, root,
+            BackupDirectory.GetTemporaryFile(backup.PolicyFile).PathExport, backup.Directory.PathExport,
+            h.BaseDirectory.CombineFile(InfoFile.TempFileName, PathOptions.None).PathExport, root,
+        ]);
     }
 
     [TestMethod]
@@ -317,6 +353,22 @@ public sealed class RepoOwnerPolicyTests
     }
 
     [TestMethod]
+    public async Task Provider_ThatCancelsByItself_IsNotReportedAsACancellationOfTheCall()
+    {
+        var h = new RepoOwnerTestHarness();
+        var provider = new RecordingProvider();
+        await using var owner = await OpenAsync(h, provider);
+        var timeout = new TaskCanceledException("The request timed out.", new TimeoutException());
+        provider.Inside = (_, _) => Task.FromException(timeout);
+
+        var error = await Should.ThrowAsync<IOException>(() => SetAsync(owner, NewPolicy("local")));
+
+        error.Message.ShouldContain("cancelled a request for a target by itself");
+        error.InnerException.ShouldBeSameAs(timeout);
+        (owner.IsLockHeld, PolicyOnDisk(h.Layout)).ShouldBe((true, null));
+    }
+
+    [TestMethod]
     public async Task Provider_IsCancelledByTheCallersToken_AndByADispose()
     {
         var h = new RepoOwnerTestHarness();
@@ -441,6 +493,42 @@ public sealed class RepoOwnerPolicyTests
     }
 
     [TestMethod]
+    public async Task SessionStart_ThatLoadsAPolicyWhileACommitIsRemoving_WaitsForTheGroupItIsOn_AndTheRemovalStopsThere()
+    {
+        await using var h = await CreateRemovingAsync();
+        var (transaction, deleted) = await DeletingAsync(h, 2);
+        using var reached = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+
+        h.Owner.Groups.MovingHook = moving =>
+        {
+            if (moving != deleted[0].Guid)
+                return;
+
+            reached.Set();
+            release.Wait(_timeout).ShouldBeTrue();
+        };
+
+        var commit = Task.Run(async () => await transaction.CommitAsync(_ => Task.CompletedTask), TestContext.CancellationToken);
+        reached.Wait(_timeout, TestContext.CancellationToken).ShouldBeTrue();
+
+        // The session ends, and another instance attaches a policy before this one takes the lock again.
+        RepoOwnerTestHarness.FailHealthCheck(h.Owner);
+        h.Repo.AttachPolicyOnDisk();
+
+        var take = h.Owner.EnsureLockAsync(TestContext.CancellationToken).AsTask();
+        await RepoOwnerTestHarness.WaitUntilAsync(() => h.Owner.PolicyLock.WaitingWriteCount is 1);
+        (take.IsCompleted, h.Owner.HasBackupPolicy).ShouldBe((false, false));
+        release.Set();
+
+        (await commit.WaitAsync(_timeout, TestContext.CancellationToken)).Outcome.ShouldBe(JournalCommitOutcome.Committed);
+        await take.WaitAsync(_timeout, TestContext.CancellationToken);
+
+        (h.Owner.HasBackupPolicy, h.Owner.SessionCount).ShouldBe((true, 2));
+        (h.HasGroup(deleted[0]), h.HasGroup(deleted[1])).ShouldBe((false, true));
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public async Task Commit_ThatComesWhileAnAttachWrites_WaitsForIt_AndGoesByWhatItCameTo(bool attachFails)
@@ -517,12 +605,15 @@ public sealed class RepoOwnerPolicyTests
     [TestMethod]
     [DataRow("PolicyChangeEntered")]
     [DataRow("PolicyDirectoriesReady")]
+    [DataRow("PolicyFileReady")]
     [DataRow("PolicyFileWritten")]
+    [DataRow("PolicyInfoFileReady")]
     public async Task Attach_WhoseOwnershipIsLostBeforeAChange_StopsThere_AndTheCallCanBeMadeAgain(string lostAt)
     {
         var h = new RepoOwnerTestHarness();
         await using var owner = await OpenAsync(h);
         var policy = NewPolicy("local");
+        WriteTargetFiles(h.Layout, "gone");
 
         FailProbeAfter(owner, Enum.Parse<RepoOwnerStep>(lostAt));
         var error = await Should.ThrowAsync<IOException>(() => SetAsync(owner, policy).WaitAsync(_timeout));
@@ -533,8 +624,12 @@ public sealed class RepoOwnerPolicyTests
 
         List<string> left = lostAt switch
         {
-            "PolicyChangeEntered" => [],
+            // The leftover may be a file that the new owner has written.
+            "PolicyChangeEntered" => ["targets/", "targets/gone"],
             "PolicyDirectoriesReady" => ["changes/", "targets/"],
+
+            // Written while the instance was the owner, and not moved into place once it was not.
+            "PolicyFileReady" => ["changes/", "policy.tmp", "targets/"],
             _ => ["changes/", "policy", "targets/"],
         };
 
@@ -546,14 +641,16 @@ public sealed class RepoOwnerPolicyTests
     }
 
     [TestMethod]
-    public async Task Change_WhoseOwnershipIsLostBeforeTheWrite_LeavesThePolicyAsItWas()
+    [DataRow("PolicyDirectoriesReady")]
+    [DataRow("PolicyFileReady")]
+    public async Task Change_WhoseOwnershipIsLostBeforeTheMove_LeavesThePolicyAsItWas(string lostAt)
     {
         var h = new RepoOwnerTestHarness();
         await h.CreateRepositoryAsync();
         h.AttachPolicyOnDisk();
         await using var owner = await OpenAsync(h);
 
-        FailProbeAfter(owner, RepoOwnerStep.PolicyDirectoriesReady);
+        FailProbeAfter(owner, Enum.Parse<RepoOwnerStep>(lostAt));
         await Should.ThrowAsync<IOException>(() => SetAsync(owner, NewPolicy("local", "offsite")).WaitAsync(_timeout));
 
         PolicyOnDisk(h.Layout).ShouldBe(RepoOwnerTestHarness.Policy);
@@ -629,12 +726,62 @@ public sealed class RepoOwnerPolicyTests
         await Should.ThrowAsync<OperationCanceledException>(() => owner.SetBackupPolicyAsync(NewPolicy("local", "third"), default, cancellation.Token));
     }
 
+    [TestMethod]
+    public async Task Cancellation_WhileTheCallWaitsForThePolicyLock_EndsIt_AndNothingIsWritten()
+    {
+        var h = new RepoOwnerTestHarness();
+        await using var owner = await OpenAsync(h);
+        using var cancellation = new CancellationTokenSource();
+
+        using (await owner.PolicyLock.EnterReadGuardAsync(TestContext.CancellationToken))
+        {
+            var attach = owner.SetBackupPolicyAsync(NewPolicy("local"), BackupPolicyChanges.None, cancellation.Token);
+            await RepoOwnerTestHarness.WaitUntilAsync(() => owner.PolicyLock.WaitingWriteCount is 1);
+
+            await cancellation.CancelAsync();
+            await Should.ThrowAsync<OperationCanceledException>(() => attach.WaitAsync(_timeout));
+        }
+
+        (owner.IsLockHeld, owner.HasBackupPolicy, owner.PolicyLock.IsHeldForWrite).ShouldBe((true, false, false));
+        BackupEntries(h.Layout).ShouldBe(["changes/", "targets/"]);
+    }
+
+    [TestMethod]
+    public async Task Cancellation_OnceAWriteHasReachedTheDisk_AndTheSessionEnds_IsNotReportedAsOne()
+    {
+        var h = new RepoOwnerTestHarness();
+        await h.CreateRepositoryAsync();
+        h.AttachPolicyOnDisk();
+        await using var owner = await OpenAsync(h);
+        using var cancellation = new CancellationTokenSource();
+
+        // A cancellation says that the policy was not changed. Here it was.
+        owner.StepHook = step =>
+        {
+            if (step is not RepoOwnerStep.PolicyFileMoved)
+                return;
+
+            owner.StepHook = null;
+            cancellation.Cancel();
+            RepoOwnerTestHarness.FailHealthCheck(owner);
+            throw new IOException("The directory could not be flushed.");
+        };
+
+        var error = await Should.ThrowAsync<IOException>(
+            () => owner.SetBackupPolicyAsync(NewPolicy("local", "third"), BackupPolicyChanges.None, cancellation.Token).WaitAsync(_timeout));
+
+        error.Message.ShouldContain("session ended while the backup policy was being set");
+        PolicyOnDisk(h.Layout).ShouldBe(NewPolicy("local", "third"));
+    }
+
     // Writes that fail
 
     [TestMethod]
-    [DataRow("PolicyFileWriting")]
-    [DataRow("PolicyInfoFileWriting")]
-    public async Task Write_ThatFails_IsMadeAgain_EachTimeAfterANewOwnershipCheck(string failing)
+    [DataRow("PolicyFileWriting", 8)]
+    [DataRow("PolicyFileMoved", 11)]
+    [DataRow("PolicyInfoFileWriting", 8)]
+    [DataRow("PolicyInfoFileMoved", 11)]
+    public async Task Write_ThatFails_IsMadeAgain_EachTimeAfterNewOwnershipChecks(string failing, int checks)
     {
         var h = new RepoOwnerTestHarness();
         await using var owner = await OpenAsync(h);
@@ -651,8 +798,67 @@ public sealed class RepoOwnerPolicyTests
         };
 
         (await SetAsync(owner, NewPolicy("local"))).Attached.ShouldBeTrue();
-        (failures, probes).ShouldBe((4, 6));
+        (failures, probes).ShouldBe((4, checks));
         PolicyOnDisk(h.Layout).ShouldBe(NewPolicy("local"));
+        (owner.BackupPolicy, owner.SessionCount).ShouldBe((NewPolicy("local"), 1));
+    }
+
+    [TestMethod]
+    [DataRow("PolicyFileMoved", false)]
+    [DataRow("PolicyInfoFileMoved", false)]
+    [DataRow("PolicyFileMoved", true)]
+    public async Task Write_ThatReachesTheDiskAndGoesOnFailing_GivesTheSessionUp_OnlyIfTheRepositoryHasThePolicyThen(string failing, bool isChange)
+    {
+        var h = new RepoOwnerTestHarness();
+        await h.CreateRepositoryAsync();
+
+        if (isChange)
+            h.AttachPolicyOnDisk();
+
+        await using var owner = await OpenAsync(h, accessWait: _shortWait);
+        var before = owner.BackupPolicy;
+        var policy = NewPolicy("local", "third");
+        var failure = new IOException("The directory could not be flushed.");
+
+        owner.StepHook = step =>
+        {
+            if (step == Enum.Parse<RepoOwnerStep>(failing))
+                throw failure;
+        };
+
+        (await Should.ThrowAsync<IOException>(() => SetAsync(owner, policy).WaitAsync(_timeout))).ShouldBeSameAs(failure);
+        owner.StepHook = null;
+
+        // An attach has happened only once the info file says so: without it the policy file that is there means nothing.
+        bool isInForce = isChange || failing is "PolicyInfoFileMoved";
+        PolicyFileOnDisk(h.Layout).Policy.ShouldBe(policy);
+        PolicyOnDisk(h.Layout).ShouldBe(isInForce ? policy : null);
+        (owner.IsLockHeld, owner.BackupPolicy, owner.PolicyLock.IsHeldForWrite).ShouldBe((!isInForce, before, false));
+
+        // The next take loads what is on disk.
+        (await owner.TryEnsureLockAsync(_timeout, TestContext.CancellationToken)).Status.ShouldBe(RepoLockStatus.Held);
+        (owner.BackupPolicy, owner.SessionCount).ShouldBe((isInForce ? policy : null, isInForce ? 2 : 1));
+    }
+
+    [TestMethod]
+    public async Task Write_ThatFails_AndLeavesAPolicyThatCannotBeRead_GivesTheSessionUp()
+    {
+        var h = new RepoOwnerTestHarness();
+        await h.CreateRepositoryAsync();
+        h.AttachPolicyOnDisk();
+        await using var owner = await OpenAsync(h);
+
+        owner.StepHook = step =>
+        {
+            if (step is not RepoOwnerStep.PolicyFileWriting)
+                return;
+
+            File.WriteAllText(h.Layout.Backup.PolicyFile.PathExport, "not a policy");
+            throw new InterruptedException();
+        };
+
+        await Should.ThrowAsync<InterruptedException>(() => SetAsync(owner, NewPolicy("local", "third")).WaitAsync(_timeout));
+        (owner.IsLockHeld, owner.PolicyLock.IsHeldForWrite).ShouldBe((false, false));
     }
 
     [TestMethod]
@@ -717,8 +923,12 @@ public sealed class RepoOwnerPolicyTests
     [DataRow("PolicyChangeEntered", false)]
     [DataRow("PolicyDirectoriesReady", false)]
     [DataRow("PolicyFileWriting", false)]
+    [DataRow("PolicyFileReady", false)]
+    [DataRow("PolicyFileMoved", false)]
     [DataRow("PolicyFileWritten", false)]
     [DataRow("PolicyInfoFileWriting", false)]
+    [DataRow("PolicyInfoFileReady", false)]
+    [DataRow("PolicyInfoFileMoved", true)]
     [DataRow("PolicyInfoFileWritten", true)]
     public async Task Attach_InterruptedAtAStep_IsWhollyMadeOrNotAtAll_ForTheNextInstance(string interruptedAt, bool isAttached)
     {
@@ -752,6 +962,8 @@ public sealed class RepoOwnerPolicyTests
     [DataRow("PolicyChangeEntered", false)]
     [DataRow("PolicyDirectoriesReady", false)]
     [DataRow("PolicyFileWriting", false)]
+    [DataRow("PolicyFileReady", false)]
+    [DataRow("PolicyFileMoved", true)]
     [DataRow("PolicyFileWritten", true)]
     public async Task Change_InterruptedAtAStep_LeavesTheOldPolicyOrTheNewOne_AndTheInstanceLoadsIt(string interruptedAt, bool isChanged)
     {

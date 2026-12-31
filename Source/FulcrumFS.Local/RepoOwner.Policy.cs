@@ -65,9 +65,10 @@ internal sealed partial class RepoOwner
     /// moment at which a change has happened; and an attach then writes the info file, which is the moment at which an attach has. The memory of the instance
     /// follows, the lock is released and the entry left, and a run is noted as due.</para>
     /// <para>
-    /// <b>Ownership</b> is confirmed before the first of these changes and again before each try of each of the two writes, never from an earlier
-    /// confirmation. A write that fails is tried again until the usual access wait has passed since the lock was entered, as a reader that has the file open
-    /// makes it fail on Windows. From the moment the lock is held the caller's token is no longer observed.</para>
+    /// <b>Ownership</b> is confirmed before the first of these changes and twice in each try of each of the two writes, before its temporary file is written
+    /// and right before that is moved into place, never from an earlier confirmation. A write that fails is tried again until the usual access wait has passed
+    /// since the lock was entered, as a reader that has the file open makes it fail on Windows. From the moment the lock is held the caller's token is no
+    /// longer observed.</para>
     /// <para>
     /// <b>What an interruption leaves.</b> Before the write of <c>backup/policy</c>: directories, which mean nothing by themselves. Between the two
     /// writes of an attach: a <c>backup/policy</c> of a repository without a policy, which nothing reads, since the info file says whether one is attached, and
@@ -81,8 +82,9 @@ internal sealed partial class RepoOwner
     /// <exception cref="NotSupportedException">The change removes a target, which is not built yet; or as in <see cref="EnsureLockAsync"/>.</exception>
     /// <exception cref="TimeoutException">The repository lock or <see cref="PolicyLock"/> could not be had within the usual access wait. The policy was not
     /// changed.</exception>
-    /// <exception cref="IOException">Something could not be written, or the instance lost its session while the call was under way.</exception>
-    /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
+    /// <exception cref="IOException">Something could not be written, or the instance lost its session while the call was under way, or the provider cancelled a
+    /// request by itself.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled. The policy was not changed.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
     public async Task<BackupPolicyChangeResult> SetBackupPolicyAsync(
         BackupPolicy policy, BackupPolicyChanges allowedChanges, CancellationToken cancellationToken)
@@ -216,6 +218,8 @@ internal sealed partial class RepoOwner
     }
 
     // Asks the provider for each target that is added. It is the application's code, so it is called with nothing held. A dispose of the instance cancels it.
+    // What it throws comes out as it is, but for a cancellation that neither the caller nor a dispose asked for, such as the timeout of an HTTP client: as it
+    // is, it would say that the caller's token was cancelled.
     private async ValueTask RefuseUnknownTargetsAsync(List<string> added, CancellationToken cancellationToken)
     {
         if (added.Count is 0)
@@ -240,6 +244,13 @@ internal sealed partial class RepoOwner
         catch (OperationCanceledException) when (_isDisposed && !cancellationToken.IsCancellationRequested)
         {
             throw new ObjectDisposedException(DisposedObjectName);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new IOException(
+                "The backup policy was not set: the backup target provider of the instance cancelled a request for a target by itself, as it does when a " +
+                "request of its own times out.",
+                ex);
         }
 
         if (unknown.Count > 0)
@@ -280,6 +291,7 @@ internal sealed partial class RepoOwner
         RepoRun run, BackupPolicyFile? current, BackupPolicyFile file, byte[] content, CancellationToken cancellationToken)
     {
         var entryToken = run.CancellationToken;
+        bool isWriting = false;
 
         try
         {
@@ -304,12 +316,17 @@ internal sealed partial class RepoOwner
                     "The backup policy was not set: commits that remove their deleted files kept it from being changed for longer than the access wait.");
             }
 
+            isWriting = true;
             var retry = RetryTimer.Start(PolicyLockWait, PolicyWriteRetryDelay);
 
             try
             {
                 await WriteForPolicyAsync(
-                    () => BackupKeyFile.Write(Layout.Backup.PolicyFile, content), RepoOwnerStep.PolicyFileWriting, retry, entryToken).ConfigureAwait(false);
+                    () => BackupKeyFile.WriteTemporary(Layout.Backup.PolicyFile, content),
+                    movedHook => BackupKeyFile.MoveIntoPlace(Layout.Backup.PolicyFile, movedHook),
+                    (RepoOwnerStep.PolicyFileWriting, RepoOwnerStep.PolicyFileReady, RepoOwnerStep.PolicyFileMoved),
+                    retry,
+                    entryToken).ConfigureAwait(false);
 
                 StepHook?.Invoke(RepoOwnerStep.PolicyFileWritten);
 
@@ -319,7 +336,11 @@ internal sealed partial class RepoOwner
                     var info = Layout.ReadInfoFile().WithBackupPolicyAttached(true);
 
                     await WriteForPolicyAsync(
-                        () => info.Write(Layout.BaseDirectory), RepoOwnerStep.PolicyInfoFileWriting, retry, entryToken).ConfigureAwait(false);
+                        () => info.WriteTemporary(Layout.BaseDirectory),
+                        movedHook => InfoFile.MoveIntoPlace(Layout.BaseDirectory, movedHook),
+                        (RepoOwnerStep.PolicyInfoFileWriting, RepoOwnerStep.PolicyInfoFileReady, RepoOwnerStep.PolicyInfoFileMoved),
+                        retry,
+                        entryToken).ConfigureAwait(false);
 
                     StepHook?.Invoke(RepoOwnerStep.PolicyInfoFileWritten);
                 }
@@ -332,14 +353,23 @@ internal sealed partial class RepoOwner
 
             SetLoadedPolicy(file);
         }
-        catch (OperationCanceledException) when (entryToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (entryToken.IsCancellationRequested && (isWriting || !cancellationToken.IsCancellationRequested))
         {
+            // Once the lock is held only the entry's token is observed, and a write may have reached the disk: the caller is then not told that its token
+            // was cancelled, which says that the policy was not changed.
             throw _isDisposed ? new ObjectDisposedException(DisposedObjectName) : CreatePolicySessionEndedException();
         }
     }
 
-    // Makes one of the two writes, after an ownership check of its own, and again after a new check for as long as the timer allows.
-    private async ValueTask WriteForPolicyAsync(Action write, RepoOwnerStep writing, RetryTimer retry, CancellationToken entryToken)
+    // Makes one of the two writes, and makes it again for as long as the timer allows. Each try makes two ownership checks of its own: one before the temporary
+    // file is written, whose path is the same for every instance, and one once it is flushed, right before it is moved into place. The flush can be slow on
+    // a volume that is failing, and another instance can take the lock meanwhile.
+    //
+    // What no check closes is the instant between the second one and the move. A volume that drops and returns in it, with another instance that takes the
+    // lock and reads the policy before the move is made, leaves a policy on disk that the new owner does not go by until its next session start.
+    private async ValueTask WriteForPolicyAsync(
+        Action writeTemporary, Action<Action> moveIntoPlace, (RepoOwnerStep Writing, RepoOwnerStep Ready, RepoOwnerStep Moved) steps, RetryTimer retry,
+        CancellationToken entryToken)
     {
         while (true)
         {
@@ -348,10 +378,17 @@ internal sealed partial class RepoOwner
 
             try
             {
-                StepHook?.Invoke(writing);
-                write();
+                StepHook?.Invoke(steps.Writing);
+                writeTemporary();
+                StepHook?.Invoke(steps.Ready);
 
-                return;
+                if (ConfirmOwnership())
+                {
+                    moveIntoPlace(() => StepHook?.Invoke(steps.Moved));
+                    return;
+                }
+
+                // The check has given the hold up, which the checks at the top of the loop find. The temporary file is left: its path is the new owner's.
             }
             catch (IOException)
             {
@@ -400,7 +437,7 @@ internal sealed partial class RepoOwner
     /// </summary>
     /// <exception cref="InvalidDataException">A policy is attached, and the file is missing or malformed. Trying again does not mend that.</exception>
     /// <exception cref="NotSupportedException">A policy is attached, and its file is one that only a newer version of FulcrumFS reads.</exception>
-    /// <exception cref="IOException">The file could not be read.</exception>
+    /// <exception cref="IOException">The file could not be read, or the volume has gone away.</exception>
     private BackupPolicyFile? LoadPolicy(InfoFile info)
     {
         if (!info.IsBackupPolicyAttached)
@@ -410,10 +447,13 @@ internal sealed partial class RepoOwner
 
         try
         {
+            StepHook?.Invoke(RepoOwnerStep.PolicyFileReading);
             result = BackupPolicyFile.Parse(BackupKeyFile.Read(Layout.Backup.PolicyFile));
         }
-        catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException && Layout.IsRepository)
         {
+            // The info file is still there, so it is the file that is missing. Without it the volume has gone away since the info file was read, and what
+            // the read threw comes out: the take is made again for it.
             throw new InvalidDataException(
                 $"The FulcrumFS repository at '{Layout.BaseDirectory.PathDisplay}' has a backup policy, and its file " +
                 $"'{Layout.Backup.PolicyFile.PathDisplay}' is missing.",
@@ -432,14 +472,23 @@ internal sealed partial class RepoOwner
 
     // Step 7 of a session start (the plan's 5.5): loads the policy again from disk, and removes the leftovers of targets that were removed from it.
     //
+    // It is made right after the session ID is written and before the journal's part, because it can fail: the journal's part ends the transactions in memory
+    // and consumes its input, so what it found would be lost to a start that failed after it. Nothing of this step needs the journal. The session before
+    // has ended by the time a take gets here, so a commit that is removing stops before its next group, and one that waits for the policy lock finds no
+    // session and removes nothing.
+    //
     // The take has read the policy once before it wrote its session ID, to refuse a repository whose policy it cannot read before it changes anything. That is
     // not the reading that counts: an instance that had lost the lock without knowing it could still write between its last ownership check and the write
-    // of this session's ID. From that write on its checks fail, so the policy is read again here.
+    // of this session's ID. From that write on its checks fail, and it makes one right before it moves a file into place, so the policy is read again here.
+    // What remains is a move that such an instance makes in the instant after a check that still passed: one that lands after this reading is not seen
+    // until the next session start (see WriteForPolicyAsync).
     //
     // It is set under the exclusive hold of the policy lock, so that no commit that removes reads whether a policy is attached across the change. The
     // commits that hold the lock stop at their next group, since their session has ended, so the wait is short. A hold that is not had within the usual access
     // wait fails the take as a volume that is away does: the instance has no session, and the next operation makes the take again. Without a policy before
     // or after there is no change to keep a commit from, and nothing is held.
+    //
+    // SEAM (the plan's 5.5 step 7 and 9.2, phase 3): this step also forgets the last run number, so that the next seal takes it by the full rule.
     private async ValueTask ReloadPolicyAsync(Hold hold, CancellationToken cancellationToken)
     {
         var loaded = LoadPolicy(Layout.ReadInfoFile());
@@ -478,8 +527,9 @@ internal sealed partial class RepoOwner
     // One that cannot be parsed records none, so it stays for whoever works on the target to report.
     //
     // SEAM (the plan's 9.1 and 5.5 step 7, slices P7 and P9): a leftover names a chain that gets no more backups. Whoever builds the closing of a chain
-    // reads the chain's ID from it before it is deleted, and closes the chain in step 8 of the next run, or in the call. Until a target can be removed there
-    // is no leftover but one that something outside the library put there.
+    // reads the chain's ID from it before it is deleted, and closes the chain in step 8 of the next run, or in the call. What a session start notes of it has
+    // to outlast the take, which can still fail after this. Until a target can be removed there is no leftover but one that something outside the library
+    // put there.
     private void RemoveTargetLeftovers(BackupPolicy? policy, bool isRequired)
     {
         var directory = Layout.Backup.TargetsDirectory;

@@ -79,6 +79,18 @@ internal enum RepoOwnerStep
     PolicyFileWriting,
 
     /// <summary>
+    /// A call that sets the backup policy has written and flushed the temporary file of <c>backup/policy</c>, and has not made the ownership check before the
+    /// move yet.
+    /// </summary>
+    PolicyFileReady,
+
+    /// <summary>
+    /// A call that sets the backup policy has moved <c>backup/policy</c> into place and has not flushed its directory yet. An <see cref="IOException"/> thrown
+    /// from the hook is taken for a flush that failed: the write has reached the file, and is tried again.
+    /// </summary>
+    PolicyFileMoved,
+
+    /// <summary>
     /// A call that sets the backup policy has written and flushed <c>backup/policy</c>. An attach has not written the info file yet.
     /// </summary>
     PolicyFileWritten,
@@ -90,9 +102,25 @@ internal enum RepoOwnerStep
     PolicyInfoFileWriting,
 
     /// <summary>
+    /// An attach has written and flushed the temporary file of the info file, and has not made the ownership check before the move yet.
+    /// </summary>
+    PolicyInfoFileReady,
+
+    /// <summary>
+    /// An attach has moved the info file into place and has not flushed the base directory yet. An <see cref="IOException"/> thrown from the hook is taken for
+    /// a flush that failed: the write has reached the file, and is tried again.
+    /// </summary>
+    PolicyInfoFileMoved,
+
+    /// <summary>
     /// An attach has written and flushed the info file, and the instance does not know of the policy yet.
     /// </summary>
     PolicyInfoFileWritten,
+
+    /// <summary>
+    /// The info file says that a backup policy is attached, and <c>backup/policy</c> is about to be read.
+    /// </summary>
+    PolicyFileReading,
 
     /// <summary>
     /// A dispose has marked the instance as disposed and has not cancelled the instance's lifetime yet.

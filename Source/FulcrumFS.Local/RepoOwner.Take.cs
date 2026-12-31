@@ -548,8 +548,9 @@ internal sealed partial class RepoOwner
         }
     }
 
-    // Starts a new session under the hold of the take, steps 3 to 9 of the plan's 5.5; the take has made steps 1 and 2. Every step can be repeated: a
-    // start that is interrupted leaves the instance without a session, and the next take starts one again from the first step.
+    // Starts a new session under the hold of the take, steps 3 to 9 of the plan's 5.5, of which the seventh is made first; the take has made steps 1 and 2.
+    // Every step can be repeated: a start that is interrupted leaves the instance without a session, and the next take starts one again from the first
+    // step.
     //
     // What a start waits for has a budget (see step 3), and what it deletes has a point in time at which it stops: half of the access wait after the
     // take began, unless the options say otherwise. Both are there for the same reason: the access wait bounds the whole take for the operation
@@ -567,6 +568,10 @@ internal sealed partial class RepoOwner
         JournalSessionStartResult journal;
         int tempEntriesLeft;
         bool isCleanupCutShort;
+
+        // 7, made first: load the policy again from disk, and remove the leftovers of targets that were removed from it. It can fail the start, and once the
+        //    journal's part is done a start that fails loses what that found: the transactions it ended are no longer in memory for the next one.
+        await ReloadPolicyAsync(hold, cancellationToken).ConfigureAwait(false);
 
         Volatile.Write(ref _cleanupDeadline, cleanupDeadline);
 
@@ -592,9 +597,6 @@ internal sealed partial class RepoOwner
 
             StepHook?.Invoke(RepoOwnerStep.JournalSessionStarted);
             cancellationToken.ThrowIfCancellationRequested();
-
-            // 7. Load the policy again from disk, and remove the leftovers of targets that were removed from it.
-            await ReloadPolicyAsync(hold, cancellationToken).ConfigureAwait(false);
 
             // 8. Delete what can be deleted in the working directory, skipping what the operations of this instance still use, until the time for
             //    deleting is up. Never required to succeed: what is left, the groups that were moved and not deleted among it, is a run's.

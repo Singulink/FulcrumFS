@@ -117,6 +117,85 @@ public sealed class RepoOwnerPolicyLoadTests
     }
 
     [TestMethod]
+    [DataRow(1)]
+    [DataRow(2)]
+    public async Task Take_WhoseVolumeGoesAwayBeforeThePolicyIsRead_IsMadeAgain(int reading)
+    {
+        var h = new RepoOwnerTestHarness();
+        await h.CreateRepositoryAsync();
+        h.AttachPolicyOnDisk();
+        await using var owner = h.NewOwner();
+        string infoFile = h.Layout.InfoFilePath.PathExport;
+        string backup = h.Layout.Backup.Directory.PathExport;
+        string away = h.Root.PathExport;
+        int readings = 0;
+        int takes = 0;
+
+        // The info file has been read, and neither it nor the policy is there any more when the policy is. The volume is back for the next take. The first
+        // reading is the one before the session ID is written, and the second the one after.
+        owner.StepHook = step =>
+        {
+            if (step is RepoOwnerStep.PolicyFileReading && ++readings == reading)
+            {
+                File.Move(infoFile, Path.Combine(away, "info"));
+                Directory.Move(backup, Path.Combine(away, "backup"));
+            }
+
+            if (step is RepoOwnerStep.TakeStarted && ++takes is 2)
+            {
+                File.Move(Path.Combine(away, "info"), infoFile);
+                Directory.Move(Path.Combine(away, "backup"), backup);
+            }
+        };
+
+        // Within the wait of one operation, and not as a repository whose policy is missing for good.
+        await owner.EnsureLockAsync(TestContext.CancellationToken);
+        (takes, owner.BackupPolicy).ShouldBe((2, RepoOwnerTestHarness.Policy));
+    }
+
+    [TestMethod]
+    [DataRow("policy lock")]
+    [DataRow("read")]
+    [DataRow("ownership check")]
+    public async Task SessionStart_ThatFailsAtThePolicy_KeepsWhatTheNextOneFindsOfTheTransactionsInMemory(string failing)
+    {
+        var h = new RepoOwnerTestHarness();
+        await h.CreateRepositoryAsync();
+        h.AttachPolicyOnDisk();
+        await using var owner = h.NewOwner(accessWait: _shortWait);
+        (await owner.TryEnsureLockAsync(RepoOwnerTestHarness.Timeout, TestContext.CancellationToken)).Status.ShouldBe(RepoLockStatus.Held);
+
+        await RepoOwnerTestHarness.OpenWithFileAsync(owner);
+        await RepoOwnerTestHarness.OpenWithFileAsync(owner);
+        await RepoOwnerTestHarness.StagedWithFileAsync(owner);
+        RepoOwnerTestHarness.FailHealthCheck(owner);
+
+        using (failing is "policy lock" ? await owner.PolicyLock.EnterReadGuardAsync(TestContext.CancellationToken) : (IDisposable?)null)
+        {
+            bool isIdWritten = false;
+
+            owner.StepHook = step =>
+            {
+                isIdWritten |= step is RepoOwnerStep.SessionIdWritten;
+
+                if (isIdWritten && ((failing is "read" && step is RepoOwnerStep.PolicyFileReading) ||
+                    (failing is "ownership check" && step is RepoOwnerStep.Probing)))
+                {
+                    throw new IOException("The volume has gone.");
+                }
+            };
+
+            await Should.ThrowAsync<IOException>(() => owner.TakeOnceAsync(cancellationToken: TestContext.CancellationToken));
+            owner.StepHook = null;
+        }
+
+        (await owner.TryEnsureLockAsync(RepoOwnerTestHarness.Timeout, TestContext.CancellationToken)).Status.ShouldBe(RepoLockStatus.Held);
+
+        var start = owner.LastSessionStart.ShouldNotBeNull();
+        (start.Number, start.Journal.Abandoned, start.Journal.Lost).ShouldBe((2, 2, 1));
+    }
+
+    [TestMethod]
     public async Task PolicyFileWithoutTheFlag_IsNotLookedAt()
     {
         var h = new RepoOwnerTestHarness();
@@ -180,15 +259,14 @@ public sealed class RepoOwnerPolicyLoadTests
         WriteTargetFiles(h.Layout, [.. kept, "gone", "gone.base", "gone.tmp", "gone.base.tmp"]);
         await using var owner = h.NewOwner();
 
-        // The start makes one check inside the journal's part and one here. The second one fails: nothing is removed, and the take fails.
+        // The check made for it is the first one of the start, before that of the journal's part. It fails: nothing is removed, and the take fails.
         int probes = 0;
 
         owner.StepHook = step =>
         {
-            if (step is RepoOwnerStep.JournalSessionStarted)
-                probes = 100;
+            step.ShouldNotBe(RepoOwnerStep.JournalSessionStarted);
 
-            if (step is RepoOwnerStep.Probing && ++probes is 101)
+            if (step is RepoOwnerStep.Probing && ++probes is 1)
                 throw new IOException("The volume has gone.");
         };
 

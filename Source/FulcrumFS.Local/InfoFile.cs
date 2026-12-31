@@ -503,28 +503,62 @@ internal sealed class InfoFile
     /// On Windows the rename fails with an access error while any other handle is open on the info file, even one that shares deletion, such as that of a
     /// read-only instance reading it as it opens. The info file is then unchanged, and the caller tries again for as long as it waits for access to the
     /// repository.</para>
+    /// <para>
+    /// A caller that has to confirm ownership between the two steps makes them itself (see <see cref="WriteTemporary"/> and <see cref="MoveIntoPlace"/>).</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The file is not of format version 3.</exception>
     /// <exception cref="IOException">The file could not be written, flushed or renamed (including <see cref="UnauthorizedIOAccessException"/> on Windows
     /// while a reader has the info file open). The info file is then the old one or the new one; the temporary file is deleted if it can be.</exception>
     public void Write(IAbsoluteDirectoryPath baseDirectory)
     {
-        byte[] content = _utf8.GetBytes(GetText());
+        WriteTemporary(baseDirectory);
+        MoveIntoPlace(baseDirectory);
+    }
 
+    /// <summary>
+    /// MUST BE CALLED WHILE HOLDING THE REPOSITORY LOCK. Makes the first step of <see cref="Write"/>: writes the content to the temporary file and flushes
+    /// it. The info file is as it was.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The file is not of format version 3.</exception>
+    /// <exception cref="IOException">The temporary file could not be written or flushed. It is deleted if it can be.</exception>
+    public void WriteTemporary(IAbsoluteDirectoryPath baseDirectory)
+    {
+        byte[] content = _utf8.GetBytes(GetText());
+        var tempFile = baseDirectory.CombineFile(TempFileName, PathOptions.None);
+
+        try
+        {
+            using var stream = tempFile.OpenStream(FileMode.Create, FileAccess.Write, FileShare.Read, bufferSize: 0);
+            stream.Write(content);
+
+            // Flushed before the rename, so that a power loss cannot leave the info file renamed but empty.
+            DurableIO.FlushFile(stream);
+        }
+        catch
+        {
+            tempFile.TryDelete(out _);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// MUST BE CALLED WHILE HOLDING THE REPOSITORY LOCK. Makes the second step of <see cref="Write"/>: renames the temporary file that
+    /// <see cref="WriteTemporary"/> has written over the info file, and flushes the base directory.
+    /// </summary>
+    /// <param name="baseDirectory">The base directory of the repository.</param>
+    /// <param name="movedHook">The test hook that is called after the rename, before the directory is flushed; <see langword="null"/> in all production
+    /// use.</param>
+    /// <exception cref="IOException">The file could not be renamed, and the info file is the old one; or the directory could not be flushed, and it is the new
+    /// one. The temporary file is deleted if it can be.</exception>
+    public static void MoveIntoPlace(IAbsoluteDirectoryPath baseDirectory, Action? movedHook = null)
+    {
         var file = baseDirectory.CombineFile(FileRepoPaths.InfoFileName, PathOptions.None);
         var tempFile = baseDirectory.CombineFile(TempFileName, PathOptions.None);
 
         try
         {
-            using (var stream = tempFile.OpenStream(FileMode.Create, FileAccess.Write, FileShare.Read, bufferSize: 0))
-            {
-                stream.Write(content);
-
-                // Flushed before the rename, so that a power loss cannot leave the info file renamed but empty.
-                DurableIO.FlushFile(stream);
-            }
-
             tempFile.MoveTo(file, overwrite: true);
+            movedHook?.Invoke();
             DurableIO.FlushDirectory(baseDirectory);
         }
         catch
