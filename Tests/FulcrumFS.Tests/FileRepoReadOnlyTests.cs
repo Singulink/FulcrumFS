@@ -558,6 +558,7 @@ public sealed class FileRepoReadOnlyTests
             ("DeleteVariantsAsync", () => view.DeleteVariantsAsync(fileId, ["thumb"], token).AsTask()),
             ("RunHousekeepingAsync", () => reader.RunHousekeepingAsync(token)),
             ("RunHousekeepingAsync", () => reader.RunHousekeepingAsync(DateTimeOffset.UtcNow, token)),
+            ("SetBackupPolicyAsync", () => reader.SetBackupPolicyAsync(RepoOwnerTestHarness.Policy, cancellationToken: token)),
         ];
     }
 

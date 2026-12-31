@@ -117,6 +117,15 @@ internal sealed class RepoOwnerOptions
     public IIndeterminateFileResolver? IndeterminateFileResolver { get; init; }
 
     /// <summary>
+    /// Gets the backup services of the instance: what provides the targets of a backup policy, and the reference time source (the plan's decision 84), or
+    /// <see langword="null"/> if it has none. A repository that has a policy is opened all the same by an instance without them.
+    /// </summary>
+    /// <remarks>
+    /// The public option is <see cref="FileRepoOptions.BackupServices"/>, which <see cref="FileRepoOptions.ToRepoOwnerOptions"/> passes here.
+    /// </remarks>
+    public FileRepoBackupServices? BackupServices { get; init; }
+
+    /// <summary>
     /// The floor of free space when none is set: 256 MB.
     /// </summary>
     public const long DefaultMinimumFreeSpace = 256L * 1024 * 1024;

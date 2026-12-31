@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using FulcrumFS.Backup;
 using FulcrumFS.Journal;
 
 namespace FulcrumFS;
@@ -45,11 +46,11 @@ public sealed class RepoHousekeepingScheduleTests
 
         // A run under a policy stops after its first step, and records its time all the same.
         h.Time.Advance(Second);
-        h.Owner.SetBackupPolicyAttached(true);
+        h.Owner.SetLoadedPolicy(new BackupPolicyFile(RepoOwnerTestHarness.Policy));
 
         (await h.RunAsync(RepoRunCutOff.None)).Outcome.ShouldBe(RepoRunStepsOutcome.BackupNotConfigured);
         RepoLastRunFile.Read(path, h.Time.UtcNow).ShouldBe(Start + Second);
-        h.Owner.SetBackupPolicyAttached(false);
+        h.Owner.SetLoadedPolicy(null);
 
         // A run that failed, that was cancelled, that lost ownership or that did not start records nothing.
         h.Time.Advance(Second);

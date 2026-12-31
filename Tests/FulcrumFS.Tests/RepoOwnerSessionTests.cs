@@ -193,7 +193,7 @@ public sealed class RepoOwnerSessionTests
     }
 
     [TestMethod]
-    public async Task Open_BackupPolicyFlag_IsReadAtTheSessionStart()
+    public async Task Open_BackupPolicy_IsReadAtTheSessionStart()
     {
         var h = new RepoOwnerTestHarness();
 
@@ -202,7 +202,7 @@ public sealed class RepoOwnerSessionTests
             owner.HasBackupPolicy.ShouldBeFalse();
         }
 
-        h.Layout.ReadInfoFile().WithBackupPolicyAttached(true).Write(h.BaseDirectory);
+        h.AttachPolicyOnDisk();
 
         await using var next = await h.OpenNewOwnerAsync();
 

@@ -35,7 +35,7 @@ internal sealed class RepoTransactionTestHarness : IAsyncDisposable
         await repo.CreateRepositoryAsync();
 
         if (backupPolicy)
-            repo.Layout.ReadInfoFile().WithBackupPolicyAttached(true).Write(repo.BaseDirectory);
+            repo.AttachPolicyOnDisk();
 
         var owner = repo.NewOwner(accessWait: accessWait, minimumFreeSpace: minimumFreeSpace, journal: journal, removalRule: removalRule);
 

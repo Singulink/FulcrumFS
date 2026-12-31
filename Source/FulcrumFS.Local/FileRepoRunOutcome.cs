@@ -17,12 +17,13 @@ public enum FileRepoRunOutcome
 
     /// <summary>
     /// The repository has a backup policy and the run had something to report to its backup, but committed no change set. No run of this version of
-    /// the library ends this way: it has no backup services, and a run under a backup policy ends as <see cref="BackupNotConfigured"/>.
+    /// the library ends this way: it does not make backups yet, and a run under a backup policy ends as <see cref="BackupNotConfigured"/>.
     /// </summary>
     NotSealed,
 
     /// <summary>
-    /// The repository has a backup policy and the instance has no backup services. The run made only its first steps, which end the transactions
+    /// The repository has a backup policy and the instance has no backup services. In this version of the library, which does not make backups yet, every
+    /// run under a backup policy ends this way, whatever services the instance has. The run made only its first steps, which end the transactions
     /// that stayed staged for too long, finish the rollbacks that were left unfinished and clear the repository's working directory, and stopped
     /// there: it removed no deleted file and resolved no indeterminate file.
     /// </summary>

@@ -1,0 +1,520 @@
+using System.Text;
+
+namespace FulcrumFS;
+
+/// <content>
+/// The backup policy (the plan's 9.1): what the instance knows of it, its loading at a session start (the plan's 5.5, step 7), and the call that attaches and
+/// changes it.
+/// </content>
+internal sealed partial class RepoOwner
+{
+    // The longest time limit that the policy lock takes.
+    private static readonly TimeSpan MaxPolicyLockWait = TimeSpan.FromMilliseconds(int.MaxValue);
+
+    // The time between two tries of a write that failed. What fails one and lets the next succeed is a reader that has the file open for a moment on
+    // Windows, and commits that remove wait for the lock meanwhile, so it is short.
+    private static readonly TimeSpan PolicyWriteRetryDelay = TimeSpan.FromMilliseconds(20);
+
+    // The file of the backup policy that is attached, or null if none is, as the last session start loaded it or a call that changed it since left it.
+    // Written only while the policy lock is held in write mode (see SetLoadedPolicy).
+    private volatile BackupPolicyFile? _backupPolicy;
+
+    /// <summary>
+    /// Gets a value indicating whether a backup policy is attached to the repository, as the last session start read it from disk or a call that attached one
+    /// since left it. A run reads it, and so does a commit under <see cref="DeletedFileRemoval.AtCommit"/>, which removes its own deletions only while none is
+    /// attached and reads this only while it holds <see cref="PolicyLock"/> in read mode. The rest of a commit is the same with or without a policy.
+    /// </summary>
+    public bool HasBackupPolicy => _backupPolicy is not null;
+
+    /// <summary>
+    /// Gets the backup policy that is attached to the repository, or <see langword="null"/> if none is (see <see cref="HasBackupPolicy"/>) or no session has
+    /// started yet.
+    /// </summary>
+    public BackupPolicy? BackupPolicy => _backupPolicy?.Policy;
+
+    /// <summary>
+    /// Gets the backup services of the instance, or <see langword="null"/> if it has none (see <see cref="RepoOwnerOptions.BackupServices"/>).
+    /// </summary>
+    public FileRepoBackupServices? BackupServices => _options.BackupServices;
+
+    /// <summary>
+    /// Gets the longest time that anything waits for <see cref="PolicyLock"/>: the usual access wait, as far as the lock takes one.
+    /// </summary>
+    internal TimeSpan PolicyLockWait => _options.AccessWait < MaxPolicyLockWait ? _options.AccessWait : MaxPolicyLockWait;
+
+    /// <summary>
+    /// Attaches a backup policy to the repository, or changes the one that is attached (the plan's 9.1 and decision 78).
+    /// </summary>
+    /// <param name="policy">The policy that the repository has from then on.</param>
+    /// <param name="allowedChanges">The changes that cannot be undone and that the caller means to make.</param>
+    /// <param name="cancellationToken">A token that cancels the call until it begins to write. It has changed nothing of the policy then.</param>
+    /// <remarks>
+    /// <para>
+    /// <b>What is asked first.</b> The policy is compared with the one that the instance knows, which needs no wait: an equal one returns at once, whatever
+    /// services the instance has and whatever it is doing. Then come the refusals, and last the provider, which is asked for each target that is added. All
+    /// of that is outside every lock and outside the entry of a run, so the provider may use the repository.</para>
+    /// <para>
+    /// <b>Between runs.</b> The change is made inside an entry of a run (<see cref="TryEnterRun"/>), as the flags of an enumeration are read (see
+    /// <see cref="TryReadFileFlagsAsync"/>): the call waits for a run that is inside its steps, with the caller's token and no other bound, and a run that
+    /// comes meanwhile waits for the call. If the policy is no longer the one that was compared once the entry is had, because another call or another
+    /// session changed it, the call leaves the entry and starts over.</para>
+    /// <para>
+    /// <b>Inside the entry,</b> in this order: the leftovers of targets that the policy before does not name are removed from <c>backup/targets/</c>, all of
+    /// them at an attach, so that none is there when a target of that ID starts its chain; the directories of the backup are created;
+    /// <see cref="PolicyLock"/> is entered in write mode, for no longer than the usual access wait; <c>backup/policy</c> is written, which is the moment at
+    /// which a change has happened; and an attach then writes the info file, which is the moment at which an attach has. The memory of the instance
+    /// follows, the lock is released and the entry left, and a run is noted as due.</para>
+    /// <para>
+    /// <b>Ownership</b> is confirmed before the first of these changes and again before each try of each of the two writes, never from an earlier
+    /// confirmation. A write that fails is tried again until the usual access wait has passed since the lock was entered, as a reader that has the file open
+    /// makes it fail on Windows. From the moment the lock is held the caller's token is no longer observed.</para>
+    /// <para>
+    /// <b>What an interruption leaves.</b> Before the write of <c>backup/policy</c>: directories, which mean nothing by themselves. Between the two
+    /// writes of an attach: a <c>backup/policy</c> of a repository without a policy, which nothing reads, since the info file says whether one is attached, and
+    /// which the next attach replaces. After the last write: the policy as it was given, which the next session start loads.</para>
+    /// <para>
+    /// <b>A write that failed and may have reached the file</b> is settled by what is on disk. If that is still what the instance knows, the call has
+    /// changed nothing. If not, the hold is given up, so that the next take loads the policy as it is.</para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The change is refused (see <see cref="FileRepo.SetBackupPolicyAsync"/>), or the call is made from inside one
+    /// of a run's own callbacks. Nothing was changed.</exception>
+    /// <exception cref="NotSupportedException">The change removes a target, which is not built yet; or as in <see cref="EnsureLockAsync"/>.</exception>
+    /// <exception cref="TimeoutException">The repository lock or <see cref="PolicyLock"/> could not be had within the usual access wait. The policy was not
+    /// changed.</exception>
+    /// <exception cref="IOException">Something could not be written, or the instance lost its session while the call was under way.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
+    /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
+    public async Task<BackupPolicyChangeResult> SetBackupPolicyAsync(
+        BackupPolicy policy, BackupPolicyChanges allowedChanges, CancellationToken cancellationToken)
+    {
+        // The call makes synchronous I/O, which is not made on the caller's thread.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+
+        // The run waits for the callback, and the call would wait for the run. Refused whatever the policy, so that it does not depend on it.
+        if (IsInsideRunCallback)
+        {
+            throw new InvalidOperationException(
+                "The backup policy cannot be set from inside a callback of a housekeeping run, such as the callback of the removal rule or the resolver: the " +
+                "run waits for the callback, and the call would wait for the run.");
+        }
+
+        while (true)
+        {
+            await EnsureLockAsync(cancellationToken).ConfigureAwait(false);
+            var current = _backupPolicy;
+
+            // SEAM (the plan's 9.1, phase 3): a detach that was interrupted is finished before anything is compared. Until the detach is built, no
+            // session starts in a repository that has one under way (see RepoLayout.ReadInfoFile).
+            if (policy == current?.Policy)
+                return BackupPolicyChangeResult.Unchanged;
+
+            var added = GetAddedTargets(current?.Policy, policy);
+
+            RefuseUnlessAllowed(current?.Policy, policy, allowedChanges);
+            RefuseWithoutServices(current?.Policy, policy, added);
+
+            var file = current is null ? new BackupPolicyFile(policy) : current with { Policy = policy };
+            byte[] content = file.GetContent();
+
+            await RefuseUnknownTargetsAsync(added, cancellationToken).ConfigureAwait(false);
+
+            using var run = await EnterForPolicyAsync(cancellationToken).ConfigureAwait(false);
+
+            // The session ended before the entry was had, or the policy is another one than was compared. Nothing was changed: the call starts over.
+            if (run is null || _backupPolicy != current)
+                continue;
+
+            await ChangePolicyAsync(run, current, file, content, cancellationToken).ConfigureAwait(false);
+            NoteRunDue(RepoRunDue.LeftByOperation);
+
+            return new BackupPolicyChangeResult(changed: true, attached: current is null, added);
+        }
+    }
+
+    /// <summary>
+    /// MUST BE CALLED WITH <see cref="PolicyLock"/> HELD IN WRITE MODE. Sets what the instance knows of the policy once it is on disk. Internal for the tests,
+    /// which set it without writing anything.
+    /// </summary>
+    internal void SetLoadedPolicy(BackupPolicyFile? file) => _backupPolicy = file;
+
+    // The IDs of the targets that the policy names and the one before it does not, in the order of the policy, which is by ID.
+    private static List<string> GetAddedTargets(BackupPolicy? current, BackupPolicy policy)
+    {
+        return [.. policy.Targets.Where(t => current is null || !current.Targets.Any(c => c.Id == t.Id)).Select(t => t.Id)];
+    }
+
+    // The changes that cannot be undone, each of which the caller has to allow. All that are not allowed are named in one message.
+    private static void RefuseUnlessAllowed(BackupPolicy? current, BackupPolicy policy, BackupPolicyChanges allowedChanges)
+    {
+        if (current is null)
+            return;
+
+        var problems = new StringBuilder();
+        var removed = new List<string>();
+
+        foreach (var target in current.Targets)
+        {
+            var kept = policy.Targets.FirstOrDefault(t => t.Id == target.Id);
+
+            if (kept?.Content == target.Content)
+                continue;
+
+            removed.Add(target.Id);
+
+            if (allowedChanges.HasFlag(BackupPolicyChanges.RemoveTargets))
+                continue;
+
+            string change = kept is null
+                ? $"The target '{target.Id}' would be removed"
+                : $"The content of the target '{target.Id}' would change from {target.Content} to {kept.Content}, which removes the target and adds it again";
+
+            problems.Append($" {change}: allow it with {nameof(BackupPolicyChanges)}.{nameof(BackupPolicyChanges.RemoveTargets)}.");
+        }
+
+        if (policy.Retention < current.Retention && !allowedChanges.HasFlag(BackupPolicyChanges.ShortenRetention))
+        {
+            problems.Append(
+                $" The retention would be shortened from {current.Retention} to {policy.Retention}: allow it with " +
+                $"{nameof(BackupPolicyChanges)}.{nameof(BackupPolicyChanges.ShortenRetention)}.");
+        }
+
+        if (problems.Length > 0)
+            throw new InvalidOperationException($"The backup policy was not changed, because the change cannot be undone and was not allowed.{problems}");
+
+        // SEAM (the plan's 9.1, slice P9): the removal of a target. backup/policy is written first, which is when the target is removed; then the cursor and the
+        // base file of the target go, its chain is closed where that can be done, and the result names the target and the chain that stayed open.
+        if (removed.Count > 0)
+        {
+            throw new NotSupportedException(
+                $"The backup policy was not changed: this version of FulcrumFS cannot remove a backup target or change its content yet " +
+                $"('{string.Join("', '", removed)}').");
+        }
+    }
+
+    // What the change asks of the instance that the policy before did not. A repository that already has a policy that the instance cannot serve opens
+    // normally, so a change that asks for nothing new, such as a longer retention, is made by such an instance as well.
+    private void RefuseWithoutServices(BackupPolicy? current, BackupPolicy policy, List<string> added)
+    {
+        var services = _options.BackupServices;
+        string setServices = $"Set them with {nameof(FileRepoOptions)}.{nameof(FileRepoOptions.UseBackupServices)}.";
+
+        if (added.Count > 0 && services is null)
+        {
+            throw new InvalidOperationException(
+                $"The backup policy was not {(current is null ? "attached" : "changed")}: the instance has no backup services, which provide its targets. " +
+                setServices);
+        }
+
+        if (policy.TimeValidation is BackupTimeValidation.ReferenceSource && current?.TimeValidation is not BackupTimeValidation.ReferenceSource &&
+            services?.TimeSource is null)
+        {
+            throw new InvalidOperationException(
+                $"The backup policy was not {(current is null ? "attached" : "changed")}: it validates times against a reference time source " +
+                $"({nameof(BackupTimeValidation)}.{nameof(BackupTimeValidation.ReferenceSource)}), and the backup services of the instance have none. " +
+                setServices);
+        }
+    }
+
+    // Asks the provider for each target that is added. It is the application's code, so it is called with nothing held. A dispose of the instance cancels it.
+    private async ValueTask RefuseUnknownTargetsAsync(List<string> added, CancellationToken cancellationToken)
+    {
+        if (added.Count is 0)
+            return;
+
+        var provider = _options.BackupServices!.TargetProvider;
+        var repositoryId = RepositoryId;
+        var unknown = new List<string>();
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+
+        try
+        {
+            foreach (string targetId in added)
+            {
+                linked.Token.ThrowIfCancellationRequested();
+
+                if (await provider.GetTargetAsync(new BackupTargetRequest(targetId, repositoryId), linked.Token).ConfigureAwait(false) is null)
+                    unknown.Add(targetId);
+            }
+        }
+        catch (OperationCanceledException) when (_isDisposed && !cancellationToken.IsCancellationRequested)
+        {
+            throw new ObjectDisposedException(DisposedObjectName);
+        }
+
+        if (unknown.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"The backup policy was not set: the backup target provider of the instance knows no target with the ID '{string.Join("' or '", unknown)}'.");
+        }
+    }
+
+    // Holds runs off with an entry of a run, as TryReadFileFlagsAsync does. Returns null if the instance does not hold the lock: the caller makes sure of
+    // it and starts over.
+    private async ValueTask<RepoRun?> EnterForPolicyAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var entry = TryEnterRun(out var run);
+
+            if (run is not null)
+                return run;
+
+            if (entry is RepoRunEntry.Disposed)
+                throw new ObjectDisposedException(DisposedObjectName);
+
+            if (entry is RepoRunEntry.NotOwner)
+                return null;
+
+            await WaitForRunAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // MUST BE CALLED INSIDE THE ENTRY OF A RUN. Makes the change (see SetBackupPolicyAsync for the order and for what an interruption leaves).
+    //
+    // ACTS BY PATH: every change follows an ownership check that was made for it. A stale instance that wrote backup/policy or the info file would change the
+    // repository of its owner for good, so the two writes never go by an earlier confirmation.
+    private async Task ChangePolicyAsync(
+        RepoRun run, BackupPolicyFile? current, BackupPolicyFile file, byte[] content, CancellationToken cancellationToken)
+    {
+        var entryToken = run.CancellationToken;
+
+        try
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, entryToken);
+
+            StepHook?.Invoke(RepoOwnerStep.PolicyChangeEntered);
+            ConfirmOwnershipForPolicy();
+
+            // Every leftover has to go before a target can start a chain: a cursor that stayed would let an old chain go on although change sets in between
+            // are gone. So one that cannot be deleted fails the call.
+            RemoveTargetLeftovers(current?.Policy, isRequired: true);
+            CreateBackupDirectories();
+
+            StepHook?.Invoke(RepoOwnerStep.PolicyDirectoriesReady);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            using var policyHold = await PolicyLock.TryEnterWriteGuardAsync(PolicyLockWait, linked.Token).ConfigureAwait(false);
+
+            if (!policyHold.IsEntered)
+            {
+                throw new TimeoutException(
+                    "The backup policy was not set: commits that remove their deleted files kept it from being changed for longer than the access wait.");
+            }
+
+            var retry = RetryTimer.Start(PolicyLockWait, PolicyWriteRetryDelay);
+
+            try
+            {
+                await WriteForPolicyAsync(
+                    () => BackupKeyFile.Write(Layout.Backup.PolicyFile, content), RepoOwnerStep.PolicyFileWriting, retry, entryToken).ConfigureAwait(false);
+
+                StepHook?.Invoke(RepoOwnerStep.PolicyFileWritten);
+
+                if (current is null)
+                {
+                    // Read here and not taken from the take, so that every key of the file is kept as it is now.
+                    var info = Layout.ReadInfoFile().WithBackupPolicyAttached(true);
+
+                    await WriteForPolicyAsync(
+                        () => info.Write(Layout.BaseDirectory), RepoOwnerStep.PolicyInfoFileWriting, retry, entryToken).ConfigureAwait(false);
+
+                    StepHook?.Invoke(RepoOwnerStep.PolicyInfoFileWritten);
+                }
+            }
+            catch
+            {
+                GiveUpUnlessPolicyOnDiskIs(current);
+                throw;
+            }
+
+            SetLoadedPolicy(file);
+        }
+        catch (OperationCanceledException) when (entryToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw _isDisposed ? new ObjectDisposedException(DisposedObjectName) : CreatePolicySessionEndedException();
+        }
+    }
+
+    // Makes one of the two writes, after an ownership check of its own, and again after a new check for as long as the timer allows.
+    private async ValueTask WriteForPolicyAsync(Action write, RepoOwnerStep writing, RetryTimer retry, CancellationToken entryToken)
+    {
+        while (true)
+        {
+            entryToken.ThrowIfCancellationRequested();
+            ConfirmOwnershipForPolicy();
+
+            try
+            {
+                StepHook?.Invoke(writing);
+                write();
+
+                return;
+            }
+            catch (IOException)
+            {
+                if (!await retry.TryWaitAsync(entryToken).ConfigureAwait(false))
+                    throw;
+            }
+        }
+    }
+
+    private void ConfirmOwnershipForPolicy()
+    {
+        if (!ConfirmOwnership())
+            throw _isDisposed ? new ObjectDisposedException(DisposedObjectName) : CreatePolicySessionEndedException();
+    }
+
+    private static IOException CreatePolicySessionEndedException()
+    {
+        return new IOException(
+            "The instance's session ended while the backup policy was being set. The policy that the repository has is the one before or the one given, and " +
+            "the call can be made again.");
+    }
+
+    // After a write that failed: a flush can fail once the rename has been made, so what is on disk decides. If it is not what the instance knows, or
+    // cannot be read, the hold is given up, and the take that follows loads it.
+    private void GiveUpUnlessPolicyOnDiskIs(BackupPolicyFile? current)
+    {
+        // A session that has ended is loaded again by the next take in any case.
+        if (_hold is not { IsSessionEnded: false } hold)
+            return;
+
+        try
+        {
+            if (LoadPolicy(Layout.ReadInfoFile()) == current)
+                return;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or NotSupportedException)
+        {
+        }
+
+        GiveUp(hold);
+    }
+
+    /// <summary>
+    /// Reads the policy that the info file says is attached, and returns <see langword="null"/> if it says that none is. A <c>backup/policy</c> that is there
+    /// without the flag is not looked at: an attach that was interrupted leaves one.
+    /// </summary>
+    /// <exception cref="InvalidDataException">A policy is attached, and the file is missing or malformed. Trying again does not mend that.</exception>
+    /// <exception cref="NotSupportedException">A policy is attached, and its file is one that only a newer version of FulcrumFS reads.</exception>
+    /// <exception cref="IOException">The file could not be read.</exception>
+    private BackupPolicyFile? LoadPolicy(InfoFile info)
+    {
+        if (!info.IsBackupPolicyAttached)
+            return null;
+
+        BackupFileReadResult<BackupPolicyFile> result;
+
+        try
+        {
+            result = BackupPolicyFile.Parse(BackupKeyFile.Read(Layout.Backup.PolicyFile));
+        }
+        catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new InvalidDataException(
+                $"The FulcrumFS repository at '{Layout.BaseDirectory.PathDisplay}' has a backup policy, and its file " +
+                $"'{Layout.Backup.PolicyFile.PathDisplay}' is missing.",
+                ex);
+        }
+
+        if (result.File is { } file)
+            return file;
+
+        string message =
+            $"The backup policy of the FulcrumFS repository at '{Layout.BaseDirectory.PathDisplay}' cannot be read from " +
+            $"'{Layout.Backup.PolicyFile.PathDisplay}': {result.Problem}";
+
+        throw result.Status is BackupFileReadStatus.NotSupported ? new NotSupportedException(message) : new InvalidDataException(message);
+    }
+
+    // Step 7 of a session start (the plan's 5.5): loads the policy again from disk, and removes what targets that it does not name have left.
+    //
+    // The take has read the policy once before it wrote its session ID, to refuse a repository whose policy it cannot read before it changes anything. That is
+    // not the reading that counts: an instance that had lost the lock without knowing it could still write between its last ownership check and the write
+    // of this session's ID. From that write on its checks fail, so the policy is read again here.
+    //
+    // It is set under the exclusive hold of the policy lock, so that no commit that removes reads whether a policy is attached across the change. The
+    // commits that hold the lock stop at their next group, since their session has ended, so the wait is short. A hold that is not had within the usual access
+    // wait fails the take as a volume that is away does: the instance has no session, and the next operation makes the take again. Without a policy before
+    // or after there is no change to keep a commit from, and nothing is held.
+    private async ValueTask ReloadPolicyAsync(Hold hold, CancellationToken cancellationToken)
+    {
+        var loaded = LoadPolicy(Layout.ReadInfoFile());
+
+        if (loaded is null && _backupPolicy is null)
+            return;
+
+        using (var policyHold = await PolicyLock.TryEnterWriteGuardAsync(PolicyLockWait, cancellationToken).ConfigureAwait(false))
+        {
+            if (!policyHold.IsEntered)
+            {
+                throw new IOException(
+                    "The session could not be started: a commit that removes its deleted files kept the backup policy from being loaded for longer than the " +
+                    "access wait.");
+            }
+
+            SetLoadedPolicy(loaded);
+        }
+
+        if (loaded is null)
+            return;
+
+        // ACTS BY PATH, so it follows a check of its own, against the hold of this take, which is not the instance's yet.
+        if (!ConfirmOwnership(hold))
+            throw new IOException("The repository lock was lost while the session was being started.");
+
+        // What cannot be deleted now is found again by the next session start, and by the call that adds a target.
+        RemoveTargetLeftovers(loaded.Policy, isRequired: false);
+    }
+
+    // Removes the cursors and base files of the targets that a policy does not name, or all of them if there is none, and the temporary files beside them.
+    // A name that is not one of a target is left alone.
+    //
+    // SEAM (the plan's 9.1 and 5.5 step 7, slices P7 and P9): a leftover names a chain that gets no more backups. Whoever builds the closing of a chain
+    // reads the chain's ID from it before it is deleted, and closes the chain in step 8 of the next run, or in the call. Until a target can be removed there
+    // is no leftover but one that something outside the library put there.
+    private void RemoveTargetLeftovers(BackupPolicy? policy, bool isRequired)
+    {
+        var directory = Layout.Backup.TargetsDirectory;
+
+        try
+        {
+            if (!directory.Exists)
+                return;
+
+            foreach (var file in directory.GetChildFiles().ToList())
+            {
+                if (!BackupDirectory.TryParseTargetFileName(BackupDirectory.TrimTemporaryExtension(file.Name), out string? targetId, out _) ||
+                    policy?.Targets.Any(t => t.Id == targetId) is true)
+                {
+                    continue;
+                }
+
+                file.Delete();
+            }
+
+            // Not flushed (see DurableIO): what the call writes after this is flushed, and a power loss that undoes a deletion undoes that as well.
+        }
+        catch (IOException) when (!isRequired)
+        {
+        }
+    }
+
+    // Creates the directories of the backup if they are not there, and flushes them. backup/seq is not made here: a repository that has never sealed a change
+    // set has none, and one that has keeps its own (the plan's 9.2).
+    private void CreateBackupDirectories()
+    {
+        var backup = Layout.Backup;
+
+        backup.ChangesDirectory.Create();
+        backup.TargetsDirectory.Create();
+
+        DurableIO.FlushDirectory(backup.ChangesDirectory);
+        DurableIO.FlushDirectory(backup.TargetsDirectory);
+        DurableIO.FlushDirectory(backup.Directory);
+        DurableIO.FlushDirectory(Layout.BaseDirectory);
+    }
+}

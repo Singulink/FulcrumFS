@@ -93,6 +93,15 @@ internal sealed class BackupDirectory
     }
 
     /// <summary>
+    /// Returns the name of the file that a temporary file is written for (see <see cref="GetTemporaryFile"/>), or the name itself if it is not that of a
+    /// temporary file.
+    /// </summary>
+    public static ReadOnlySpan<char> TrimTemporaryExtension(ReadOnlySpan<char> fileName)
+    {
+        return fileName.EndsWith(TemporaryExtension) ? fileName[..^TemporaryExtension.Length] : fileName;
+    }
+
+    /// <summary>
     /// Returns <see langword="true"/> if the name is exactly one that <see cref="GetNewTemporaryChangeSetFile"/> gives.
     /// </summary>
     public static bool IsTemporaryChangeSetName(ReadOnlySpan<char> fileName)

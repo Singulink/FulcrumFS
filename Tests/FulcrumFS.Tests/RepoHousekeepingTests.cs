@@ -1064,8 +1064,7 @@ public sealed class RepoHousekeepingTests
         var owners = new RepoOwnerTestHarness();
         await owners.CreateRepositoryAsync();
 
-        // All that an owner knows of a policy: the info file says that one is attached.
-        owners.Layout.ReadInfoFile().WithBackupPolicyAttached(true).Write(owners.BaseDirectory);
+        owners.AttachPolicyOnDisk();
 
         await using var owner = owners.NewOwner();
         await owner.OpenAsync(create: false);

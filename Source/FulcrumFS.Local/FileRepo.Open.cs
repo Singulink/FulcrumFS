@@ -32,7 +32,8 @@ public sealed partial class FileRepo
     /// <exception cref="TimeoutException">No attempt to take the repository's lock finished in time.</exception>
     /// <exception cref="NotSupportedException">The repository has a format that this library cannot own, or the directory is a backup chain of a
     /// repository.</exception>
-    /// <exception cref="InvalidDataException">The repository's info file is malformed.</exception>
+    /// <exception cref="InvalidDataException">The repository's info file is malformed, or the repository has a backup policy whose file is missing or
+    /// malformed.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
     public Task EnsureCreatedAsync(CancellationToken cancellationToken = default)
@@ -73,7 +74,8 @@ public sealed partial class FileRepo
     /// <exception cref="TimeoutException">No attempt to take the repository's lock finished in time.</exception>
     /// <exception cref="NotSupportedException">The repository has a format that this library cannot own, or that a read-only instance does not read,
     /// such as format version 1, or the directory is a backup chain of a repository.</exception>
-    /// <exception cref="InvalidDataException">The repository's info file is malformed.</exception>
+    /// <exception cref="InvalidDataException">The repository's info file is malformed, or the repository has a backup policy whose file is missing or
+    /// malformed.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
     public Task EnsureInitializedAsync(CancellationToken cancellationToken = default) => OpenRepositoryAsync(create: false, cancellationToken);

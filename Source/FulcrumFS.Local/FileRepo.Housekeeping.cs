@@ -5,8 +5,6 @@ namespace FulcrumFS;
 /// </content>
 public sealed partial class FileRepo
 {
-    // SEAM (the plan's phase 3): BackupPolicy, WaitForTargetsAsync, SetBackupPolicyAsync, RemoveBackupPolicyAsync and StartNewBackupChainAsync go here.
-
     /// <summary>
     /// Gets the result of the last housekeeping run of this instance, scheduled or called, or <see langword="null"/> if it has made none.
     /// </summary>

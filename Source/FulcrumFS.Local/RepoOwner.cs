@@ -62,6 +62,39 @@ internal enum RepoOwnerStep
     LockGivenUp,
 
     /// <summary>
+    /// A call that sets the backup policy holds runs off, and has not made its first ownership check or changed anything yet.
+    /// </summary>
+    PolicyChangeEntered,
+
+    /// <summary>
+    /// A call that sets the backup policy has removed the leftovers of targets and created the directories of the backup, and has not asked for the policy lock
+    /// yet.
+    /// </summary>
+    PolicyDirectoriesReady,
+
+    /// <summary>
+    /// A call that sets the backup policy holds the policy lock, has just confirmed ownership, and is about to write <c>backup/policy</c>. An
+    /// <see cref="IOException"/> thrown from the hook is taken for a write that failed and left the file as it was, which is tried again.
+    /// </summary>
+    PolicyFileWriting,
+
+    /// <summary>
+    /// A call that sets the backup policy has written and flushed <c>backup/policy</c>. An attach has not written the info file yet.
+    /// </summary>
+    PolicyFileWritten,
+
+    /// <summary>
+    /// An attach has just confirmed ownership and is about to write the info file. An <see cref="IOException"/> thrown from the hook is taken for a write
+    /// that failed and left the file as it was, which is tried again.
+    /// </summary>
+    PolicyInfoFileWriting,
+
+    /// <summary>
+    /// An attach has written and flushed the info file, and the instance does not know of the policy yet.
+    /// </summary>
+    PolicyInfoFileWritten,
+
+    /// <summary>
     /// A dispose has marked the instance as disposed and has not cancelled the instance's lifetime yet.
     /// </summary>
     DisposeMarked,
@@ -117,8 +150,8 @@ internal enum RepoOwnerStep
 /// <b>Locks.</b> One short lock guards the owner's state and another the queue of notices; neither is held across I/O, a wait or a call out. No lock
 /// is held across an ownership check, so giving the lock up never waits for a check that a volume does not answer. The journal lock is the
 /// journal's own and a leaf. The owner holds a file's lock only inside the removal of that file's group. The lock between a removal at commit and
-/// an attach (<see cref="PolicyLock"/>) is held by the commits that remove, around their tries of files' locks, and never by the owner itself.
-/// </para>
+/// an attach (<see cref="PolicyLock"/>, where the order of the locks around it is stated) is held by the commits that remove, around their tries of
+/// files' locks, and by the owner for the writes of a policy and for its loading at a session start.</para>
 /// </remarks>
 internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
 {
@@ -199,9 +232,6 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     private int _runDue;
     private RepoSessionStart? _lastSessionStart;
     private int _droppedNotices;
-
-    // Whether a backup policy is attached, as the last session start read it from the info file.
-    private volatile bool _hasBackupPolicy;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="RepoOwner"/> class. Nothing is read or opened: the first operation takes the lock.
@@ -298,11 +328,23 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     /// deletions for a run (see <see cref="RepoTransaction"/>). Holding it in write mode therefore means that no commit is removing and that none
     /// starts to until it is released.</para>
     /// <para>
-    /// SEAM (the plan's 9.1 and 5.5 step 7, phase 3): an attach holds it in write mode only for its two writes, the policy file and the info file,
-    /// after it has waited for a run's steps and never while it waits, and one that cannot enter it within the usual access wait throws a
-    /// <see cref="TimeoutException"/> having changed nothing. A session start that reads the policy from the info file again holds it in write
-    /// mode around that read (see <c>ReloadPolicy</c>). Because commits are preferred, a writer can be kept waiting while commits keep
-    /// overlapping, so both enter with a time limit. Nothing holds it in write mode yet but the tests.</para>
+    /// Two things enter it in write mode, there is never more than one of them at a time, and both give up after the usual access wait, because commits
+    /// that keep overlapping can keep a writer waiting. A call that sets the policy (see <see cref="SetBackupPolicyAsync"/>) holds it for the writes of the
+    /// policy file and the info file, and throws a <see cref="TimeoutException"/>, with the policy as it was, if it cannot enter. A session start holds it
+    /// to set the policy that it has loaded, and fails if it cannot enter: the take is made again.</para>
+    /// <para>
+    /// <b>THE ORDER OF THE LOCKS.</b> Outermost first:</para>
+    /// <list type="number">
+    /// <item>the entry of a run (<see cref="TryEnterRun"/>), for a call that sets the policy; the take, for a session start, which has waited for the
+    /// run to return before it gets here;</item>
+    /// <item>this lock: in write mode for those two, in read mode for a commit that removes, which holds nothing else when it enters;</item>
+    /// <item>the lock of a file (<see cref="FileLocks"/>), which only a commit takes in here, and which it only tries;</item>
+    /// <item>the short locks of the owner's state and of the journal, inside which nothing is waited for.</item>
+    /// </list>
+    /// <para>
+    /// <b>Whoever holds this lock never waits for anything above it:</b> not for a run, not for a take, and not for a file's lock. So a commit never waits
+    /// for a run on account of an attach, which has the entry before it asks for this lock, and the three cannot wait for each other in a circle. The steps
+    /// of a run never enter it. An ownership check may be made while it is held: a check that fails gives the hold up, which waits for nothing.</para>
     /// <para>
     /// Time limits are measured with the system clock, as every access wait is.</para>
     /// </remarks>

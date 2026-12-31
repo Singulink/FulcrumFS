@@ -14,9 +14,6 @@ internal sealed partial class RepoTransaction
     // How old the last confirmation of ownership may be for the removal of the next group to go on it, as a run's steps have it.
     private static readonly TimeSpan RemovalRecheckInterval = TimeSpan.FromSeconds(1);
 
-    // The longest time limit that the policy lock takes.
-    private static readonly TimeSpan MaxPolicyLockWait = TimeSpan.FromMilliseconds(int.MaxValue);
-
     // Removal at commit (the plan's 5.4): a commit that stands, under AtCommit and while no backup policy is attached, carries out the deletions
     // that its journal transaction still holds in memory, with the run's deletion step. It is made once the commit's own work is done: the
     // transaction's lock has been released and the transaction freed for its next batch, and what is queued and the commit's own event have not
@@ -73,8 +70,7 @@ internal sealed partial class RepoTransaction
         try
         {
             // The wait ends with the instance: a dispose is not the caller's cancellation, which the commit no longer observes here.
-            var wait = _owner.AccessWait < MaxPolicyLockWait ? _owner.AccessWait : MaxPolicyLockWait;
-            using var policyHold = await _owner.PolicyLock.TryEnterReadGuardAsync(wait, _owner.LifetimeToken).ConfigureAwait(false);
+            using var policyHold = await _owner.PolicyLock.TryEnterReadGuardAsync(_owner.PolicyLockWait, _owner.LifetimeToken).ConfigureAwait(false);
 
             // An attach held the lock for longer than the usual access wait: the commit does not wait longer, and leaves its deletions for a run.
             if (!policyHold.IsEntered)

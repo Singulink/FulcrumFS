@@ -823,13 +823,13 @@ public sealed class RepoHousekeepingRemovalRuleTests
 
     private static Task<FileRepoRunResult> CallAsync(RepoHousekeepingTestHarness h) => h.Run.RunAsync().WaitAsync(Timeout);
 
-    // A repository with a backup policy attached, as far as an owner knows one: the info file says so.
+    // A repository with a backup policy attached.
     private static async Task<RepoHousekeepingTestHarness> CreateUnderPolicyAsync(DeletedFileRemoval removalRule)
     {
         var owners = new RepoOwnerTestHarness();
         await owners.CreateRepositoryAsync();
 
-        owners.Layout.ReadInfoFile().WithBackupPolicyAttached(true).Write(owners.BaseDirectory);
+        owners.AttachPolicyOnDisk();
 
         var owner = owners.NewOwner(removalRule: removalRule);
         await owner.OpenAsync(create: false);

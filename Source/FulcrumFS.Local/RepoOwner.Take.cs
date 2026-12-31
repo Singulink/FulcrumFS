@@ -69,9 +69,11 @@ internal sealed partial class RepoOwner
     /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
     /// <exception cref="DirectoryNotFoundException">The base directory is not a repository. It is thrown only as the inner exception of a
     /// <see cref="TimeoutException"/>, because a volume that is away looks the same.</exception>
-    /// <exception cref="NotSupportedException">The repository cannot be owned by this library (see <see cref="RepoLayout.ReadInfoFile"/>), or is of
-    /// format version 1 or 2 and <see cref="RepoOwnerOptions.AllowUpgrade"/> is not set.</exception>
-    /// <exception cref="InvalidDataException">The info file is malformed.</exception>
+    /// <exception cref="NotSupportedException">The repository cannot be owned by this library (see <see cref="RepoLayout.ReadInfoFile"/>), or its backup
+    /// policy can only be read by a newer version of it, or it is of format version 1 or 2 and <see cref="RepoOwnerOptions.AllowUpgrade"/> is not set.
+    /// </exception>
+    /// <exception cref="InvalidDataException">The info file is malformed, or the repository has a backup policy whose file is missing or malformed.
+    /// </exception>
     public ValueTask EnsureLockAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -163,9 +165,11 @@ internal sealed partial class RepoOwner
     /// <exception cref="IOException">Another instance held the repository lock, or another I/O error occurred, at the last take that finished within
     /// the usual access wait.</exception>
     /// <exception cref="TimeoutException">No take finished within the usual access wait.</exception>
-    /// <exception cref="NotSupportedException">The repository cannot be owned by this library (see <see cref="RepoLayout.ReadInfoFile"/>), or is of
-    /// format version 1 or 2 and <see cref="RepoOwnerOptions.AllowUpgrade"/> is not set. Thrown at once.</exception>
-    /// <exception cref="InvalidDataException">The info file is malformed. Thrown at once.</exception>
+    /// <exception cref="NotSupportedException">The repository cannot be owned by this library (see <see cref="RepoLayout.ReadInfoFile"/>), or its backup
+    /// policy can only be read by a newer version of it, or it is of format version 1 or 2 and <see cref="RepoOwnerOptions.AllowUpgrade"/> is not set.
+    /// Thrown at once.</exception>
+    /// <exception cref="InvalidDataException">The info file is malformed, or the repository has a backup policy whose file is missing or malformed. Thrown at
+    /// once.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled while the caller waited.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
     public async Task OpenAsync(bool create, CancellationToken cancellationToken = default)
@@ -461,6 +465,10 @@ internal sealed partial class RepoOwner
             var info = Layout.ReadInfoFile();
             Layout.VerifyDirectories();
 
+            // A repository whose backup policy cannot be read is refused here, before its session file or its journal is touched. What the session goes by
+            // is what the start reads in its seventh step.
+            LoadPolicy(info);
+
             session = SessionFile.Open(Layout.BaseDirectory);
 
             long began = _time.GetTimestamp();
@@ -585,8 +593,8 @@ internal sealed partial class RepoOwner
             StepHook?.Invoke(RepoOwnerStep.JournalSessionStarted);
             cancellationToken.ThrowIfCancellationRequested();
 
-            // 7. Load the policy again from disk.
-            ReloadPolicy(info);
+            // 7. Load the policy again from disk, and remove what targets that it does not name have left.
+            await ReloadPolicyAsync(hold, cancellationToken).ConfigureAwait(false);
 
             // 8. Delete what can be deleted in the working directory, skipping what the operations of this instance still use, until the time for
             //    deleting is up. Never required to succeed: what is left, the groups that were moved and not deleted among it, is a run's.
@@ -621,22 +629,6 @@ internal sealed partial class RepoOwner
         // 9. Note in memory that the start has finished. The session has started, under the ID written at step 2.
         Volatile.Write(ref _sessionCount, number);
     }
-
-    // SEAM (the plan's 5.5 step 7, 5.4 and 9.1): the reload of the backup policy at a session start.
-    //
-    // Once a policy can be attached, this is made under the exclusive hold of the lock between a removal at commit and an attach (PolicyLock), so
-    // that no commit reads whether a policy is attached across the change: a commit that removes holds that lock in read mode from the moment it
-    // reads the flag until it has stopped removing. The lock prefers commits, so this reload waits for the commits that are removing and must
-    // enter with a time limit: what it does when the limit passes is the phase's to decide.
-    //
-    // Phase 1 has no policy to reload and nothing takes the lock exclusively, so nothing is held: the flag is read from the info file that this take
-    // read under the repository lock. Whoever builds the policy also reads backup/policy here, refuses the repository if the info file says that a
-    // policy is attached and the policy cannot be read, and forgets the last run number.
-    private void ReloadPolicy(InfoFile info) => _hasBackupPolicy = info.IsBackupPolicyAttached;
-
-    // SEAM (the plan's 9.1, phase 3): what an attach and a detach call once their writes are made, inside their exclusive hold of the policy
-    // lock. MUST BE CALLED WITH THE POLICY LOCK HELD IN WRITE MODE. Until the attach is built only the tests call it.
-    internal void SetBackupPolicyAttached(bool isAttached) => _hasBackupPolicy = isAttached;
 
     // Writes and flushes a fresh session ID and returns it. Nothing of it is remembered if the write fails: the take fails, and the next one
     // writes another.

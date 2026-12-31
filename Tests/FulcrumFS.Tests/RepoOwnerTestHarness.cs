@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Security.Cryptography;
+using FulcrumFS.Backup;
 using FulcrumFS.Journal;
 
 namespace FulcrumFS;
@@ -14,6 +15,9 @@ internal sealed class RepoOwnerTestHarness
 
     // Long enough that no wait of a test that passes ever runs out.
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+
+    // A backup policy for the tests that need the repository to have one, whatever it says.
+    public static readonly BackupPolicy Policy = new(TimeSpan.FromDays(30), "local") { TimeValidation = BackupTimeValidation.SystemClock };
 
     private static readonly IAbsoluteDirectoryPath _appDir = DirectoryPath.GetAppBase();
 
@@ -56,7 +60,8 @@ internal sealed class RepoOwnerTestHarness
     public RepoOwner NewOwner(
         IAbsoluteDirectoryPath? baseDirectory = null, TimeSpan? accessWait = null, TimeSpan? sessionStartCleanupWait = null,
         TimeSpan? takeRetryDelay = null, long minimumFreeSpace = 0, JournalEngineOptions? journal = null, DeletedFileRemoval? removalRule = null,
-        IIndeterminateFileResolver? resolver = null, HousekeepingSchedule? schedule = null, bool allowUpgrade = false)
+        IIndeterminateFileResolver? resolver = null, HousekeepingSchedule? schedule = null, bool allowUpgrade = false,
+        FileRepoBackupServices? backupServices = null)
     {
         var options = new RepoOwnerOptions
         {
@@ -71,6 +76,7 @@ internal sealed class RepoOwnerTestHarness
             MinimumFreeSpace = minimumFreeSpace,
             Journal = journal,
             AllowUpgrade = allowUpgrade,
+            BackupServices = backupServices,
         };
 
         return new RepoOwner(baseDirectory ?? BaseDirectory, Time, options);
@@ -108,6 +114,14 @@ internal sealed class RepoOwnerTestHarness
     {
         await using var creator = NewOwner();
         await creator.OpenAsync(create: true);
+    }
+
+    // Gives the repository, which no instance has open, a backup policy as an attach leaves one, but for the directories of the backup.
+    public void AttachPolicyOnDisk(BackupPolicy? policy = null)
+    {
+        Layout.Backup.Directory.Create();
+        BackupKeyFile.Write(Layout.Backup.PolicyFile, new BackupPolicyFile(policy ?? Policy).GetContent());
+        Layout.ReadInfoFile().WithBackupPolicyAttached(true).Write(BaseDirectory);
     }
 
     public async Task<RepoOwner> OpenNewOwnerAsync(bool create = true)

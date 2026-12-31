@@ -23,7 +23,8 @@ namespace FulcrumFS;
 /// <see cref="HealthCheckInterval"/>, <see cref="MaxAccessWaitOrRetryTime"/>, <see cref="MaxDatabaseCommitTime"/>, <see cref="MaxTransactionIdleTime"/>
 /// and <see cref="MinimumFreeSpace"/> can be bound from a configuration section. <see cref="DeletedFileRemoval"/>, <see cref="Housekeeping"/>,
 /// <see cref="IsDefiniteDatabaseCommitFailure"/> and <see cref="IndeterminateFileResolver"/> hold a delegate, a service or a choice among shapes, and are
-/// set in code: a configuration binder does not set them. A host that wants the housekeeping interval or the delay of the removal of deleted files in its
+/// set in code: a configuration binder does not set them, and it does not set the <see cref="BackupServices"/>, which
+/// <see cref="UseBackupServices"/> sets. A host that wants the housekeeping interval or the delay of the removal of deleted files in its
 /// configuration reads the value itself, for example
 /// <c>o.Housekeeping = HousekeepingSchedule.Every(configuration.GetValue&lt;TimeSpan&gt;("Files:HousekeepingInterval"))</c>.</para>
 /// <para>
@@ -43,8 +44,9 @@ public sealed class FileRepoOptions
     /// </summary>
     private const DeleteMode NoDeleteMode = (DeleteMode)int.MinValue;
 
-    // A field, and not a property with a private setter, which a configuration binder that is told to bind non-public properties would set.
+    // Fields, and not properties with a private setter, which a configuration binder that is told to bind non-public properties would set.
     private bool _isFrozen;
+    private FileRepoBackupServices? _backupServices;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="FileRepoOptions"/> class, with none of the required options set.
@@ -222,8 +224,8 @@ public sealed class FileRepoOptions
     } = FileIdMode.Secure;
 
     /// <summary>
-    /// Gets or sets what removes a file from the repository once its deletion has committed, or <see langword="null"/> while it is not set. Must be set
-    /// unless <see cref="ReadOnly"/> is set: there is no default.
+    /// Gets or sets what removes a file from the repository once its deletion has committed, while the repository has no backup policy, or
+    /// <see langword="null"/> while it is not set. Must be set unless <see cref="ReadOnly"/> is set: there is no default.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -467,6 +469,37 @@ public sealed class FileRepoOptions
     }
 
     /// <summary>
+    /// Gets the backup services of the repository instance, or <see langword="null"/> if it has none. Default is <see langword="null"/>.
+    /// </summary>
+    /// <remarks>
+    /// They are set by <see cref="UseBackupServices"/>, in code; a configuration binder does not set them.
+    /// </remarks>
+    public FileRepoBackupServices? BackupServices => _backupServices;
+
+    /// <summary>
+    /// Sets the services that the instance uses for a repository that has a backup policy (see <see cref="FileRepo.SetBackupPolicyAsync"/>), in the place of
+    /// those that an earlier call set.
+    /// </summary>
+    /// <param name="targetProvider">What provides the targets that the policy names. <see cref="BackupTargetProvider"/> creates one from a delegate or from
+    /// a fixed set of targets.</param>
+    /// <param name="timeSource">What the system clock is checked against. A policy with <see cref="BackupTimeValidation.ReferenceSource"/>, which is the
+    /// default, needs one: without it the policy is refused.</param>
+    /// <remarks>
+    /// Setting the services attaches no policy and changes nothing for a repository that has none. An instance without them opens a repository that has a
+    /// policy, but its housekeeping runs back nothing up and remove no deleted file. The services are the application's: the instance does not dispose them,
+    /// and calls them in the background as well. A read-only instance does not use them.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="targetProvider"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">The options are in use by a repository.</exception>
+    public void UseBackupServices(IBackupTargetProvider targetProvider, IReferenceTimeSource? timeSource = null)
+    {
+        ArgumentNullException.ThrowIfNull(targetProvider);
+        EnsureNotFrozen();
+
+        _backupServices = new FileRepoBackupServices(targetProvider, timeSource);
+    }
+
+    /// <summary>
     /// Gets or sets the delete mode of earlier versions of FulcrumFS, which is no longer supported: it is replaced by <see cref="DeletedFileRemoval"/>, and
     /// setting it throws a <see cref="NotSupportedException"/>.
     /// </summary>
@@ -476,9 +509,8 @@ public sealed class FileRepoOptions
     /// because a configuration binder writes back what it read for a key that is missing.
     /// </remarks>
     /// <exception cref="NotSupportedException">The value is not the one the getter returns.</exception>
-    // SEAM (the plan's phase 3): once a backup policy is public, this text and the summary of DeletedFileRemoval say that the setting applies while the
-    // repository has no backup policy.
-    [Obsolete("Replaced by DeletedFileRemoval, which no longer applies to variants. Setting this property throws a NotSupportedException.")]
+    [Obsolete(
+        "Replaced by DeletedFileRemoval, which no longer applies to variants or under a backup policy. Setting this property throws a NotSupportedException.")]
     [EditorBrowsable(EditorBrowsableState.Never)]
     public DeleteMode DeleteMode {
         get => NoDeleteMode;
@@ -580,8 +612,8 @@ public sealed class FileRepoOptions
 
     /// <summary>
     /// Returns the settings of the owner of the repository that the options give: the removal rule, the schedule, the access wait, the health check
-    /// interval, the resolver, the floor of free space and the settings of the journal (see <see cref="ToJournalEngineOptions"/>), with the upgrade of a
-    /// repository of format version 1 or 2 allowed. The settings that no option gives keep their defaults.
+    /// interval, the resolver, the backup services, the floor of free space and the settings of the journal (see <see cref="ToJournalEngineOptions"/>), with
+    /// the upgrade of a repository of format version 1 or 2 allowed. The settings that no option gives keep their defaults.
     /// </summary>
     /// <remarks>
     /// The upgrade is allowed because both values that <see cref="MinimumFormatVersion"/> takes ask for format version 3 or later, so the host has said that
@@ -599,6 +631,7 @@ public sealed class FileRepoOptions
             HealthCheckInterval = HealthCheckInterval,
             Journal = ToJournalEngineOptions(),
             IndeterminateFileResolver = IndeterminateFileResolver,
+            BackupServices = BackupServices,
             MinimumFreeSpace = MinimumFreeSpace,
             AllowUpgrade = true,
         };

@@ -37,8 +37,9 @@ public sealed partial class FileRepo
     /// Every member that writes, or that is the owner's, throws an <see cref="InvalidOperationException"/> on the instance, or returns a task that fails
     /// with one, before it looks at anything else, a dispose included: <see cref="EnsureCreatedAsync(CancellationToken)"/>,
     /// <see cref="BeginTransactionAsync"/>, the variant operations, <see cref="GetOrAddVariantAsync(FileId, string, IFileProcessingPipelineSelector,
-    /// CancellationToken)"/> included even where every variant exists, <see cref="DeleteVariantsAsync"/> and
-    /// <see cref="RunHousekeepingAsync(CancellationToken)"/>. <see cref="CorruptionDetected"/> is the one event that the instance raises, for damage
+    /// CancellationToken)"/> included even where every variant exists, <see cref="DeleteVariantsAsync"/>,
+    /// <see cref="RunHousekeepingAsync(CancellationToken)"/>, <see cref="BackupPolicy"/> and <see cref="SetBackupPolicyAsync"/>.
+    /// <see cref="CorruptionDetected"/> is the one event that the instance raises, for damage
     /// that a fetch or an open of a file found, at the end of that call; what a handler throws comes out of the call, unless the call fails, and is then
     /// dropped. Disposing the instance gives nothing up, since it holds nothing.</para>
     /// <para>

@@ -738,6 +738,10 @@ public sealed class FileRepoOptionsTests
         options.IsDefiniteDatabaseCommitFailure.ShouldBeNull();
         options.IndeterminateFileResolver.ShouldBeNull();
 
+        // The backup services have no setter, and a method sets them: whatever is under their name is ignored.
+        configuration = Configuration(new() { ["Repo:BackupServices:TargetProvider"] = "MyProvider" });
+        configuration.GetSection("Repo").Get<FileRepoOptions>().ShouldNotBeNull().BackupServices.ShouldBeNull();
+
         // A section under the schedule, which has a value, binds nothing into it.
         configuration = Configuration(new() { ["Repo:Housekeeping:Interval"] = "00:05:00" });
         configuration.GetSection("Repo").Get<FileRepoOptions>().ShouldNotBeNull().Housekeeping.Interval.ShouldBe(TimeSpan.FromMinutes(15));

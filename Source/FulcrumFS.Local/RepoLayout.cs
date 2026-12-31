@@ -232,7 +232,8 @@ internal sealed class RepoLayout
     /// version is not interpreted beyond its versions, and an owner has to know whether a backup policy is attached.</item>
     /// </list>
     /// <para>
-    /// Whether a policy that the info file says is attached can be read from <c>backup/policy</c> is not checked: nothing reads a policy yet.</para>
+    /// Whether a policy that the info file says is attached can be read from <c>backup/policy</c> is not checked here: the owner reads it once it has read
+    /// this file (see <see cref="RepoOwner"/>).</para>
     /// </remarks>
     public InfoFile ReadInfoFile()
     {

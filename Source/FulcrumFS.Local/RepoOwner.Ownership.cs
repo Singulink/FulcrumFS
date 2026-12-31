@@ -6,13 +6,6 @@ namespace FulcrumFS;
 internal sealed partial class RepoOwner
 {
     /// <summary>
-    /// Gets a value indicating whether a backup policy is attached to the repository, as the last session start read it from the info file. A
-    /// run reads it, and so does a commit under <see cref="DeletedFileRemoval.AtCommit"/>, which removes its own deletions only while none is attached
-    /// and reads this only while it holds <see cref="PolicyLock"/> in read mode. The rest of a commit is the same with or without a policy.
-    /// </summary>
-    public bool HasBackupPolicy => _hasBackupPolicy;
-
-    /// <summary>
     /// Confirms that the instance still owns the repository: that its handle on the lock file still works, and that the session ID that the path of
     /// the session file leads to is the one it wrote when it took the lock.
     /// </summary>

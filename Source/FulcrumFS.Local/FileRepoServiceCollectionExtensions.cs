@@ -31,8 +31,9 @@ public static class FileRepoServiceCollectionExtensions
     /// <para>
     /// <see cref="FileRepoOptions.DeletedFileRemoval"/>, <see cref="FileRepoOptions.Housekeeping"/>,
     /// <see cref="FileRepoOptions.IsDefiniteDatabaseCommitFailure"/> and <see cref="FileRepoOptions.IndeterminateFileResolver"/> are set in code, in
-    /// <paramref name="configure"/> or in a <c>Configure</c> of the options system: a configuration binder does not set them. A resolver that needs services
-    /// of the application is set in a <c>Configure</c> that takes them, and opens its own scope for each call.</para>
+    /// <paramref name="configure"/> or in a <c>Configure</c> of the options system, and so are the backup services (see
+    /// <see cref="FileRepoOptions.UseBackupServices"/>): a configuration binder does not set them. A resolver or a provider of backup targets that needs
+    /// services of the application is set in a <c>Configure</c> that takes them, and opens its own scope for each call.</para>
     /// <para>
     /// A service that is already registered is kept, so calling this again only adds <paramref name="configure"/>. The repository is not opened: its first
     /// operation opens it, or the application calls <see cref="FileRepo.EnsureCreatedAsync(CancellationToken)"/> or

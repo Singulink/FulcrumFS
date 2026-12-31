@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using FulcrumFS.Backup;
 using FulcrumFS.Journal;
 
 namespace FulcrumFS;
@@ -340,7 +341,7 @@ public sealed class RepoTransactionRemovalAtCommitTests
 
             SpinWait.SpinUntil(() => h.Owner.PolicyLock.WaitingReadCount is 1, _timeout).ShouldBeTrue();
 
-            h.Owner.SetBackupPolicyAttached(true);
+            h.Owner.SetLoadedPolicy(new BackupPolicyFile(RepoOwnerTestHarness.Policy));
         }
 
         (await commit.WaitAsync(_timeout)).Outcome.ShouldBe(JournalCommitOutcome.Committed);
