@@ -57,8 +57,9 @@ public enum RepoCorruptionKind
     DamagedJournalFile = 6,
 
     /// <summary>
-    /// A file that was added and not deleted has nothing in the repository: its main file and its variants are gone. The backup of the repository found it, and
-    /// goes on without the file. What a chain of backups already holds of it stays there.
+    /// A file has no main file in the repository, although it was added and not deleted, or was deleted and is still needed for a backup. Nothing else may be
+    /// left of it either; <see cref="RepoCorruptionInfo.Message"/> says which. The backup of the repository found it, and goes on without the file. What a chain of
+    /// backups already holds of it stays there.
     /// </summary>
     MissingFile = 7,
 }

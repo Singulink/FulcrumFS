@@ -30,10 +30,17 @@ internal enum RepoGroupDamageKind : byte
     DuplicateEntry,
 
     /// <summary>
-    /// The group of a file that is not deleted is in neither the files directory nor the retained directory. Only the work on a backup target finds it, which
-    /// goes by what a change set says of the file. The public kind <see cref="RepoCorruptionKind.MissingFile"/>.
+    /// The group of a file is in neither the files directory nor the retained directory, and the file is not deleted, or is deleted and its backup still needed
+    /// it. Only the work on a backup target finds it, which goes by what a change set says of the file. The public kind
+    /// <see cref="RepoCorruptionKind.MissingFile"/>.
     /// </summary>
     MissingGroup,
+
+    /// <summary>
+    /// The group of a file is there and has no main file. Only the work on a backup target reports it: to a reader the file does not exist. The public kind
+    /// <see cref="RepoCorruptionKind.MissingFile"/>.
+    /// </summary>
+    MissingMainFile,
 }
 
 /// <summary>
@@ -45,8 +52,8 @@ internal enum RepoGroupDamageKind : byte
 /// <param name="FileId">The ID of the file whose group holds it.</param>
 /// <param name="VariantId">The variant whose slot holds it; <see langword="null"/> for the main file, and for a malformed alias whose name gives no
 /// variant.</param>
-/// <param name="EntryName">The name of the entry in the group: the alias, or the first of two entries in ordinal order. Empty for a group that is
-/// missing.</param>
+/// <param name="EntryName">The name of the entry in the group: the alias, or the first of two entries in ordinal order. Empty for a group or a main file that
+/// is missing.</param>
 /// <param name="OtherEntryName">For two entries, the second in ordinal order; <see langword="null"/> otherwise.</param>
 /// <param name="SourceVariantId">For a dangling alias, the variant whose data file it names, or <see langword="null"/> for the main file.</param>
 /// <param name="SourceExtension">For a dangling alias, the extension of the data file it names, with its dot, or empty; <see langword="null"/>
@@ -73,7 +80,8 @@ internal readonly record struct RepoGroupDamage(
             $"File ID '{FileId}' variant '{VariantId}' is an alias whose source ({DescribeSource(SourceVariantId)}) was not found.",
         RepoGroupDamageKind.MalformedAlias => $"File ID '{FileId}' alias marker '{EntryName}' is malformed; treating as nonexistent.",
         RepoGroupDamageKind.MissingGroup =>
-            $"File ID '{FileId}' has no files in the repository, although it was added and not deleted. Its backup goes on without them.",
+            $"File ID '{FileId}' has no files in the repository, although it has to have them. The backup goes on without it.",
+        RepoGroupDamageKind.MissingMainFile => $"File ID '{FileId}' has no main file in the repository. The backup goes on without it.",
         _ => $"File ID '{FileId}' has multiple files mapping to {DescribeSlot(VariantId)}: '{EntryName}', '{OtherEntryName}'.",
     };
 
@@ -88,7 +96,7 @@ internal readonly record struct RepoGroupDamage(
             RepoGroupDamageKind.DanglingAlias => RepoCorruptionKind.DanglingAlias,
             RepoGroupDamageKind.MalformedAlias => RepoCorruptionKind.MalformedAlias,
             RepoGroupDamageKind.DuplicateEntry => RepoCorruptionKind.DuplicateVariantEntry,
-            RepoGroupDamageKind.MissingGroup => RepoCorruptionKind.MissingFile,
+            RepoGroupDamageKind.MissingGroup or RepoGroupDamageKind.MissingMainFile => RepoCorruptionKind.MissingFile,
             _ => throw new UnreachableException($"A kind of group damage that has no kind of corruption: {Kind}."),
         };
 
@@ -96,9 +104,14 @@ internal readonly record struct RepoGroupDamage(
     }
 
     /// <summary>
-    /// Returns the damage of a file that is not deleted and whose group is not in the repository.
+    /// Returns the damage of a file whose group is not in the repository and has to be.
     /// </summary>
     public static RepoGroupDamage ForMissingGroup(FileId fileId) => new(RepoGroupDamageKind.MissingGroup, fileId, null, string.Empty);
+
+    /// <summary>
+    /// Returns the damage of a file whose group has no main file.
+    /// </summary>
+    public static RepoGroupDamage ForMissingMainFile(FileId fileId) => new(RepoGroupDamageKind.MissingMainFile, fileId, null, string.Empty);
 
     /// <summary>
     /// Returns the damage that a slot holds, or <see langword="null"/> if it holds none: a slot that is

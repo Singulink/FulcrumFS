@@ -240,6 +240,94 @@ public sealed class BackupChainInterruptionTests
         await h.ShouldSucceedAsync();
     }
 
+    // The byte total counts what the chain came to hold, whichever attempt has brought it, and also where the groups are not what they were any more when the
+    // apply is gone on with: files with a record and without one, that grow, shrink and go.
+    [TestMethod]
+    public async Task ByteTotal_IsExact_WhereverAnApplyEndsAndWhateverChangesBeforeItIsGoneOnWith()
+    {
+        await using var h = await CreateAsync();
+        h.MaxBatchGroups = 2;
+        var grows = h.AddToBase(1, "$main.txt=main", "a.png=1");
+        var shrinks = h.AddToBase(2, "$main.txt=main", "a.png=" + new string('x', 100));
+        var added = File(3);
+        var addedAndHeld = h.AddToBase(4, "$main.txt=main");
+        var deleted = File(5);
+        var goes = h.AddToBase(6, "$main.txt=main");
+        var lost = File(7);
+
+        h.Seal(
+            ChangeSetLine.VariantChanged(grows, "a"),
+            ChangeSetLine.VariantChanged(shrinks, "a"),
+            ChangeSetLine.Added(added),
+            ChangeSetLine.Added(addedAndHeld),
+            ChangeSetLine.Deleted(deleted),
+            ChangeSetLine.VariantChanged(goes, "a"),
+            ChangeSetLine.Added(lost));
+
+        h.Seal(ChangeSetLine.VariantChanged(grows, "a"), ChangeSetLine.VariantChanged(added, "a"));
+
+        int calls = 0;
+        int count = int.MaxValue;
+
+        for (int end = 1; end <= count; end++)
+        {
+            string at = $"call {end}";
+            Set(10);
+            await h.MakeBaseAsync(new FakeBackupTarget(end));
+            calls = 0;
+
+            h.Fake.Calling = call =>
+            {
+                if (++calls == end)
+                    End(h, call, "crash");
+
+                return Task.CompletedTask;
+            };
+
+            await h.OpenOwnerAsync();
+            count = (await h.PassAsync()).State is BackupTargetState.UpToDate ? end : int.MaxValue;
+            h.Fake.Calling = null;
+
+            // A second end, with the groups changed again before it.
+            Set(1000);
+            int puts = end % 4;
+
+            h.Fake.Calling = call =>
+            {
+                if (call.Operation is FakeBackupOperation.Put && puts-- is 0)
+                    End(h, call, "crash");
+
+                return Task.CompletedTask;
+            };
+
+            await h.PassAsync();
+            h.Fake.Calling = null;
+            Set(3);
+            h.RemoveGroup(lost);
+            h.RemoveGroup(goes);
+            await h.ShouldSucceedAsync(because: at);
+
+            var chain = await h.ReadChainAsync();
+            long bytes = (await h.ReadInfoAsync()).Bytes;
+            bytes.ShouldBe(GroupsOf(chain).Values.Sum(Size), at);
+            (bytes - h.Base.Values.Sum(Size)).ShouldBe(ManifestOf(chain, 2).BytesChange + ManifestOf(chain, 3).BytesChange, at);
+        }
+
+        calls.ShouldBeGreaterThan(30);
+
+        void Set(int length)
+        {
+            string content = new('y', length);
+            h.SetGroup(grows, RepoGroupPlace.Files, "$main.txt=main", "a@1.png=" + content, "b.png=" + content);
+            h.SetGroup(shrinks, RepoGroupPlace.Files, "$main.txt=main", "a@1.png=" + content);
+            h.SetGroup(added, RepoGroupPlace.Files, "$main.txt=added", "a.png=" + content);
+            h.SetGroup(addedAndHeld, RepoGroupPlace.Files, "$main.txt=main", "a.png=" + content);
+            h.SetGroup(deleted, RepoGroupPlace.Retained, "$main.txt=deleted", "a.png=" + content);
+            h.SetGroup(goes, RepoGroupPlace.Files, "$main.txt=main", "a.png=" + content);
+            h.SetGroup(lost, RepoGroupPlace.Files, "$main.txt=lost", "a.png=" + content);
+        }
+    }
+
     // On the file system, where a process can end anywhere: the writer is stopped by a source file that cannot be opened, at each file in turn, and what it had
     // put stays as it is.
     [TestMethod]
@@ -441,20 +529,20 @@ public sealed class BackupChainInterruptionTests
     }
 
     [TestMethod]
-    public async Task ConflictWithTheCommitOfAnotherWriter_EndsTheApply_AndAtAManifestStopsTheTarget()
+    public async Task ConflictWithTheCommitOfAnotherWriter_EndsTheApply_AndAtAPlanOrAManifestStopsTheTarget()
     {
         await using var h = await CreateAsync();
         Arrange(h);
         var foreign = new ManifestHeader(h.Address.ChainId, new ChangeSetReference(2, Guid.NewGuid()), 2, Reference(1), Times(2));
 
-        // At a plan: nothing was copied, and the next pass replaces the plan of another change set.
+        // At a plan: the chain has another history, now and at the next run. Nothing was copied.
         await StartAsync(1, BackupChainLayout.GetPlanKey(2), RestoreTestHarness.Write(foreign, []));
-        (await h.ShouldStopAsync(BackupTargetState.Failed)).ShouldBeOfType<BackupTargetException>().Kind.ShouldBe(BackupTargetErrorKind.Conflict);
-        GroupsOf(await h.ReadChainAsync()).Keys.ShouldBe(h.Base.Keys, ignoreOrder: true);
+        (await h.ShouldStopAsync()).ShouldBeOfType<BackupTargetStoppedException>();
         h.Fake.Calling = null;
-        await h.ShouldSucceedAsync();
+        (await h.ShouldStopAsync()).ShouldBeOfType<BackupTargetStoppedException>();
+        GroupsOf(await h.ReadChainAsync()).Keys.ShouldBe(h.Base.Keys, ignoreOrder: true);
 
-        // At a manifest: the chain has another history, now and at the next run.
+        // At a manifest it is the same.
         await StartAsync(2, BackupChainLayout.GetManifestKey(2), RestoreTestHarness.Write(foreign, []));
         (await h.ShouldStopAsync()).ShouldBeOfType<BackupTargetStoppedException>();
         h.Fake.Calling = null;
@@ -487,14 +575,13 @@ public sealed class BackupChainInterruptionTests
 
     // --- The plan ---
 
-    // An apply goes on by a complete plan of its own change set and by no other.
+    // An apply goes on by a complete plan of its own change set and replaces what cannot be read. The plan of anything else stops the target (see the
+    // BackupChainCheckTests).
     [TestMethod]
     [DataRow("its own", false)]
-    [DataRow("of another change set", true)]
-    [DataRow("of another chain", true)]
     [DataRow("cut short", true)]
     [DataRow("no plan at all", true)]
-    public async Task PlanThatIsThere_IsGoneOnByOnlyIfItIsCompleteAndOfThisChangeSet(string what, bool isReplaced)
+    public async Task PlanThatIsThere_IsGoneOnByIfItIsComplete_AndReplacedIfItCannotBeRead(string what, bool isReplaced)
     {
         await using var h = await CreateAsync();
         var file = File(1);
@@ -505,19 +592,13 @@ public sealed class BackupChainInterruptionTests
         // The group is in the chain already, as an interrupted copy left it, and only the plan knows that this change set has brought it.
         h.Fake.SetObject(h.Address, BackupChainLayout.GetGroupKey(file) + "/$main.txt", "main"u8.ToArray());
 
-        var header = new ManifestHeader(
-            what is "of another chain" ? Guid.NewGuid() : h.Address.ChainId,
-            what is "of another change set" ? new ChangeSetReference(2, Guid.NewGuid()) : Reference(2),
-            2,
-            Reference(1),
-            Times(2));
-
         var stream = new MemoryStream();
 
-        using (var writer = new ManifestWriter(stream, header))
+        using (var writer = new ManifestWriter(stream, new ManifestHeader(h.Address.ChainId, Reference(2), 2, Reference(1), Times(2))))
         {
+            // The chain had nothing of the group before.
             writer.Write(ManifestLine.Added(2, file, 4));
-            writer.Complete(4);
+            writer.Complete(0);
         }
 
         byte[] plan = what switch
@@ -530,7 +611,8 @@ public sealed class BackupChainInterruptionTests
         h.Fake.SetObject(h.Address, BackupChainLayout.GetPlanKey(2), plan);
         var chain = await h.ApplyAllAsync();
 
-        // Under a plan that is discarded the group counts as an old one, which costs an orphan at most (10.3, step 2).
+        // An apply copies nothing before its plan is there as a whole, so one that cannot be read was damaged later. The group then counts as an old one, which
+        // costs an orphan at most.
         ManifestOf(chain, 2).Lines.ShouldBe(isReplaced ? [] : [ManifestLine.Added(2, file, 4)]);
         (await h.ReadInfoAsync()).Bytes.ShouldBe(isReplaced ? 0 : 4);
         BackupsOf(chain).ShouldBe(["0000000001.manifest", "0000000002.manifest"]);
@@ -753,8 +835,31 @@ public sealed class BackupChainInterruptionTests
         MarkersOf(chain).ShouldBeEmpty();
         ManifestOf(chain, 2).Lines.ShouldBe([ManifestLine.Added(2, healthy, 4)]);
 
-        RepoOwnerTestHarness.DrainNotices(h.Owner).Where(n => n.Kind is RepoOwnerNoticeKind.DamagedGroup).Select(n => n.GroupDamage!.Value).ShouldBe(
-            [RepoGroupDamage.ForMissingGroup(new FileId(added)), RepoGroupDamage.ForMissingGroup(new FileId(indeterminate))]);
+        h.DrainDamage().ShouldBe([RepoGroupDamage.ForMissingGroup(new FileId(added)), RepoGroupDamage.ForMissingGroup(new FileId(indeterminate))]);
+        h.Status.FilesLeftOut.ShouldBe(2);
+    }
+
+    // The manifest is committed by the pass that never gets to know of it, and the next one finishes by it without looking at the groups again. An attempt that did
+    // not get so far does not count twice.
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task FilesLeftOut_AreCountedOnce_WhereTheCommitOfTheManifestHasNoAnswer(bool isCarriedOut)
+    {
+        await using var h = await CreateAsync();
+        await h.MakeBaseAsync();
+        h.Seal(ChangeSetLine.Added(File(1)));
+
+        h.Fake.Fail(new(FakeBackupOperation.Commit, BackupTargetErrorKind.Unreachable)
+        {
+            Key = BackupChainLayout.GetManifestKey(2),
+            IsCarriedOut = isCarriedOut,
+        });
+
+        await h.OpenOwnerAsync();
+        await h.ShouldStopAsync(BackupTargetState.Failed);
+        await h.ShouldSucceedAsync();
+        h.Status.FilesLeftOut.ShouldBe(1);
     }
 
     [TestMethod]

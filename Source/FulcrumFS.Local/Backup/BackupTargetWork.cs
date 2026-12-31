@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 
 namespace FulcrumFS.Backup;
@@ -10,6 +11,9 @@ internal sealed class BackupTargetWork : IBackupTargetWork
 {
     private readonly RepoOwner _owner;
     private readonly TimeProvider _time;
+
+    // By chain and run, for the runs that left some out.
+    private readonly ConcurrentDictionary<(Guid ChainId, long Run), long> _filesLeftOut = [];
 
     /// <summary>
     /// Initializes a new instance of the <see cref="BackupTargetWork"/> class.
@@ -103,16 +107,45 @@ internal sealed class BackupTargetWork : IBackupTargetWork
     }
 
     /// <summary>
+    /// Notes how many files the apply of a run left out because the repository had lost them, in place of what an earlier attempt at the same run noted.
+    /// </summary>
+    internal void SetFilesLeftOut(Guid chainId, long run, long count)
+    {
+        if (count > 0)
+            _filesLeftOut[(chainId, run)] = count;
+        else
+            _filesLeftOut.TryRemove((chainId, run), out _);
+    }
+
+    /// <summary>
+    /// Returns how many files the applies of this instance have left out of a chain (see <see cref="SetFilesLeftOut"/>), for the status of the target.
+    /// </summary>
+    internal long GetFilesLeftOut(Guid chainId) => _filesLeftOut.Where(e => e.Key.ChainId == chainId).Sum(e => e.Value);
+
+    /// <summary>
     /// Lists the committed manifests of a chain by the last run that each covers, in ascending order.
     /// </summary>
     internal static async IAsyncEnumerable<long> ListManifestsAsync(BackupChainReader reader, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await foreach (var name in ListBackupsAsync(reader, cancellationToken).ConfigureAwait(false))
+        {
+            if (name.Kind is BackupRunFileKind.Manifest)
+                yield return name.Run;
+        }
+    }
+
+    /// <summary>
+    /// Lists the committed manifests and the plans of a chain, in ascending order of the last run that each covers.
+    /// </summary>
+    internal static async IAsyncEnumerable<BackupRunFileName> ListBackupsAsync(
+        BackupChainReader reader, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         const string Prefix = BackupChainLayout.BackupsDirectoryKey + "/";
 
         await foreach (var info in reader.ListAsync(Prefix, cancellationToken).ConfigureAwait(false))
         {
-            if (BackupRunFileName.TryParse(info.Key.AsSpan(Prefix.Length), out var name) && name.Kind is BackupRunFileKind.Manifest)
-                yield return name.Run;
+            if (BackupRunFileName.TryParse(info.Key.AsSpan(Prefix.Length), out var name) && name.Kind is not BackupRunFileKind.ChangeSet)
+                yield return name;
         }
     }
 }

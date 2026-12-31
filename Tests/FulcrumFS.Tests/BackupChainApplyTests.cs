@@ -252,21 +252,79 @@ public sealed class BackupChainApplyTests
         groups.Keys.Order().ShouldBe(new[] { damaged, twoMains, missingAndHeld, healthy }.Order());
         ManifestOf(chain, 2).Lines.ShouldBe([ManifestLine.Added(2, twoMains, 3), ManifestLine.Added(2, healthy, 4)]);
 
-        var notices = RepoOwnerTestHarness.DrainNotices(h.Owner).Where(n => n.Kind is RepoOwnerNoticeKind.DamagedGroup).Select(n => n.GroupDamage!.Value);
-
-        notices.ShouldBe(
+        h.DrainDamage().ShouldBe(
         [
             new(RepoGroupDamageKind.DanglingAlias, new FileId(damaged), "thumb", alias, null, "large", ".png"),
             new(RepoGroupDamageKind.DuplicateEntry, new FileId(twoMains), null, "$main.jpg", "$main.txt"),
+            RepoGroupDamage.ForMissingMainFile(new FileId(noMain)),
             RepoGroupDamage.ForMissingGroup(new FileId(missing)),
             RepoGroupDamage.ForMissingGroup(new FileId(missingAndHeld)),
         ]);
+
+        // Of the damaged variant and the second main file the chain has what there is.
+        h.Status.FilesLeftOut.ShouldBe(3);
+    }
+
+    // The groups of a deletion are removed as a whole and only once the target has them, so a group in the retained directory without its main file is damage.
+    // So is that of a file of which the change set only names a variant.
+    [TestMethod]
+    public async Task GroupWithoutItsMainFile_IsReported_WhateverTheChangeSetSaysOfTheFile()
+    {
+        await using var h = await CreateAsync();
+        var deleted = File(1);
+        var deletedAndHeld = h.AddToBase(2, "$main.txt=held");
+        var changed = h.AddToBase(3, "$main.txt=held");
+        await h.MakeBaseAsync();
+
+        h.SetGroup(deleted, RepoGroupPlace.Retained, "a.png=1");
+        h.SetGroup(deletedAndHeld, RepoGroupPlace.Retained, "a.png=1");
+        h.SetGroup(changed, RepoGroupPlace.Files, "a.png=1");
+        h.Seal(ChangeSetLine.Deleted(deleted), ChangeSetLine.Deleted(deletedAndHeld), ChangeSetLine.VariantChanged(changed, "a"));
+
+        var chain = await h.ApplyAllAsync();
+        ManifestOf(chain, 2).Lines.ShouldBe([ManifestLine.Deleted(2, deletedAndHeld, 4)]);
+        GroupsOf(chain).Keys.ShouldBe([deletedAndHeld, changed], ignoreOrder: true);
+        h.DrainDamage().ShouldBe([.. new[] { deleted, deletedAndHeld, changed }.Select(f => RepoGroupDamage.ForMissingMainFile(new FileId(f)))]);
+        h.Status.FilesLeftOut.ShouldBe(3);
+    }
+
+    // The number outlasts the reports, the passes that find nothing and the session, but not the instance.
+    [TestMethod]
+    public async Task FilesLeftOut_AreCountedOverThePassesOfTheInstance()
+    {
+        await using var h = await CreateAsync();
+        await h.MakeBaseAsync();
+        h.Seal(ChangeSetLine.Added(File(1)), ChangeSetLine.Added(File(2)));
+        await h.OpenOwnerAsync();
+        h.Status.FilesLeftOut.ShouldBe(0);
+        await h.ShouldSucceedAsync();
+        h.Status.FilesLeftOut.ShouldBe(2);
+
+        h.DrainDamage().Length.ShouldBe(2);
+        h.Seal();
+        await h.ShouldSucceedAsync();
+        h.Status.FilesLeftOut.ShouldBe(2);
+
+        h.Seal(ChangeSetLine.Resolved(File(1)));
+        await h.ShouldSucceedAsync();
+        await h.ShouldSucceedAsync();
+        h.Status.FilesLeftOut.ShouldBe(3);
+
+        await h.OpenOwnerAsync();
+        await h.ShouldSucceedAsync();
+        h.Status.FilesLeftOut.ShouldBe(0);
     }
 
     [TestMethod]
-    public async Task DamageThatAnApplyFinds_IsRaisedByTheEventOfTheRepository()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DamageThatAnApplyFinds_IsRaisedByTheEventOfTheRepository(bool hasGroup)
     {
         await using var h = await CreateAsync();
+
+        if (hasGroup)
+            h.SetGroup(File(1), RepoGroupPlace.Files, "thumb.png=1");
+
         await h.MakeBaseAsync();
         h.Seal(ChangeSetLine.Added(File(1)));
         await h.ApplyAllAsync();
@@ -278,6 +336,7 @@ public sealed class BackupChainApplyTests
         var info = raised.ShouldHaveSingleItem();
         (info.Kind, info.FileId, info.VariantId).ShouldBe((RepoCorruptionKind.MissingFile, new FileId(File(1)), null));
         info.Message.ShouldContain(File(1).ToString());
+        info.Message.ShouldContain(hasGroup ? "no main file" : "no files");
     }
 
     // --- Several change sets ---
@@ -371,6 +430,39 @@ public sealed class BackupChainApplyTests
 
         // A flush for each stage that a batch has something for: the data files, the aliases, and the removals of aliases and of data files.
         flushes.ShouldBe(4 * (int)Math.Ceiling(10.0 / size));
+    }
+
+    // A batch takes no more groups once it has as many bytes to copy as it may. Groups with nothing to copy count for nothing.
+    [TestMethod]
+    [DataRow(1, 7)]
+    [DataRow(8, 4)]
+    [DataRow(9, 3)]
+    [DataRow(1000, 1)]
+    public async Task Batch_IsEndedByTheBytesThatItHasToCopy(int bytes, int batches)
+    {
+        await using var h = await CreateAsync();
+        var lines = new List<ChangeSetLine>();
+
+        for (ushort i = 1; i <= 14; i++)
+        {
+            var file = i % 2 is 0 ? h.AddToBase(i, "$main.txt=held") : File(i);
+            h.SetGroup(file, RepoGroupPlace.Files, "$main.txt=main");
+            lines.Add(ChangeSetLine.Added(file));
+        }
+
+        await h.MakeBaseAsync();
+        h.Seal(lines);
+        h.MaxBatchBytes = bytes;
+        int flushes = 0;
+
+        h.Fake.Calling = call =>
+        {
+            flushes += call.Operation is FakeBackupOperation.Flush ? 1 : 0;
+            return Task.CompletedTask;
+        };
+
+        GroupsOf(await h.ApplyAllAsync()).Count.ShouldBe(14);
+        flushes.ShouldBe(batches);
     }
 
     // --- The order of the calls ---
@@ -480,7 +572,7 @@ public sealed class BackupChainApplyTests
         (status.ChainBytes, status.TrimmedThroughRun).ShouldBe((4, trimsItself ? null : 1));
     }
 
-    // The byte total is what the applies have counted, which is not exact. It is no reason to stop.
+    // The byte total is what the applies have counted, and a wrong one is no reason to stop.
     [TestMethod]
     public async Task ByteTotalThatIsTooLow_DoesNotGoBelowZero()
     {
@@ -555,5 +647,79 @@ public sealed class BackupChainApplyTests
         await h.ShouldSucceedAsync();
         after = await h.ReadInfoAsync();
         after.ShouldBe(before with { WriteId = after.WriteId, AsOf = Reference(2) });
+    }
+
+    // The record of the time that runs were sealed before does not say which clock gave it, so it goes when the policy asks for a better one, and only then.
+    [TestMethod]
+    [DataRow(BackupTimeValidation.SystemClock, BackupTimeValidation.ReferenceSource, false)]
+    [DataRow(BackupTimeValidation.ReferenceSource, BackupTimeValidation.SystemClock, true)]
+    [DataRow(BackupTimeValidation.SystemClock, BackupTimeValidation.SystemClock, true)]
+    [DataRow(BackupTimeValidation.ReferenceSource, BackupTimeValidation.ReferenceSource, true)]
+    public async Task RecordOfTheSealTime_GoesWhereThePolicyGoesOverToAReferenceSource(BackupTimeValidation from, BackupTimeValidation to, bool isKept)
+    {
+        await using var h = await CreateAsync();
+        await h.MakeBaseAsync();
+        var record = new BackupRunBound(1, RepoOwnerTestHarness.StartTime.UtcDateTime);
+        var before = await SetValidationAsync(h, from, to, record);
+
+        await h.OpenOwnerAsync();
+        await h.ShouldSucceedAsync(1);
+
+        var after = await h.ReadInfoAsync();
+        (after.Retention, after.TimeValidation, after.AllowedClockOffset).ShouldBe((TimeSpan.FromDays(45), to, TimeSpan.FromMinutes(9)));
+        after.SealedBefore.ShouldBe(isKept ? record : null);
+        after.ShouldBe(before.WithPolicyValues(PolicyOf(to)) with { WriteId = after.WriteId, SealedBefore = after.SealedBefore });
+
+        // The apply that follows does not bring it back.
+        h.Seal();
+        await h.ShouldSucceedAsync();
+        (await h.ReadInfoAsync()).SealedBefore.ShouldBe(isKept ? record : null);
+    }
+
+    // The values and the record are one commit, so the chain has both as they were or both as they are to be. A chain without a record gets none.
+    [TestMethod]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    public async Task RecordOfTheSealTime_GoesWithTheValuesOfThePolicy_WhereThePassEndsAtTheirCommit(bool isCarriedOut, bool hasRecord)
+    {
+        await using var h = await CreateAsync();
+        await h.MakeBaseAsync();
+        BackupRunBound? record = hasRecord ? new BackupRunBound(1, RepoOwnerTestHarness.StartTime.UtcDateTime) : null;
+        var before = await SetValidationAsync(h, BackupTimeValidation.SystemClock, BackupTimeValidation.ReferenceSource, record);
+        var expected = before.WithPolicyValues(PolicyOf(BackupTimeValidation.ReferenceSource)) with { SealedBefore = null };
+        h.Seal();
+
+        h.Fake.Fail(new(FakeBackupOperation.Commit, BackupTargetErrorKind.Unreachable)
+        {
+            Key = BackupChainLayout.ChainInfoFileKey,
+            IsCarriedOut = isCarriedOut,
+        });
+
+        await h.OpenOwnerAsync();
+        await h.ShouldStopAsync(BackupTargetState.Failed);
+        var between = await h.ReadInfoAsync();
+        between.ShouldBe((isCarriedOut ? expected : before) with { WriteId = between.WriteId });
+
+        await h.ShouldSucceedAsync();
+        var after = await h.ReadInfoAsync();
+        after.ShouldBe(expected with { WriteId = after.WriteId, AsOf = Reference(2) });
+    }
+
+    private static BackupPolicy PolicyOf(BackupTimeValidation validation)
+    {
+        return new BackupPolicy(TimeSpan.FromDays(45), TargetId) { TimeValidation = validation, AllowedClockOffset = TimeSpan.FromMinutes(9) };
+    }
+
+    // Gives the chain the values of another policy than that of the repository, which goes by the other validation.
+    private static async Task<BackupChainInfoFile> SetValidationAsync(
+        BackupApplyTestHarness h, BackupTimeValidation chain, BackupTimeValidation repository, BackupRunBound? record)
+    {
+        var policy = new BackupPolicy(TimeSpan.FromDays(400), "x") { TimeValidation = chain };
+        h.Repo.AttachPolicyOnDisk(PolicyOf(repository));
+        await h.ChangeInfoAsync(info => info.WithPolicyValues(policy) with { SealedBefore = record });
+
+        return await h.ReadInfoAsync();
     }
 }

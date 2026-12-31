@@ -30,7 +30,9 @@ namespace FulcrumFS.Backup;
 /// <para>
 /// <c>bytes</c> is by how many bytes the manifest changed the chain's byte total, before any trim, and is negative if the chain got smaller, as when a run
 /// brings smaller variants than those they replace. It comes after the lines, as it is known only once they are, so that a plan is written in one pass. The
-/// count of the trailer leaves it out, and the checksum covers it.</para>
+/// count of the trailer leaves it out, and the checksum covers it. <b>In a plan it is the size that the groups of the change set had in the chain before the
+/// apply,</b> all of them, those without a line included: the manifest's is worked out from it at the end, however often the apply was interrupted. Only an
+/// apply reads a plan.</para>
 /// <para>
 /// Every line has the number of its run, which is one of those the header names, so a merged manifest and one that never was are read alike. A file has at most
 /// one line of a kind for each run (see <see cref="ManifestLine"/> for the order).</para>

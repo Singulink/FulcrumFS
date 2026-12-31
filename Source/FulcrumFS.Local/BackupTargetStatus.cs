@@ -40,6 +40,22 @@ public sealed class BackupTargetStatus
     public long? ChainBytes { get; internal init; }
 
     /// <summary>
+    /// Gets how many files the instance has left out of the backups on the target because the repository had lost them: nothing of the file was there, or its main
+    /// file was not. Each was also reported as corruption of the kind <see cref="RepoCorruptionKind.MissingFile"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Any other value than zero means that the target does not have files that it should have, or not as they were last. What an earlier backup brought of such a
+    /// file stays on the target. A file that several runs report counts once for each. A file whose main file is there and of which only a variant is damaged is
+    /// backed up without that variant, and does not count.</para>
+    /// <para>
+    /// The number is kept in memory. It lasts longer than the reports, of which a limited number waits to be raised, and it is still there after the repository was
+    /// lost and taken again by the same instance, once the target has been worked on. It does not survive the instance: a new one begins at zero and does not
+    /// look for what an earlier one left out. It does not go down when a file is put back, and begins at zero for a new chain.</para>
+    /// </remarks>
+    public long FilesLeftOut { get; internal init; }
+
+    /// <summary>
     /// Gets when the instance last removed from the chain what is older than the retention of the policy, or <see langword="null"/> if it does not know of such
     /// a trim or the target trims its chain itself.
     /// </summary>

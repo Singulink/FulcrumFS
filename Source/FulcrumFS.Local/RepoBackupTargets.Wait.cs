@@ -123,6 +123,7 @@ internal sealed partial class RepoBackupTargets
             AppliedThroughRun = worker.Position.Cursor?.AsOf.Run,
             LastAppliedAt = worker.LastAppliedAt,
             ChainBytes = worker.Report?.ChainBytes,
+            FilesLeftOut = worker.Report?.FilesLeftOut ?? 0,
             LastTrimmedAt = worker.Report?.LastTrimmedAt,
             TrimmedThroughRun = worker.Report?.TrimmedThroughRun,
             TrimSkipped = worker.Report?.TrimSkipped ?? false,

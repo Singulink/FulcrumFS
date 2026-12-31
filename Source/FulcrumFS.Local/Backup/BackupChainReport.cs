@@ -11,6 +11,12 @@ internal sealed record BackupChainReport
     public long? ChainBytes { get; init; }
 
     /// <summary>
+    /// Gets the number of files that the passes of this instance left out of the chain because the repository had lost them (see
+    /// <see cref="BackupTargetStatus.FilesLeftOut"/>).
+    /// </summary>
+    public long FilesLeftOut { get; init; }
+
+    /// <summary>
     /// Gets when the chain was last trimmed, or <see langword="null"/> if it never was or the target trims itself.
     /// </summary>
     public DateTimeOffset? LastTrimmedAt { get; init; }

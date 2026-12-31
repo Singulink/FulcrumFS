@@ -6,8 +6,15 @@ namespace FulcrumFS.Backup;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>Nothing is written before the check is over.</b> It compares the chain with the cursor, with the policy and with every change set that the pass is to
-/// apply, and a chain that fails it is left as it is (<see cref="BackupTargetStoppedException"/>).</para>
+/// <b>Nothing is written before the check is over.</b> It compares the chain with the cursor, with the policy, with every change set that the pass is to
+/// apply, and with the manifests and plans that the chain has after the run it is as of. A chain that fails it is left as it is
+/// (<see cref="BackupTargetStoppedException"/>).</para>
+/// <para>
+/// <b>Once a pass may have applied a run number, that number never names another change set in the same history of the repository.</b> The seal takes a number
+/// again only if no change set file of that number was moved into place, so no apply can have begun for it. So a manifest or a complete plan that is not that of
+/// the next change set is from a history that was given up, as that of a primary that was set back to an earlier state. What was done under it stays in the
+/// chain, and no change set of this history names it: the chain differs from the repository for good, and the target is stopped. Nothing was copied under a
+/// plan that was never complete, which is only replaced.</para>
 /// <para>
 /// <b>The apply of a change set</b> commits a plan, copies the groups, puts the indeterminate markers, commits the manifest, deletes the markers that the
 /// manifest ends and the plan, replaces <c>chain.info</c>, and last writes the cursor. Each step can be made again, and an apply that was interrupted is gone
@@ -54,7 +61,7 @@ internal sealed partial class BackupChainApply
     /// <summary>
     /// Makes the pass.
     /// </summary>
-    /// <exception cref="BackupTargetStoppedException">The chain failed the check, or holds a manifest that is not this repository's.</exception>
+    /// <exception cref="BackupTargetStoppedException">The chain failed the check, or holds a manifest or a plan that is not this repository's.</exception>
     /// <exception cref="BackupTargetException">A call to the target failed. What was done is gone on with by the next pass.</exception>
     /// <exception cref="IOException">The repository could not be read, or a local file could not be written.</exception>
     /// <exception cref="OperationCanceledException">The pass was cancelled.</exception>
@@ -74,13 +81,12 @@ internal sealed partial class BackupChainApply
         }
 
         var pending = changeSets.Skip(isCursorBehind ? 1 : 0).ToList();
-        bool isCommitted = pending.Count > 0 && await HasManifestAsync(pending[0]).ConfigureAwait(false);
 
         using (var files = new BackupWorkFiles(_owner.Temp, _cursor.ChainId))
         {
             // An apply that was interrupted after it committed the manifest. It is looked at before anything is written, and finished before anything else is
             // done.
-            var manifest = isCommitted ? await ReadManifestAsync(files, pending[0]).ConfigureAwait(false) : null;
+            var manifest = await CheckBackupsAsync(files, pending.FirstOrDefault()).ConfigureAwait(false);
 
             if (isCursorBehind)
                 await WriteCursorAsync(changeSets[0].Reference).ConfigureAwait(false);
@@ -190,36 +196,53 @@ internal sealed partial class BackupChainApply
 
     private IAbsoluteFilePath GetChangeSetFile(long run) => _owner.Layout.Backup.GetChangeSetFile(run);
 
-    // Whether the manifest of the next change set is there. One of any later run comes from another history of the repository, such as that of a primary that
-    // was set back to an earlier state: the chain holds what this repository knows nothing of.
-    private async ValueTask<bool> HasManifestAsync(ChangeSetHeader next)
+    // The part of the check that the manifests and plans of the chain answer: after the run that it is as of, there can only be those of the next change set.
+    // Returns the manifest of that, or null if it is not there. Every pass makes it, with one listing, also where there is nothing to apply: the values of the
+    // policy that a repository would write that was set back can shorten the retention of a chain that is ahead of it.
+    private async ValueTask<IAbsoluteFilePath?> CheckBackupsAsync(BackupWorkFiles files, ChangeSetHeader? next)
     {
-        bool isFound = false;
+        bool isCommitted = false;
+        var plans = new List<long>();
 
-        await foreach (long run in BackupTargetWork.ListManifestsAsync(_writer, _cancellationToken).ConfigureAwait(false))
+        await foreach (var name in BackupTargetWork.ListBackupsAsync(_writer, _cancellationToken).ConfigureAwait(false))
         {
-            if (run <= _info.File.AsOf!.Value.Run)
+            if (name.Run <= _info.File.AsOf!.Value.Run)
                 continue;
 
-            if (run != next.Reference.Run)
-                throw Stop($"The chain has a manifest of run {run}, and the next run that it is to get is {next.Reference.Run}.");
+            if (name.Kind is BackupRunFileKind.ManifestPlan)
+            {
+                plans.Add(name.Run);
+            }
+            else if (name.Kind is BackupRunFileKind.Manifest)
+            {
+                if (name.Run != next?.Reference.Run)
+                    throw Stop($"The chain has a manifest of run {name.Run}, and {DescribeNext(next)}.");
 
-            isFound = true;
+                isCommitted = true;
+            }
         }
 
-        return isFound;
+        foreach (long run in plans)
+        {
+            if (await files.TryDownloadAsync(_writer, BackupChainLayout.GetPlanKey(run), _cancellationToken).ConfigureAwait(false) is { } plan)
+                CheckPlan(plan.File, run, next);
+        }
+
+        if (!isCommitted)
+            return null;
+
+        var manifest = await files.TryDownloadAsync(_writer, BackupChainLayout.GetManifestKey(next!.Reference.Run), _cancellationToken).ConfigureAwait(false);
+        return CheckManifest(next, manifest?.File);
     }
 
-    private async ValueTask<IAbsoluteFilePath> ReadManifestAsync(BackupWorkFiles files, ChangeSetHeader header)
+    private static string DescribeNext(ChangeSetHeader? next)
     {
-        // The writer has just listed it.
-        var there = await files.TryDownloadAsync(_writer, BackupChainLayout.GetManifestKey(header.Reference.Run), _cancellationToken).ConfigureAwait(false);
-        return CheckManifest(header, there?.File);
+        return next is null ? "the repository has nothing more for it" : $"the next change set that it is to get is '{next.Reference}'";
     }
 
     private IAbsoluteFilePath CheckManifest(ChangeSetHeader header, IAbsoluteFilePath? manifest)
     {
-        if (manifest is not null && IsComplete(manifest, header))
+        if (manifest is not null && TryReadManifestHeader(manifest) == GetManifestHeader(header))
             return manifest;
 
         throw Stop(
@@ -227,8 +250,23 @@ internal sealed partial class BackupChainApply
             "cannot be read.");
     }
 
-    // Whether a file is a plan or a manifest of this chain for the change set, and has its end.
-    private bool IsComplete(IAbsoluteFilePath file, ChangeSetHeader header)
+    // Returns whether a plan can be gone on by: true for that of the next change set, and false for one that cannot be read, which is replaced. A complete one
+    // of anything else stops the target.
+    private bool CheckPlan(IAbsoluteFilePath plan, long run, ChangeSetHeader? next)
+    {
+        if (TryReadManifestHeader(plan) is not { } header)
+            return false;
+
+        if (run == next?.Reference.Run && header == GetManifestHeader(next))
+            return true;
+
+        throw Stop(
+            $"The chain has the plan of an apply of the change set '{header.Newest}' for the chain '{header.ChainId}', and {DescribeNext(next)}. " +
+            "What that apply may have changed in the chain is not known.");
+    }
+
+    // The header of a manifest or a plan that has its end, or null if the file cannot be read as one.
+    private static ManifestHeader? TryReadManifestHeader(IAbsoluteFilePath file)
     {
         try
         {
@@ -236,11 +274,16 @@ internal sealed partial class BackupChainApply
             using var reader = ManifestReader.Open(stream);
             reader.Verify();
 
-            return reader.Header == GetManifestHeader(header);
+            return reader.Header;
         }
-        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException)
+        catch (InvalidDataException)
         {
-            return false;
+            return null;
+        }
+        catch (NotSupportedException ex)
+        {
+            // Not damage: a newer version of the library has worked on the chain.
+            throw new BackupTargetStoppedException($"The chain has a manifest or a plan that cannot be read. {ex.Message}", ex);
         }
     }
 
@@ -340,6 +383,7 @@ internal sealed partial class BackupChainApply
         _pass.ReportChain(new BackupChainReport
         {
             ChainBytes = _info.File.Bytes,
+            FilesLeftOut = _work.GetFilesLeftOut(_cursor.ChainId),
             TrimmedThroughRun = _target.TrimsItself ? null : _info.File.TrimmedThrough?.Run,
         });
     }

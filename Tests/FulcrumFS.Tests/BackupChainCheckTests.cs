@@ -33,6 +33,10 @@ public sealed class BackupChainCheckTests
     [DataRow("manifest of the next run of another chain", "has a manifest of run 2")]
     [DataRow("manifest of the next run damaged", "has a manifest of run 2")]
     [DataRow("manifest of a later run", "has a manifest of run 3")]
+    [DataRow("plan of the next run by another change set", "the plan of an apply of the change set")]
+    [DataRow("plan of the next run of another chain", "the plan of an apply of the change set")]
+    [DataRow("plan of a later run", "the plan of an apply of the change set '0000000003")]
+    [DataRow("plan of the next run of a newer version", "cannot be read")]
     [DataRow("first change set missing", "The change set of run 3")]
     [DataRow("change set missing in the middle", "The change set of run 4")]
     [DataRow("last change set missing", "no change sets from")]
@@ -137,6 +141,18 @@ public sealed class BackupChainCheckTests
             case "manifest of a later run":
                 SetManifest(new ManifestHeader(info.ChainId, Reference(3), 3, Reference(2), Times(3)));
                 break;
+            case "plan of the next run by another change set":
+                SetPlan(new ManifestHeader(info.ChainId, other, 2, Reference(1), Times(2)));
+                break;
+            case "plan of the next run of another chain":
+                SetPlan(new ManifestHeader(Guid.NewGuid(), Reference(2), 2, Reference(1), Times(2)));
+                break;
+            case "plan of a later run":
+                SetPlan(new ManifestHeader(info.ChainId, Reference(3), 3, Reference(2), Times(3)));
+                break;
+            case "plan of the next run of a newer version":
+                h.Fake.SetObject(h.Address, BackupChainLayout.GetPlanKey(2), "FULCRUMFS MANIFEST 2\n"u8.ToArray());
+                break;
             case "first change set missing":
                 h.Layout.Backup.GetChangeSetFile(2).Delete();
                 break;
@@ -178,6 +194,79 @@ public sealed class BackupChainCheckTests
         {
             h.Fake.SetObject(h.Address, BackupChainLayout.GetManifestKey(header.LastRun), RestoreTestHarness.Write(header, []));
         }
+
+        void SetPlan(ManifestHeader header)
+        {
+            h.Fake.SetObject(h.Address, BackupChainLayout.GetPlanKey(header.LastRun), RestoreTestHarness.Write(header, []));
+        }
+    }
+
+    // A repository that was set back and has sealed nothing since. The chain is ahead of it, although chain.info does not say so yet.
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ChainThatIsAhead_StopsTheTarget_WhereThereIsNothingToApply(bool isManifest)
+    {
+        await using var h = await CreateAsync();
+        await h.MakeBaseAsync();
+        await h.ChangeInfoAsync(info => info.WithPolicyValues(new BackupPolicy(TimeSpan.FromDays(400), "x")));
+        string key = isManifest ? BackupChainLayout.GetManifestKey(2) : BackupChainLayout.GetPlanKey(2);
+        h.Fake.SetObject(h.Address, key, RestoreTestHarness.Write(new ManifestHeader(h.Address.ChainId, Reference(2), 2, Reference(1), Times(2)), []));
+        string before = await h.DescribeChainAsync();
+        await h.OpenOwnerAsync();
+
+        (await h.PassAsync(1)).Failure.ShouldBeOfType<BackupTargetStoppedException>().Message.ShouldContain("the repository has nothing more for it");
+        (await h.DescribeChainAsync()).ShouldBe(before);
+    }
+
+    // Nothing was copied under a plan that was never complete. It is replaced when the chain comes to its run.
+    [TestMethod]
+    public async Task PlanOfALaterRunThatCannotBeRead_IsNoReasonToStop()
+    {
+        await using var h = await CreateAsync();
+        await h.MakeBaseAsync();
+        h.Fake.SetObject(h.Address, BackupChainLayout.GetPlanKey(3), "something"u8.ToArray());
+        await h.OpenOwnerAsync();
+        await h.ShouldSucceedAsync(1);
+
+        h.Seal();
+        await h.ShouldSucceedAsync();
+        h.Seal();
+        await h.ShouldSucceedAsync();
+        BackupsOf(await h.ReadChainAsync()).ShouldBe(["0000000001.manifest", "0000000002.manifest", "0000000003.manifest"]);
+    }
+
+    // The chain of a target that was stopped for a plan can still be read, and shows what the apply had done: a file that it had copied is indeterminate by the
+    // plan, which stays, and a variant that it had deleted is not there.
+    [TestMethod]
+    public async Task ChainThatWasLeftUnderAForeignPlan_IsReadAsTheApplyLeftIt()
+    {
+        await using var h = await CreateAsync(isFileSystem: true);
+        var file = h.AddToBase(1, "$main.txt=main", "a.png=1", "b.png=2");
+        var copied = BackupTestSupport.MakeFile(2, 2);
+        await h.MakeBaseAsync();
+        var header = new ManifestHeader(h.Address.ChainId, new ChangeSetReference(2, Guid.NewGuid()), 2, Reference(1), Times(2));
+
+        await using (var writer = await h.Target.OpenWriterAsync(h.Address, BackupChainOpenMode.Existing, TestContext.CancellationToken))
+        {
+            await CommitAsync(writer, BackupChainLayout.GetPlanKey(2), RestoreTestHarness.Write(header, [ManifestLine.Added(2, copied, 6)]));
+            await writer.PutAsync($"{BackupChainLayout.GetGroupKey(copied)}/$main.txt", BackupContent.FromBytes("copied"u8.ToArray()), default);
+            await writer.FlushAsync(default);
+            await writer.DeleteAllAsync([$"{BackupChainLayout.GetGroupKey(file)}/a.png"], default);
+            await writer.FlushAsync(default);
+        }
+
+        h.Seal();
+        await h.OpenOwnerAsync();
+        await h.ShouldStopAsync();
+
+        var info = new BackupChainInfo(await h.ReadInfoAsync());
+        await using var repo = FileRepoBackup.OpenChainReadOnly((FileSystemBackupTarget)h.Target, info);
+        var entries = await FileRepoEnumerateTestHarness.EnumerateAsync(repo, TestContext.CancellationToken);
+
+        entries.Keys.ShouldBe([file, copied], ignoreOrder: true);
+        (entries[file].IsIndeterminate, entries[copied].IsIndeterminate).ShouldBe((false, true));
+        (await repo.GetGroupAsync(new FileId(file), TestContext.CancellationToken)).VariantFiles.ShouldHaveSingleItem().VariantId.ShouldBe("b");
     }
 
     [TestMethod]

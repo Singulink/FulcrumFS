@@ -23,7 +23,8 @@ internal sealed class ManifestWriter : BackupLineWriter<ManifestLine>
     /// <summary>
     /// Writes the byte change, the trailer and everything that was still held back to the stream.
     /// </summary>
-    /// <param name="bytesChange">By how many bytes the manifest changed the chain's byte total, before any trim. Negative if the chain got smaller.</param>
+    /// <param name="bytesChange">By how many bytes the manifest changed the chain's byte total, before any trim. Negative if the chain got smaller. For a plan,
+    /// see <see cref="ManifestFormat"/>.</param>
     /// <exception cref="IOException">The stream could not be written. The writer writes nothing more.</exception>
     /// <exception cref="InvalidOperationException">The file has been completed already, or an earlier write failed.</exception>
     public void Complete(long bytesChange) => WriteEnd(ManifestFormat.GetBytesLine(bytesChange));

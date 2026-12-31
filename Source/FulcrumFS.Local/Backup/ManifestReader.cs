@@ -19,7 +19,7 @@ internal sealed class ManifestReader : BackupLineReader<ManifestLine>
 
     /// <summary>
     /// Gets by how many bytes the manifest changed the chain's byte total, before any trim. It is negative if the chain got smaller. It stands after the
-    /// lines, so it is known only once the manifest was read to its end.
+    /// lines, so it is known only once the manifest was read to its end. For a plan, see <see cref="ManifestFormat"/>.
     /// </summary>
     /// <exception cref="InvalidOperationException">The manifest was not read to its end (see <see cref="BackupLineReader{TLine}.IsCompleted"/>).</exception>
     public long BytesChange

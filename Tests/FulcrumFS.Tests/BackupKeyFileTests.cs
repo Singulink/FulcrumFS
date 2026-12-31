@@ -470,7 +470,7 @@ public sealed class BackupKeyFileTests
     }
 
     [TestMethod]
-    public void ChainInfo_WithPolicyValues_ChangesNothingElse_AndIsEqualIfTheyAreTheSame()
+    public void ChainInfo_WithPolicyValues_ChangesNothingElseButAnUnvalidatedRecord_AndIsEqualIfTheyAreTheSame()
     {
         // The targets are no part of what a chain records.
         _fullChainInfo.WithPolicyValues(new BackupPolicy(_policy.Retention, "another")).ShouldBe(_fullChainInfo);
@@ -490,6 +490,7 @@ public sealed class BackupKeyFileTests
 
         // The record and the time of the close do not say which clock they are from, and a reference source does not take one of the system clock.
         changed.WithPolicyValues(_policy).ShouldBe(_fullChainInfo with { SealedBefore = null, Closing = new BackupChainClosing(42, null) });
+        changed.WithPolicyValues(policy with { Retention = TimeSpan.FromDays(30) }).SealedBefore.ShouldBe(_fullChainInfo.SealedBefore);
     }
 
     [TestMethod]

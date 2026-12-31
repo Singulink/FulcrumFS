@@ -340,7 +340,15 @@ public sealed class RepoBackupTargetsTests
 
         h.Work.Script("local", async pass =>
         {
-            pass.ReportChain(new BackupChainReport { ChainBytes = 1234, LastTrimmedAt = trimmed, TrimmedThroughRun = 1, TrimSkipped = true });
+            pass.ReportChain(new BackupChainReport
+            {
+                ChainBytes = 1234,
+                FilesLeftOut = 5,
+                LastTrimmedAt = trimmed,
+                TrimmedThroughRun = 1,
+                TrimSkipped = true,
+            });
+
             await ScriptedBackupTargetWork.SucceedAsync(pass);
         });
 
@@ -349,7 +357,7 @@ public sealed class RepoBackupTargetsTests
         await h.SettleAsync(2, "local");
 
         var status = h.StatusOf("local");
-        (status.ChainBytes, status.LastTrimmedAt, status.TrimmedThroughRun, status.TrimSkipped).ShouldBe((1234, trimmed, 1, true));
+        (status.ChainBytes, status.FilesLeftOut, status.LastTrimmedAt, status.TrimmedThroughRun, status.TrimSkipped).ShouldBe((1234, 5, trimmed, 1, true));
     }
 
     // What a session start reads

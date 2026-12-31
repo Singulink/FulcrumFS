@@ -41,6 +41,8 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
     // The settings of the work of the owners that are opened from here on.
     public int MaxBatchGroups { get; set; } = 128;
 
+    public long MaxBatchBytes { get; set; } = 256L << 20;
+
     public TimeSpan? AccessWait { get; set; }
 
     // On a fake target, or on one in a directory of its own.
@@ -262,6 +264,12 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
         return ParseManifest(chain[BackupChainLayout.GetManifestKey(run)]);
     }
 
+    // What the owner is to raise of damage in the groups. It is asked for once.
+    public RepoGroupDamage[] DrainDamage()
+    {
+        return [.. RepoOwnerTestHarness.DrainNotices(Owner).Where(n => n.Kind is RepoOwnerNoticeKind.DamagedGroup).Select(n => n.GroupDamage!.Value)];
+    }
+
     public static long Size(BackupGroupModel group) => group.Files.Values.Sum(c => (long)c.Length);
 
     // --- The passes ---
@@ -276,7 +284,7 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
         var work = new LateWork();
         var services = new FileRepoBackupServices(BackupTargetProvider.Create((_, _) => new(Target)), null);
         _owner = Repo.NewOwner(accessWait: AccessWait, backupServices: services, backupTargetWork: withDefaultWork ? null : work);
-        work.Work = new BackupTargetWork(_owner, Repo.Time) { MaxBatchGroups = MaxBatchGroups };
+        work.Work = new BackupTargetWork(_owner, Repo.Time) { MaxBatchGroups = MaxBatchGroups, MaxBatchBytes = MaxBatchBytes };
 
         (await _owner.TryEnsureLockAsync(RepoOwnerTestHarness.Timeout)).Status.ShouldBe(RepoLockStatus.Held);
     }
@@ -302,7 +310,17 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
         return Status;
     }
 
-    public Task WaitForTheEndAsync() => RepoOwnerTestHarness.WaitUntilAsync(() => Status.State is not BackupTargetState.ApplyRunning);
+    // The limit only ends a test whose pass hangs. A pass flushes many files, each of which can take seconds on a disk that is busy.
+    public async Task WaitForTheEndAsync()
+    {
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+        while (Status.State is BackupTargetState.ApplyRunning)
+        {
+            stopwatch.Elapsed.ShouldBeLessThan(TimeSpan.FromMinutes(5), "the pass did not end");
+            await Task.Delay(10);
+        }
+    }
 
     public BackupTargetStatus Status => Owner.BackupTargets.GetStatuses().Single();
 

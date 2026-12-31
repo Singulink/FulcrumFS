@@ -16,36 +16,36 @@ internal sealed partial class BackupChainApply
     private readonly BackupGroupListing _chain = new();
 
     // Returns the plan to go by: the one that is there if an interrupted apply of the same change set left it complete, or a new one, which is committed.
-    private async ValueTask<ApplyPlan> GetPlanAsync(BackupWorkFiles files, ChangeSetHeader header)
+    private async ValueTask<IAbsoluteFilePath> GetPlanAsync(BackupWorkFiles files, ChangeSetHeader header)
     {
         string key = BackupChainLayout.GetPlanKey(header.Reference.Run);
         var condition = BackupCondition.MustNotExist;
 
         if (await files.TryDownloadAsync(_writer, key, _cancellationToken).ConfigureAwait(false) is { } found)
         {
-            if (IsComplete(found.File, header))
-                return new ApplyPlan(found.File, IsNew: false);
+            if (CheckPlan(found.File, header.Reference.Run, header))
+                return found.File;
 
-            // Of a change set that the repository no longer has, since it was set back, or not a plan.
             condition = BackupCondition.MustMatch(found.Tag);
         }
 
         var plan = await MakePlanAsync(files, header).ConfigureAwait(false);
 
         if (await CommitAsync(files, key, plan, condition).ConfigureAwait(false) is not { } there)
-            return new ApplyPlan(plan, IsNew: true);
+            return plan;
 
-        return IsComplete(there, header)
-            ? new ApplyPlan(there, IsNew: false)
+        return CheckPlan(there, header.Reference.Run, header)
+            ? there
             : throw new BackupTargetException(BackupTargetErrorKind.Conflict, $"Another writer has put '{key}' to the chain while this one held it.");
     }
 
-    // Says what each group of the change set is to get, without copying anything.
+    // Says what each group of the change set is to get, without copying anything. Its byte line has the size that all of them have in the chain now, which nothing
+    // can tell any more once an apply that was interrupted has copied a part of them.
     private async ValueTask<IAbsoluteFilePath> MakePlanAsync(BackupWorkFiles files, ChangeSetHeader header)
     {
         var marked = await ListMarkersAsync().ConfigureAwait(false);
         long run = header.Reference.Run;
-        long bytesChange = 0;
+        long bytesBefore = 0;
 
         var stream = files.Create(out var plan);
 
@@ -56,10 +56,10 @@ internal sealed partial class BackupChainApply
             foreach (var file in BackupChangedFile.ReadAll(GetChangeSetFile(run)))
             {
                 var decision = await DecideAsync(file).ConfigureAwait(false);
-                bytesChange += decision.BytesAdded - decision.BytesRemoved;
+                bytesBefore += decision.ChainBytes - decision.BytesAdded + decision.BytesRemoved;
 
                 // The group of a deleted file can be gone from the repository after an earlier attempt. That the chain holds it is then all that matters, and
-                // if it does not, nothing ever referenced the file: its add was rolled back. A file of which only a variant changed is old, and has no record.
+                // if it does not, its add is taken to have been rolled back. A file of which only a variant changed is old, and has no record.
                 if (file.Kind is not { } kind || !(IsInRepository(decision) || (kind is ChangeSetLineKind.Deleted && decision.IsHeldByChain)))
                     continue;
 
@@ -74,7 +74,7 @@ internal sealed partial class BackupChainApply
                     writer.Write(ManifestLine.Resolved(run, file.FileGuid));
             }
 
-            writer.Complete(bytesChange);
+            writer.Complete(bytesBefore);
         }
 
         return plan;
@@ -96,12 +96,13 @@ internal sealed partial class BackupChainApply
 
     // Copies the groups of the change set, puts the markers of its indeterminate files, which the commit of the manifest flushes, and returns the manifest. Its
     // records are those of the plan, with the sizes that the groups came to have.
-    private async ValueTask<IAbsoluteFilePath> CopyAsync(BackupWorkFiles files, ChangeSetHeader header, ApplyPlan plan)
+    private async ValueTask<IAbsoluteFilePath> CopyAsync(BackupWorkFiles files, ChangeSetHeader header, IAbsoluteFilePath plan)
     {
         var indeterminate = new List<Guid>();
         var batch = new List<GroupCopy>();
         long batchBytes = 0;
-        long bytesChange = 0;
+        long bytesAfter = 0;
+        long filesLeftOut = 0;
 
         var stream = files.Create(out var manifest);
 
@@ -109,7 +110,7 @@ internal sealed partial class BackupChainApply
         {
             using var writer = new ManifestWriter(stream, GetManifestHeader(header));
 
-            var planStream = BackupWorkFiles.OpenRead(plan.File);
+            var planStream = BackupWorkFiles.OpenRead(plan);
             await using var disposePlanStream = planStream.ConfigureAwait(false);
             using var planReader = ManifestReader.Open(planStream);
             bool hasRecord = planReader.TryRead(out var record);
@@ -128,8 +129,6 @@ internal sealed partial class BackupChainApply
                 batch.Add(new GroupCopy(file, records ?? [], decision));
                 batchBytes += decision.BytesAdded;
 
-                ReportDamage(file, decision);
-
                 if (batch.Count >= _work.MaxBatchGroups || batchBytes >= _work.MaxBatchBytes)
                 {
                     await CopyBatchAsync().ConfigureAwait(false);
@@ -142,8 +141,8 @@ internal sealed partial class BackupChainApply
             if (hasRecord)
                 throw new InvalidDataException($"The plan of run {header.Reference.Run} names the file '{record.FileGuid}', which its change set does not.");
 
-            // An interrupted attempt has brought a part of what its plan counted.
-            writer.Complete(plan.IsNew ? bytesChange : planReader.BytesChange + bytesChange);
+            // Both are the sizes of every group of the change set, so it makes no difference which attempt has copied what.
+            writer.Complete(bytesAfter - planReader.BytesChange);
 
             async ValueTask CopyBatchAsync()
             {
@@ -151,7 +150,10 @@ internal sealed partial class BackupChainApply
 
                 foreach (var group in batch)
                 {
-                    bytesChange += plan.IsNew ? group.Decision.ChainBytes - group.BytesBefore : group.BytesAbovePlan;
+                    bytesAfter += group.Decision.ChainBytes;
+
+                    if (ReportDamage(group))
+                        filesLeftOut++;
 
                     if (!IsInRepository(group.Decision) && !group.Decision.IsHeldByChain)
                         continue;
@@ -170,6 +172,8 @@ internal sealed partial class BackupChainApply
         foreach (var fileGuid in indeterminate)
             await _writer.PutOrRepeatAsync(BackupChainLayout.GetIndeterminateKey(fileGuid), NoContent, _cancellationToken).ConfigureAwait(false);
 
+        // Before the commit, whose answer can be lost. A further attempt takes the place of this one.
+        _work.SetFilesLeftOut(_cursor.ChainId, header.Reference.Run, filesLeftOut);
         return manifest;
     }
 
@@ -285,22 +289,40 @@ internal sealed partial class BackupChainApply
         return BackupGroupCopyPlan.Create(_source, _chain, file.VariantIds);
     }
 
-    // Queues what is wrong with the group in the repository, for the next operation to raise. None of it stops the target.
-    private void ReportDamage(BackupChangedFile file, BackupGroupCopyPlan decision)
+    // Queues what is wrong with the group in the repository by its last decision, for the next operation to raise. None of it stops the target. Returns whether
+    // the file was left out for it.
+    private bool ReportDamage(GroupCopy group)
     {
-        foreach (var damage in decision.Damage)
+        foreach (var damage in group.Decision.Damage)
             _owner.EnqueueGroupDamage(damage);
 
-        // The group of a deleted file can have been destroyed after an earlier attempt, and so can that of a file of which a variant changed and that was
-        // deleted later. Any other file that a change set reports is there, since only a later deletion that every target has got removes it.
-        if (decision.Outcome is BackupGroupCopyOutcome.NotFound && file.Kind is not (null or ChangeSetLineKind.Deleted))
-            _owner.EnqueueGroupDamage(RepoGroupDamage.ForMissingGroup(new FileId(file.FileGuid)));
+        var fileId = new FileId(group.File.FileGuid);
+
+        switch (group.Decision.Outcome)
+        {
+            // A group is removed as a whole, so one without a main file is damaged whatever the change set says of the file.
+            case BackupGroupCopyOutcome.NoMainFile:
+                _owner.EnqueueGroupDamage(RepoGroupDamage.ForMissingMainFile(fileId));
+                return true;
+            case BackupGroupCopyOutcome.NotFound when IsLost(group):
+                _owner.EnqueueGroupDamage(RepoGroupDamage.ForMissingGroup(fileId));
+                return true;
+            default:
+                return false;
+        }
     }
 
-    private static bool IsInRepository(BackupGroupCopyPlan decision) => decision.Outcome is BackupGroupCopyOutcome.UpToDate or BackupGroupCopyOutcome.Copy;
+    // Whether a group that is not in the repository should be there. Only a deletion that every target has got removes one, so that of a file of which a variant
+    // changed can have gone by a later deletion, and that of a deleted file after an earlier attempt, or because its add was rolled back. But where the plan was
+    // to bring a deleted file to the chain, the repository had it when this apply began, and has to keep it until the chain has it.
+    private static bool IsLost(GroupCopy group) => group.File.Kind switch
+    {
+        null => false,
+        ChangeSetLineKind.Deleted => !group.Decision.IsHeldByChain && group.Records.Any(r => r.Kind is ManifestLineKind.Added),
+        _ => true,
+    };
 
-    // A plan as a local file, and whether this attempt made it, so that nothing of it had been copied before.
-    private readonly record struct ApplyPlan(IAbsoluteFilePath File, bool IsNew);
+    private static bool IsInRepository(BackupGroupCopyPlan decision) => decision.Outcome is BackupGroupCopyOutcome.UpToDate or BackupGroupCopyOutcome.Copy;
 
     // The copy of one group of a batch.
     private sealed class GroupCopy(BackupChangedFile file, IReadOnlyList<ManifestLine> records, BackupGroupCopyPlan decision)
@@ -310,27 +332,10 @@ internal sealed partial class BackupChainApply
         // What the plan of the apply says of the file.
         public IReadOnlyList<ManifestLine> Records { get; } = records;
 
-        // The size of the group in the chain when this attempt found it.
-        public long BytesBefore { get; } = decision.ChainBytes - decision.BytesAdded + decision.BytesRemoved;
-
         // The newest decision.
         public BackupGroupCopyPlan Decision { get; set; } = decision;
 
         public bool HasSourceChanged { get; set; }
-
-        // By how much the group came to be larger than the plan of the apply says, where it has a record with a size.
-        public long BytesAbovePlan
-        {
-            get {
-                foreach (var record in Records)
-                {
-                    if (record.Kind is not ManifestLineKind.Resolved)
-                        return Decision.ChainBytes - record.Bytes;
-                }
-
-                return 0;
-            }
-        }
     }
 
 #pragma warning disable RCS1194 // Implement exception constructors
