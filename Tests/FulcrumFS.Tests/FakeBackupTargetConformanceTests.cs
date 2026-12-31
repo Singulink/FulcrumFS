@@ -241,6 +241,54 @@ internal sealed class FakeBackupTargetTestHost(FakeBackupTarget target, ManualTi
         }
     }
 
+    // Each call has two steps: before it does anything, and once it was carried out and nobody was told.
+    public override async Task<bool> InterruptAtStepAsync(BackupChainAddress chain, BackupChainWriter writer, int step, Func<Task> calls)
+    {
+        bool isInterrupted = false;
+
+        target.Calling = call =>
+        {
+            if (isInterrupted)
+                return Task.CompletedTask;
+
+            if (step > 1)
+            {
+                step -= 2;
+                return Task.CompletedTask;
+            }
+
+            isInterrupted = true;
+
+            if (step is 0)
+                target.CrashWriter(chain);
+            else
+                target.Fail(new(call.Operation, BackupTargetErrorKind.Unreachable) { IsCarriedOut = true });
+
+            return Task.CompletedTask;
+        };
+
+        try
+        {
+            await calls();
+        }
+        catch (FakeBackupCrashException) when (isInterrupted)
+        {
+        }
+        catch (BackupTargetException) when (isInterrupted)
+        {
+            target.CrashWriter(chain);
+        }
+        finally
+        {
+            target.Calling = null;
+        }
+
+        if (isInterrupted)
+            _interruptedChains.Add(chain);
+
+        return isInterrupted;
+    }
+
     private static FakeBackupOperation GetOperation(BackupTargetTestCall call)
     {
         return call switch

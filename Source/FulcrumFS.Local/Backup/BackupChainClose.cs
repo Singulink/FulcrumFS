@@ -8,8 +8,9 @@ namespace FulcrumFS.Backup;
 /// <b>It is one commit of <c>chain.info</c>,</b> under the lease of the chain and on the condition that the file is as it was read under that lease. So whatever
 /// interrupts it, the chain is open as it was or closed, and closing it again goes on from either.</para>
 /// <para>
-/// <b>A chain is never opened again,</b> so one that says that it is closed is left alone without its lease being taken. A chain that is being deleted is
-/// closed too.</para>
+/// <b>A chain is never opened again,</b> so one that says that it is closed is left alone. A chain that is being deleted is closed too. That is said only under
+/// the lease all the same: what a reader without it sees can be of a writer that ended before it was durable, and only the opening of the next writer makes it
+/// so.</para>
 /// <para>
 /// <b>The run</b> that is recorded is the one the chain is as of. An apply that was interrupted after its commit can have left a manifest one run ahead of it,
 /// which stays and which a restore reads like the others.</para>
@@ -44,11 +45,8 @@ internal static class BackupChainClose
 
         await using (reader.ConfigureAwait(false))
         {
-            if (await BackupChainInfoReader.TryReadAsync(reader, address, cancellationToken).ConfigureAwait(false) is not { } seen)
+            if (await BackupChainInfoReader.TryReadAsync(reader, address, cancellationToken).ConfigureAwait(false) is null)
                 return false;
-
-            if (seen.File.Closing is not null)
-                return true;
         }
 
         BackupChainWriter writer;

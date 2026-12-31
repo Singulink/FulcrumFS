@@ -277,6 +277,30 @@ public sealed class BackupChainCloseTests
         GetContent(target).ShouldBe(changed);
     }
 
+    // What a reader sees can be of a writer that ended before it was durable, which only the opening of the next writer makes it.
+    [TestMethod]
+    public async Task Close_ChainThatIsClosed_OpensAWriterBeforeItSaysSo_AndCommitsNothing()
+    {
+        var target = NewTarget();
+        (await CloseAsync(target)).ShouldBeTrue();
+        byte[] closed = GetContent(target);
+        var calls = new List<FakeBackupOperation>();
+
+        target.Calling = call =>
+        {
+            calls.Add(call.Operation);
+            return Task.CompletedTask;
+        };
+
+        (await CloseAsync(target)).ShouldBeTrue();
+        calls.ShouldContain(FakeBackupOperation.OpenWriter);
+        calls.ShouldNotContain(FakeBackupOperation.Commit);
+        GetContent(target).ShouldBe(closed);
+
+        target.Fail(new FakeBackupFailure(FakeBackupOperation.OpenWriter, BackupTargetErrorKind.Unreachable));
+        await ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => CloseAsync(target));
+    }
+
     // What was seen before the lease was taken does not count: the close goes on from what is there under it.
     [TestMethod]
     public async Task Close_ChainThatIsChangedBeforeTheLease_ClosesWhatIsThereThen()

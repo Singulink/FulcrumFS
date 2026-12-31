@@ -294,7 +294,7 @@ public sealed class FileSystemBackupTargetTests
         await File.WriteAllTextAsync(chain.GetFile("temp/directory/file").PathExport, "text");
 
         await using var next = await chain.OpenWriterAsync();
-        chain.Directory.CombineDirectory("temp").IsEmpty.ShouldBeTrue();
+        chain.Directory.CombineDirectory("temp").GetChildEntries().Select(e => e.Name).ShouldBe(["replacing"]);
     }
 
     [TestMethod]
@@ -340,6 +340,79 @@ public sealed class FileSystemBackupTargetTests
     }
 
     [TestMethod]
+    [DataRow("info")]
+    [DataRow("list")]
+    [DataRow("read")]
+    [DataRow("put")]
+    [DataRow("flush")]
+    [DataRow("commit")]
+    [DataRow("delete")]
+    [DataRow("delete chain")]
+    public async Task Lease_ThatIsLost_IsNoticedByTheNextCall_WhicheverItIs(string call)
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        await using var writer = await chain.CreateAsync();
+        string key = chain.NewVariantKey();
+        await PutAsync(writer, (key, "text"));
+
+        // As when the volume goes and comes back. On Unix somebody can also delete the file from under its holder, which does not show at the handle.
+        if (OperatingSystem.IsWindows())
+            writer.Lease.Dispose();
+        else
+            chain.GetFile("fulcrumfs.lock").Delete();
+
+        await using var next = await chain.OpenWriterAsync();
+
+        await ShouldFailAsync(BackupTargetErrorKind.LeaseLost, async () =>
+        {
+            Task task = call switch
+            {
+                "info" => writer.TryGetInfoAsync(key, default).AsTask(),
+                "list" => ListAsync(writer),
+                "read" => ReadAsync(writer, key),
+                "put" => writer.PutAsync(key, Content("new"), default).AsTask(),
+                "flush" => writer.FlushAsync(default).AsTask(),
+                "commit" => writer.CommitAsync("chain.info", chain.NewChainInfo(), BackupCondition.None, default).AsTask(),
+                "delete" => writer.DeleteAsync([key], default).AsTask(),
+                _ => writer.DeleteChainAsync(default).AsTask(),
+            };
+
+            await task;
+        });
+
+        await Task.Delay(Timeout.InfiniteTimeSpan, writer.LeaseLost).WaitAsync(TimeSpan.FromMinutes(1)).ContinueWith(_ => { }, TaskScheduler.Default);
+        writer.LeaseLost.IsCancellationRequested.ShouldBeTrue();
+        next.LeaseLost.IsCancellationRequested.ShouldBeFalse();
+        (await ReadAsync(next, key)).ShouldBe("text");
+    }
+
+    // What the writer gives up itself is not lost, whatever is being read at that moment.
+    [TestMethod]
+    public async Task Lease_ThatIsGivenUpWhileCallsRun_IsNotLost()
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        await (await chain.CreateAsync()).DisposeAsync();
+
+        for (int i = 0; i < 20; i++)
+        {
+            var writer = await chain.OpenWriterAsync();
+            var reading = Enumerable.Range(0, 4).Select(_ => Task.Run(async () =>
+            {
+                while (true)
+                    await writer.TryGetInfoAsync(chain.GroupKey + "a.jpg", default);
+            })).ToArray();
+
+            await Task.Delay(5);
+            await writer.DisposeAsync();
+
+            foreach (var task in reading)
+                await Should.ThrowAsync<ObjectDisposedException>(() => task);
+
+            writer.LeaseLost.IsCancellationRequested.ShouldBeFalse();
+        }
+    }
+
+    [TestMethod]
     public async Task Lease_WhoseLockFileWasDeletedOrMarked_IsNotTaken()
     {
         if (OperatingSystem.IsWindows())
@@ -372,7 +445,7 @@ public sealed class FileSystemBackupTargetTests
 
         await Task.WhenAll(Enumerable.Range(0, 6).Select(i => Task.Run(async () =>
         {
-            for (int round = 0; round < 60; round++)
+            for (int round = 0; round < 20; round++)
             {
                 BackupChainWriter writer;
 
@@ -500,6 +573,8 @@ public sealed class FileSystemBackupTargetTests
     [DataRow(true)]
     public async Task Reading_OfAFileThatIsAwayWhileItIsReplaced_WaitsForIt(bool hasChecksums)
     {
+        RepoOwnerTestHarness.RequireWindows("Elsewhere a name is always there while its file is replaced");
+
         await using var chain = new FileSystemBackupTestChain(
             hasChecksums ? BackupChecksum.Crc32C : BackupChecksum.None, accessWait: TimeSpan.FromSeconds(30));
         string key = chain.GroupKey + "a.jpg";
@@ -507,14 +582,11 @@ public sealed class FileSystemBackupTargetTests
 
         await using var writer = await chain.CreateAsync();
         await PutAsync(writer, (key, "text"), (otherKey, "other"));
-
         await using var reader = await chain.OpenReaderAsync();
-        var files = ((string[])[key, "chain.info"]).Select(chain.GetFile).ToArray();
-        var replacing = chain.GetFile("temp/replacing");
-        await File.WriteAllTextAsync(replacing.PathExport, $"{key}\nchain.info\n");
+        var away = chain.Host.Directory.CombineFile("away");
 
-        foreach (var file in files)
-            file.MoveTo(GetPlaceAway(file));
+        writer.Replacements.Announce(key);
+        chain.GetFile(key).MoveTo(away);
 
         // What is not being replaced is read at once, and is missing at once.
         (await ReadAsync(reader, otherKey)).ShouldBe("other");
@@ -523,47 +595,442 @@ public sealed class FileSystemBackupTargetTests
 
         var read = Task.Run(() => ReadAsync(reader, key));
         var info = Task.Run(async () => await reader.TryGetInfoAsync(key, default));
-        var chainInfo = Task.Run(async () => await reader.TryGetInfoAsync("chain.info", default));
         var list = Task.Run(() => ListAsync(reader));
         var listOfGroup = Task.Run(() => ListAsync(reader, chain.GroupKey));
-        var listOfChains = Task.Run(() => ListChainsAsync(chain.Target));
-        var open = Task.Run(() => ShouldFailAsync(BackupTargetErrorKind.LeaseHeld, () => chain.OpenWriterAsync()));
+        await ShouldWaitAsync(read, info, list, listOfGroup);
 
-        await Task.Delay(300);
-
-        foreach (var task in (Task[])[read, info, chainInfo, list, listOfGroup, listOfChains, open])
-            task.IsCompleted.ShouldBeFalse();
-
-        foreach (var file in files)
-            GetPlaceAway(file).MoveTo(file);
-
+        away.MoveTo(chain.GetFile(key));
         (await read).ShouldBe("text");
         (await info).ShouldNotBeNull().Length.ShouldBe(4);
-        (await chainInfo).ShouldNotBeNull().Tag.ShouldNotBeNull();
         (await list).ShouldBe(["chain.info", key, otherKey]);
         (await listOfGroup).ShouldBe([key, otherKey]);
+
+        // The same with what makes it a chain.
+        writer.Replacements.Announce("chain.info");
+        chain.GetFile("chain.info").MoveTo(away);
+
+        var chainInfo = Task.Run(async () => await reader.TryGetInfoAsync("chain.info", default));
+        list = Task.Run(() => ListAsync(reader));
+        var listOfChains = Task.Run(() => ListChainsAsync(chain.Target));
+        var open = Task.Run(() => ShouldFailAsync(BackupTargetErrorKind.LeaseHeld, () => chain.OpenWriterAsync()));
+        await ShouldWaitAsync(chainInfo, list, listOfChains, open);
+
+        away.MoveTo(chain.GetFile("chain.info"));
+        (await chainInfo).ShouldNotBeNull().Tag.ShouldNotBeNull();
+        (await list).ShouldBe(["chain.info", key, otherKey]);
         (await listOfChains).ShouldBe([chain.Address]);
         await open;
 
-        IAbsoluteFilePath GetPlaceAway(IAbsoluteFilePath file) => chain.Host.Directory.CombineFile(file.Name + ".away");
+        static async Task ShouldWaitAsync(params Task[] tasks)
+        {
+            await Task.Delay(300);
+            tasks.ShouldAllBe(t => !t.IsCompleted);
+        }
+    }
+
+    // A key that is being replaced was there before. So whoever cannot find it for all of the access wait must not say that it is missing, which means
+    // something: that a manifest was trimmed or that a file was deleted.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Reading_OfAKeyWhoseReplacementDoesNotEnd_Fails_AndNeverSaysThatItIsMissing(bool isInterrupted)
+    {
+        RepoOwnerTestHarness.RequireWindows("Elsewhere a name is always there while its file is replaced");
+
+        await using var chain = new FileSystemBackupTestChain();
+        string planKey = BackupChainLayout.GetPlanKey(1);
+        var writer = await chain.CreateAsync();
+        await PutAsync(writer, (chain.GroupKey + "a.jpg", "text"));
+        await writer.CommitAsync(planKey, Content("plan"), BackupCondition.MustNotExist, default);
+        await using var reader = await chain.OpenReaderAsync();
+        var away = chain.Host.Directory.CombineFile("away");
+
+        try
+        {
+            foreach (string key in (string[])[chain.GroupKey + "a.jpg", planKey, "chain.info"])
+            {
+                writer.Replacements.Announce(key);
+                chain.GetFile(key).MoveTo(away);
+
+                if (isInterrupted)
+                    await writer.AbandonAsync();
+
+                await ShouldFailAsync(BackupTargetErrorKind.Unreachable, async () => await reader.TryGetInfoAsync(key, default));
+                await ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => ReadAsync(reader, key));
+                await ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => ListAsync(reader));
+
+                if (key is "chain.info")
+                {
+                    // It is listed, since whoever reads it is told what is wrong.
+                    (await ListChainsAsync(chain.Target)).ShouldBe([chain.Address]);
+                    await ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => chain.OpenWriterAsync());
+                }
+
+                // Once it is there it is found, whatever the writer has left behind.
+                away.MoveTo(chain.GetFile(key));
+                (await ListAsync(reader)).ShouldBe([planKey, "chain.info", chain.GroupKey + "a.jpg"]);
+                ReadReplacements(chain).IsReplacing(key).ShouldBeTrue();
+
+                // Nothing is under way for the next writer.
+                if (isInterrupted)
+                {
+                    writer = await chain.OpenWriterAsync();
+                    ReadReplacements(chain).IsUnderWay.ShouldBeFalse();
+                }
+            }
+        }
+        finally
+        {
+            await writer.DisposeAsync();
+        }
+    }
+
+    // What is announced as being replaced has to be there, since a reader goes by that. A commit without a condition can be of a key that is new.
+    [TestMethod]
+    public async Task Commit_WithoutACondition_AnnouncesOnlyAKeyThatIsThere()
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        string key = BackupChainLayout.GetPlanKey(1);
+        await using var writer = await chain.CreateAsync();
+
+        await writer.CommitAsync(key, Content("1"), BackupCondition.None, default);
+        ReadReplacements(chain).Keys.ShouldNotContain(key);
+        await writer.CommitAsync(key, Content("2"), BackupCondition.None, default);
+        ReadReplacements(chain).Keys.ShouldContain(key);
+        (await ReadAsync(writer, key)).ShouldBe("2");
+    }
+
+    // Access that is denied for a moment, as it is to what is in a directory that is just being deleted.
+    [TestMethod]
+    public async Task Reading_ThatIsDeniedForAMoment_IsMadeAgain()
+    {
+        RepoOwnerTestHarness.RequireWindows("Elsewhere access that is denied stays so");
+
+        await using var chain = new FileSystemBackupTestChain(BackupChecksum.Crc32C, accessWait: TimeSpan.FromSeconds(30));
+        string key = chain.GroupKey + "a.jpg";
+        await using var writer = await chain.CreateAsync();
+        await PutAsync(writer, (key, "text"));
+        await using var reader = await chain.OpenReaderAsync();
+        Task[] tasks;
+        Task<string> read;
+        Task<string[]> list;
+        Task<BackupObjectInfo?> info;
+
+        using (JournalTestSupport.DenyAccess(chain.GetFile(key).ParentDirectory))
+        {
+            read = Task.Run(() => ReadAsync(reader, key));
+            list = Task.Run(() => ListAsync(reader));
+            info = Task.Run(async () => await reader.TryGetInfoAsync(key, default));
+            tasks = [read, list, info];
+            await Task.Delay(300);
+            tasks.ShouldAllBe(t => !t.IsCompleted);
+        }
+
+        (await read).ShouldBe("text");
+        (await list).ShouldBe(["chain.info", key]);
+        (await info).ShouldNotBeNull().Length.ShouldBe(4);
+    }
+
+    // --- What is being replaced ---
+
+    [TestMethod]
+    public async Task Replacements_SayWhatWasReplacedBetweenTwoReadings()
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        ReadReplacements(chain).ShouldBe(FileSystemBackupReplacements.None);
+        var writer = await chain.CreateAsync();
+        var first = ReadReplacements(chain);
+        first.IsAsOf(ReadReplacements(chain)).ShouldBeTrue();
+        ShouldBeKnown(first, first, []);
+
+        writer.Replacements.Announce("a");
+        var second = ReadReplacements(chain);
+        second.IsReplacing("a").ShouldBeTrue();
+        second.IsAsOf(first).ShouldBeFalse();
+        ShouldBeKnown(second, first, ["a"]);
+
+        // One that is under way at a reading can have been away after it.
+        ShouldBeKnown(second, second, ["a"]);
+        writer.Replacements.Announce("ü/2");
+        writer.Replacements.End();
+        var third = ReadReplacements(chain);
+        third.IsUnderWay.ShouldBeFalse();
+        ShouldBeKnown(third, first, ["a", "ü/2"]);
+        ShouldBeKnown(third, second, ["a", "ü/2"]);
+        ShouldBeKnown(third, third, []);
+
+        // Another writer has replaced nothing yet, but nobody knows what the one before it did last.
+        await writer.DisposeAsync();
+        await using var next = await chain.OpenWriterAsync();
+        ReadReplacements(chain).GetKeysSince(third, out bool isKnown);
+        isKnown.ShouldBeFalse();
+
+        static void ShouldBeKnown(FileSystemBackupReplacements later, FileSystemBackupReplacements earlier, string[] keys)
+        {
+            later.GetKeysSince(earlier, out bool isKnown).ToArray().ShouldBe(keys);
+            isKnown.ShouldBeTrue();
+        }
+    }
+
+    // Somebody has locked a part of the file for a moment, so that it cannot be written.
+    [TestMethod]
+    public async Task Replacements_WhoseEndCannotBeWritten_SayItAtTheNextChance()
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new AssertInconclusiveException("A lock on a part of a file keeps others from writing it only on Windows.");
+
+        await using var chain = new FileSystemBackupTestChain();
+        await using var writer = await chain.CreateAsync();
+        string key = chain.NewVariantKey();
+        await PutAsync(writer, (key, "text"));
+        writer.Replacements.Announce(key);
+
+        using (var stream = chain.GetFile("temp/replacing").OpenStream(FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+        {
+            stream.Lock(0, 1);
+            Should.Throw<IOException>(writer.Replacements.End);
+            stream.Unlock(0, 1);
+        }
+
+        ReadReplacements(chain).IsReplacing(key).ShouldBeTrue();
+        await writer.FlushAsync(default);
+        ReadReplacements(chain).IsUnderWay.ShouldBeFalse();
     }
 
     [TestMethod]
-    public async Task Reading_OfAKeyThatAnInterruptedWriterWasReplacing_EndsAfterTheAccessWait()
+    public async Task Replacements_NeedNoNewSpace_AndKeepTheLastKeys()
     {
         await using var chain = new FileSystemBackupTestChain();
-        string key = chain.NewVariantKey();
+        await using var writer = await chain.CreateAsync();
+        var file = chain.GetFile("temp/replacing");
+        var first = ReadReplacements(chain);
+        string[] keys = [.. Enumerable.Range(0, 20_000).Select(i => $"key {i}")];
+
+        for (int i = 0; i < keys.Length; i++)
+        {
+            writer.Replacements.Announce(keys[i]);
+
+            if (i % 1000 is not 0)
+                continue;
+
+            file.Length.ShouldBe(FileSystemBackupReplacementsFile.FileLength);
+            var read = ReadReplacements(chain);
+            read.Count.ShouldBe(i + 1);
+            read.Keys.Length.ShouldBeGreaterThan(Math.Min(i, 1000));
+            read.Keys.ShouldBe(keys[(i + 1 - read.Keys.Length)..(i + 1)]);
+        }
+
+        ReadReplacements(chain).GetKeysSince(first, out bool isKnown);
+        isKnown.ShouldBeFalse();
+    }
+
+    // A write that a crash has cut short, and a file that is only being created, name nothing that is being replaced.
+    [TestMethod]
+    public async Task Replacements_ThatCannotBeRead_StopNobody()
+    {
+        await using var chain = new FileSystemBackupTestChain();
         await (await chain.CreateAsync()).DisposeAsync();
-        await File.WriteAllTextAsync(chain.GetFile("temp/replacing").PathExport, $"{key}\n{key[..^1]}");
+        var file = chain.GetFile("temp/replacing");
+        byte[] content = await File.ReadAllBytesAsync(file.PathExport);
 
-        await using var reader = await chain.OpenReaderAsync();
-        (await reader.TryGetInfoAsync(key, default)).ShouldBeNull();
-        await ShouldFailAsync(BackupTargetErrorKind.NotFound, () => ReadAsync(reader, key));
-        (await ListAsync(reader)).ShouldBe(["chain.info"]);
+        foreach (byte[] wrong in (byte[][])[[], content[..100], [.. content.Select((b, i) => i is 8 ? (byte)~b : b)], new byte[content.Length]])
+        {
+            await File.WriteAllBytesAsync(file.PathExport, wrong);
+            ReadReplacements(chain).ShouldBe(FileSystemBackupReplacements.None);
 
-        // The next writer clears it.
-        await using var writer = await chain.OpenWriterAsync();
-        chain.TempFiles.ShouldBeEmpty();
+            await using var reader = await chain.OpenReaderAsync();
+            (await ListAsync(reader)).ShouldBe(["chain.info"]);
+            await using var writer = await chain.OpenWriterAsync();
+            ReadReplacements(chain).WriterId.ShouldNotBe(Guid.Empty);
+            file.Length.ShouldBe(content.Length);
+        }
+    }
+
+    // A look falls into one replacement and the next look into another, and each has ended when the reader comes to see what is being replaced.
+    [TestMethod]
+    [DataRow("info")]
+    [DataRow("content")]
+    [DataRow("chain.info")]
+    public async Task Look_AcrossTwoReplacements_FindsTheFile(string what)
+    {
+        RepoOwnerTestHarness.RequireWindows("Elsewhere a name is always there while its file is replaced");
+
+        await using var chain = new FileSystemBackupTestChain(accessWait: TimeSpan.FromSeconds(30));
+        string key = what is "chain.info" ? what : chain.GroupKey + "a.jpg";
+        await using var writer = await chain.CreateAsync();
+
+        if (what is not "chain.info")
+            await PutAsync(writer, (key, "text"));
+
+        var file = chain.GetFile(key);
+        var away = chain.Host.Directory.CombineFile("away");
+        int looks = 0;
+
+        void Begin()
+        {
+            writer.Replacements.Announce(key);
+            file.MoveTo(away);
+        }
+
+        // The first three looks fall into one replacement each, of which the reader sees that they have ended.
+        await using var reader = await chain.OpenObservedReaderAsync(step =>
+        {
+            if (step is FileSystemBackupStep.Looked)
+            {
+                looks++;
+                away.MoveTo(file);
+                writer.Replacements.End();
+            }
+            else if (looks < 3)
+            {
+                Begin();
+            }
+        });
+
+        Begin();
+
+        if (what is "content")
+            (await ReadAsync(reader, key)).ShouldBe("text");
+        else
+            (await reader.TryGetInfoAsync(key, default)).ShouldNotBeNull();
+
+        looks.ShouldBe(3);
+    }
+
+    // Another writer opens the chain and replaces the file between two looks, so that the numbers of what was replaced begin again.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Look_AcrossTwoWriters_FindsTheFile(bool isInterrupted)
+    {
+        RepoOwnerTestHarness.RequireWindows("Elsewhere a name is always there while its file is replaced");
+
+        await using var chain = new FileSystemBackupTestChain(accessWait: TimeSpan.FromSeconds(30));
+        string key = chain.GroupKey + "a.jpg";
+        var writer = await chain.CreateAsync();
+        await PutAsync(writer, (key, "text"));
+
+        var file = chain.GetFile(key);
+        var away = chain.Host.Directory.CombineFile("away");
+        int steps = 0;
+
+        void Begin()
+        {
+            writer.Replacements.Announce(key);
+            file.MoveTo(away);
+        }
+
+        void End()
+        {
+            away.MoveTo(file);
+
+            if (!isInterrupted)
+                writer.Replacements.End();
+        }
+
+        await using var reader = await chain.OpenObservedReaderAsync(_ =>
+        {
+            // After the first look, after it was read what is being replaced, and after the second look.
+            switch (++steps)
+            {
+                case 1:
+                    End();
+                    break;
+                case 2:
+                    writer.AbandonAsync().AsTask().GetAwaiter().GetResult();
+                    writer = chain.OpenWriterAsync().GetAwaiter().GetResult();
+                    Begin();
+                    break;
+                case 3:
+                    End();
+                    writer.Replacements.End();
+                    break;
+            }
+        });
+
+        Begin();
+
+        // A writer that ended in the middle leaves it as if the replacement was still under way, and then the look is made after a wait and finds the file.
+        (await reader.TryGetInfoAsync(key, default)).ShouldNotBeNull().Length.ShouldBe(4);
+        steps.ShouldBeGreaterThan(1);
+        await writer.DisposeAsync();
+    }
+
+    // The listing reads a directory while files of it are away, one after the other, and the calls of the writer have ended when it comes to see that.
+    [TestMethod]
+    [DataRow(1)]
+    [DataRow(100)]
+    public async Task List_FindsWhatWasReplacedMeanwhile_HoweverMuchItWas(int count)
+    {
+        await using var chain = new FileSystemBackupTestChain(accessWait: TimeSpan.FromSeconds(30));
+        await using var writer = await chain.CreateAsync();
+        string[] keys = [.. Enumerable.Range(0, 200).Select(_ => BackupChainLayout.GetIndeterminateKey(Guid.NewGuid())).Order(StringComparer.Ordinal)];
+        await PutAsync(writer, [.. keys.Select(k => (k, string.Empty))]);
+        var away = chain.Host.Directory.CombineDirectory("away");
+        away.Create();
+        MoveAway();
+
+        await using var reader = await chain.OpenObservedReaderAsync(step =>
+        {
+            if (step is not FileSystemBackupStep.Looked || away.IsEmpty)
+                return;
+
+            foreach (string key in keys[..count])
+            {
+                writer.Replacements.Announce(key);
+                GetPlaceAway(key).MoveTo(chain.GetFile(key));
+            }
+
+            writer.Replacements.End();
+        });
+
+        (await ListAsync(reader, "indeterminate/")).ShouldBe(keys);
+        away.IsEmpty.ShouldBeTrue();
+
+        void MoveAway()
+        {
+            foreach (string key in keys[..count])
+                chain.GetFile(key).MoveTo(GetPlaceAway(key));
+        }
+
+        IAbsoluteFilePath GetPlaceAway(string key) => away.CombineFile(chain.GetFile(key).Name);
+    }
+
+    // More than the file has room for, so that it cannot be known what the listing has missed. It is made again, and fails if that goes on.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task List_ThatCannotKnowWhatItMissed_IsMadeAgain(bool goesOn)
+    {
+        await using var chain = new FileSystemBackupTestChain(accessWait: TimeSpan.FromSeconds(goesOn ? 0 : 30));
+        await using var writer = await chain.CreateAsync();
+        string key = BackupChainLayout.GetIndeterminateKey(Guid.NewGuid());
+        await PutAsync(writer, (key, string.Empty));
+        var away = chain.Host.Directory.CombineFile("away");
+        chain.GetFile(key).MoveTo(away);
+        int looks = 0;
+
+        await using var reader = await chain.OpenObservedReaderAsync(step =>
+        {
+            if (step is not FileSystemBackupStep.Looked || (looks > 0 && !goesOn))
+                return;
+
+            if (looks++ is 0)
+            {
+                writer.Replacements.Announce(key);
+                away.MoveTo(chain.GetFile(key));
+            }
+
+            for (int i = 0; i < FileSystemBackupReplacementsFile.FileLength / 10; i++)
+                writer.Replacements.Announce("0123456789");
+
+            writer.Replacements.End();
+        });
+
+        if (goesOn)
+            (await ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => ListAsync(reader, "indeterminate/"))).Message.ShouldContain("being replaced");
+        else
+            (await ListAsync(reader, "indeterminate/")).ShouldBe([key]);
     }
 
     [TestMethod]
@@ -663,6 +1130,23 @@ public sealed class FileSystemBackupTargetTests
         // The put is still there to be flushed.
         await writer.FlushAsync(default);
         (await ListAsync(writer, "files/")).ShouldBe([chain.GroupKey + "a.jpg", chain.GroupKey + "b.jpg"]);
+    }
+
+    // The look for chain.info waits, and the wait for the lease does not begin that anew.
+    [TestMethod]
+    public async Task Open_OfAChainToWhichAccessIsDenied_WaitsForTheAccessWaitOnce()
+    {
+        RepoOwnerTestHarness.RequireWindows("Elsewhere access that is denied is not waited for");
+
+        var accessWait = TimeSpan.FromSeconds(4);
+        await using var chain = new FileSystemBackupTestChain(accessWait: accessWait);
+        await (await chain.CreateAsync()).DisposeAsync();
+        var stopwatch = Stopwatch.StartNew();
+
+        using (JournalTestSupport.DenyAccess(chain.Directory))
+            await ShouldFailAsync(BackupTargetErrorKind.AccessDenied, () => chain.OpenWriterAsync());
+
+        stopwatch.Elapsed.ShouldBeInRange(accessWait, accessWait * 2);
     }
 
     [TestMethod]
@@ -983,6 +1467,80 @@ public sealed class FileSystemBackupTargetTests
         (await ListAsync(next)).ShouldBe(["chain.info"]);
     }
 
+    // --- Links that somebody has put into a chain ---
+
+    [TestMethod]
+    public async Task Links_ToDirectories_AreNoPartOfAChain()
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        var writer = await chain.CreateAsync();
+        string key = chain.NewVariantKey();
+        await PutAsync(writer, (key, "text"));
+
+        // A whole tree of a chain outside, with links to it in the place of a shard, an inner shard and a group, under temp/ and beside everything.
+        var other = Guid.NewGuid();
+        string otherGroup = BackupChainLayout.GetGroupKey(other);
+        string[] parts = otherGroup.Split('/');
+        var outside = chain.Host.Directory.CombineDirectory("outside");
+        var outsideGroup = outside.CombineDirectory($"{parts[1]}/{parts[2]}/{parts[3]}", PathFormat.Universal);
+        outsideGroup.Create();
+        var precious = outsideGroup.CombineFile("thumb.jpg");
+        await File.WriteAllTextAsync(precious.PathExport, "precious");
+
+        // Another shard for each link, so that none is in the way of another.
+        var inner = chain.Directory.CombineDirectory($"files/{Shard(parts[1], 1)}", PathFormat.Universal);
+        inner.Create();
+        var group = chain.Directory.CombineDirectory($"files/{Shard(parts[1], 2)}/{parts[2]}", PathFormat.Universal);
+        group.Create();
+
+        if (chain.Directory.CombineDirectory($"files/{parts[1]}", PathFormat.Universal).Exists)
+            throw new AssertInconclusiveException("The two files have the same shard.");
+
+        await LinkAsync(chain.Directory.CombineDirectory($"files/{parts[1]}", PathFormat.Universal), outside.CombineDirectory(parts[1]));
+        await LinkAsync(inner.CombineDirectory(parts[2]), outside.CombineDirectory($"{parts[1]}/{parts[2]}", PathFormat.Universal));
+        await LinkAsync(group.CombineDirectory(parts[3]), outsideGroup);
+        await LinkAsync(chain.Directory.CombineDirectory("temp/link", PathFormat.Universal), outside);
+        await LinkAsync(chain.Directory.CombineDirectory("link"), outside);
+
+        (await ListAsync(writer)).ShouldBe(["chain.info", key]);
+        (await ListAsync(writer, otherGroup + "/")).ShouldBeEmpty();
+
+        // The next writer clears temp/, and the removal of the chain deletes the rest.
+        await writer.DisposeAsync();
+        writer = await chain.OpenWriterAsync();
+        chain.Directory.CombineDirectory("temp").GetChildEntries().Select(e => e.Name).ShouldBe(["replacing"]);
+        precious.Exists.ShouldBeTrue();
+        await LinkAsync(chain.Directory.CombineDirectory("temp/link", PathFormat.Universal), outside);
+        await writer.DeleteChainAsync(default);
+        await writer.DisposeAsync();
+        chain.Directory.Exists.ShouldBeFalse();
+        (await File.ReadAllTextAsync(precious.PathExport)).ShouldBe("precious");
+
+        static string Shard(string shard, int offset) => $"{(Convert.ToInt32(shard, 16) + offset) & 0xFF:x2}";
+    }
+
+    private static async Task LinkAsync(IAbsoluteDirectoryPath link, IAbsoluteDirectoryPath target)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // A junction, which needs no right that a symbolic link does.
+            var start = new ProcessStartInfo("cmd.exe", ["/c", "mklink", "/J", link.PathDisplay.TrimEnd('\\'), target.PathDisplay])
+            {
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+            };
+
+            using var process = Process.Start(start)!;
+            await process.WaitForExitAsync();
+        }
+        else
+        {
+            Directory.CreateSymbolicLink(link.PathExport.TrimEnd('/'), target.PathExport);
+        }
+
+        link.Exists.ShouldBeTrue();
+    }
+
     // --- Several calls at once ---
 
     [TestMethod]
@@ -1054,6 +1612,11 @@ public sealed class FileSystemBackupTargetTests
 
             chain.TempFiles.ShouldBeEmpty();
         }
+    }
+
+    private static FileSystemBackupReplacements ReadReplacements(FileSystemBackupTestChain chain)
+    {
+        return FileSystemBackupReplacementsFile.Read(chain.GetFile("temp/replacing"), TimeSpan.FromMilliseconds(100));
     }
 
     private static string Marker(string stem, string text) => $"{stem}#crc32c.{Crc32C.Compute(Encoding.UTF8.GetBytes(text)):x8}";

@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
-using System.Text;
 
 namespace FulcrumFS.Backup;
 
@@ -13,17 +12,30 @@ namespace FulcrumFS.Backup;
 /// <para>
 /// <b>A put</b> writes its content to a file under <c>temp/</c> and flushes that file. <b>The flush</b> renames the files of all puts into place, in any order,
 /// and then flushes the directories that changed. So a name that can be seen always has its whole content on the disk. Between the renames and the flush of the
-/// directories a file can be seen whose rename is not durable yet. If the process ends there, the next writer finds that file, and nothing that it makes
-/// durable can survive a power loss that undoes the rename, because the file system keeps the order of metadata operations.</para>
+/// directories a file can be seen whose rename is not durable yet. The process can end there, or the flush fail.</para>
+/// <para>
+/// <b>So the opening of a writer makes everything durable that the ones before it have changed,</b> before anything is read through it: whoever goes by what it
+/// reads also writes to other volumes, which a power loss does not set back with this one. It cannot know which directories those were, and need not. It makes
+/// a change of its own in the chain and flushes that, and the file system keeps the order of metadata operations: what is durable then includes every change
+/// before it. A flush of the directories that an earlier writer changed would not do, since a file system can take a directory that has not changed since for
+/// one that has nothing to flush.</para>
 /// <para>
 /// <b>A commit</b> makes such a flush first, tests its condition, writes and flushes the object under <c>temp/</c>, renames it into place and flushes the
 /// directory. <b>A deletion</b> is made at once, and the next flush makes it durable.</para>
 /// <para>
-/// <b>A replacement</b> is announced to whoever reads: from before the rename until the end of the call the key is named in a file under <c>temp/</c>, since
-/// the file of the key can look as if it was missing meanwhile (see <see cref="FileSystemBackupChain"/>).</para>
+/// <b>A replacement</b> is announced to whoever reads: the key is named in a file under <c>temp/</c> before the rename, since the file of the key can look as if
+/// it was missing meanwhile (see <see cref="FileSystemBackupChain"/>). Before the file of a key is deleted it is made durable that no replacement is under way,
+/// so that no power loss leaves a key announced that is gone (see <see cref="FileSystemBackupReplacementsFile"/>).</para>
 /// <para>
-/// <b>On Windows a directory cannot be flushed.</b> There each flush ends with one of the lock file, which writes the log of the volume (see
-/// <see cref="FileSystemBackupLease.FlushVolumeLog"/>).</para>
+/// <b>On Windows each flush of directories ends with one of the lock file,</b> which writes the log of the volume (see
+/// <see cref="FileSystemBackupLease.FlushVolumeLog"/>). The flush of a directory alone is said to do nothing on file systems other than NTFS.</para>
+/// <para>
+/// <b>Every call but a dispose begins by finding out whether the lease is still held,</b> those that read included. A removal of the chain finds it out before
+/// each file and directory, since the chain is another's once the lease is lost.</para>
+/// <para>
+/// <b>What a failure says:</b> of a call that has changed nothing that can be seen it has the kind that fits it, and otherwise it is
+/// <see cref="BackupTargetErrorKind.Unreachable"/>, so that nobody takes a call for not carried out that was. That a flush has placed some of its puts and then
+/// fails at another is no such change, since a put can be seen from its start on.</para>
 /// <para>
 /// <b>A flush of directories that fails ends the use of the writer:</b> every later call fails with the same kind of error. After such a failure the operating
 /// system can take the changes for written, so that another flush would succeed without having done anything. The next writer begins with what is there.</para>
@@ -35,8 +47,15 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
     private const int CopyBufferSize = 128 * 1024;
     private const int MaxOpenAttempts = 5;
 
+    // How often a replacement has to be denied while nobody holds the file open until the access counts as denied.
+    private const int MaxDeniedMoves = 5;
+
+    // How long the lock file is tried again at most while something has it open.
+    private static readonly TimeSpan _maxLeaseWait = TimeSpan.FromSeconds(2);
+
     private readonly FileSystemBackupChain _chain;
     private readonly FileSystemBackupLease _lease;
+    private readonly FileSystemBackupReplacementsFile _replacements;
     private readonly BackupChecksum _checksum;
 
     // Whoever has it is the only one to change anything in the chain but temp/.
@@ -46,11 +65,14 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
     private readonly CancellationTokenSource _ended = new();
     private readonly CancellationTokenSource _leaseLost = new();
 
+    // Completed once the lease has been given up by the end of the writer.
+    private readonly TaskCompletionSource _leaseGivenUp = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     // The directories with changes that are not durable yet. Used with the gate only.
     private readonly HashSet<IAbsoluteDirectoryPath> _changedDirectories = [];
 
-    // The file that names the keys whose files the call is replacing, if there are any. Used with the gate only.
-    private FileStream? _replacing;
+    // How many files and directories this writer has deleted. Used with the gate only.
+    private long _deletionCount;
 
     // Guards what follows.
     private readonly Lock _sync = new();
@@ -62,10 +84,12 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
     private bool _isEnded;
     private bool _isAbandoned;
 
-    private FileSystemBackupWriter(FileSystemBackupChain chain, FileSystemBackupLease lease, BackupChecksum checksum)
+    private FileSystemBackupWriter(
+        FileSystemBackupChain chain, FileSystemBackupLease lease, FileSystemBackupReplacementsFile replacements, BackupChecksum checksum)
     {
         _chain = chain;
         _lease = lease;
+        _replacements = replacements;
         _checksum = checksum;
     }
 
@@ -78,24 +102,46 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
     internal FileSystemBackupLease Lease => _lease;
 
     /// <summary>
-    /// Takes the lease of a chain, clears what an earlier writer left in <c>temp/</c>, and creates the directories and the info file of a chain that is new.
+    /// Gets the file in which the writer names what it replaces, for the tests.
     /// </summary>
+    internal FileSystemBackupReplacementsFile Replacements => _replacements;
+
+    /// <summary>
+    /// Takes the lease of a chain, clears what an earlier writer left in <c>temp/</c>, creates the directories and the info file of a chain that is new, and
+    /// makes everything durable that an earlier writer has changed.
+    /// </summary>
+    /// <remarks>
+    /// The lease is waited for a little, since on Windows any other program that has the lock file open for a moment, such as a virus scanner, stands in its way
+    /// as a writer does. So another writer is reported only after the access wait, or after 2 seconds if that is shorter.
+    /// </remarks>
     /// <exception cref="BackupTargetException">The chain could not be opened (see <see cref="BackupTarget.OpenWriterAsync"/>).</exception>
-    public static FileSystemBackupWriter Open(FileSystemBackupChain chain, BackupChainOpenMode mode, BackupChecksum checksum)
+    public static async Task<FileSystemBackupWriter> OpenAsync(
+        FileSystemBackupChain chain, BackupChainOpenMode mode, BackupChecksum checksum, CancellationToken cancellationToken)
     {
         try
         {
-            var lease = TakeLease(chain, mode);
+            var lease = await TakeLeaseAsync(chain, mode, cancellationToken).ConfigureAwait(false);
 
             try
             {
                 // Looked for again, now that nobody else can remove the chain.
                 bool isNew = !HasChainInfo(chain, mode);
 
-                Prepare(chain, lease, isNew);
-                chain.IsHeld = true;
+                PrepareChain(chain, isNew);
+                var replacements = FileSystemBackupReplacementsFile.Open(chain.ReplacingFile, chain.AccessWait);
 
-                return new FileSystemBackupWriter(chain, lease, checksum);
+                try
+                {
+                    MakeEverythingDurable(chain, lease);
+                }
+                catch
+                {
+                    replacements.Dispose();
+                    throw;
+                }
+
+                chain.IsHeld = true;
+                return new FileSystemBackupWriter(chain, lease, replacements, checksum);
             }
             catch
             {
@@ -113,6 +159,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
     public override async ValueTask<BackupObjectInfo?> TryGetInfoAsync(string key, CancellationToken cancellationToken)
     {
         ThrowIfNotUsable();
+        ThrowIfLeaseIsLost();
         cancellationToken.ThrowIfCancellationRequested();
 
         return await _chain.TryGetInfoAsync(key, cancellationToken).ConfigureAwait(false);
@@ -122,6 +169,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
     public override async IAsyncEnumerable<BackupObjectInfo> ListAsync(string prefix, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         ThrowIfNotUsable();
+        ThrowIfLeaseIsLost();
         cancellationToken.ThrowIfCancellationRequested();
 
         foreach (var info in _chain.List(prefix))
@@ -137,6 +185,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
     public override async ValueTask<BackupObjectStream> OpenReadAsync(string key, long offset, CancellationToken cancellationToken)
     {
         ThrowIfNotUsable();
+        ThrowIfLeaseIsLost();
         cancellationToken.ThrowIfCancellationRequested();
 
         return await _chain.OpenReadAsync(key, offset, cancellationToken).ConfigureAwait(false);
@@ -158,22 +207,25 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
 
         try
         {
+            ThrowIfLeaseIsLost();
+
             bool keepsChecksum = _checksum is BackupChecksum.Crc32C && FileSystemBackupChain.GetMarkerPrefix(key) is not null;
             var written = await RunAsync(ct => WriteTempFileAsync(content, keepsChecksum, isCommit: false, ct), cancellationToken).ConfigureAwait(false);
 
             lock (_sync)
             {
-                // A put of the same key that was not flushed is replaced. A flush that runs can be moving its file just now, so the next one deletes it.
-                if (_pendingPuts.TryGetValue(key, out var replaced))
-                    _replacedTempFiles.Add(replaced.File);
-
-                _pendingPuts[key] = new PendingPut(written.File, keepsChecksum ? written.Checksum : null);
-
                 if (!_isEnded)
+                {
+                    // A put of the same key that was not flushed is replaced. A flush that runs can be moving its file just now, so the next one deletes it.
+                    if (_pendingPuts.TryGetValue(key, out var replaced))
+                        _replacedTempFiles.Add(replaced.File);
+
+                    _pendingPuts[key] = new PendingPut(written.File, keepsChecksum ? written.Checksum : null);
                     return;
+                }
             }
 
-            // The writer ended meanwhile and has deleted its other files already.
+            // The writer ended meanwhile and can have deleted its other files already. A flush that still runs must not find this one.
             DeleteTempFile(written.File);
             ThrowIfNotUsable();
         }
@@ -256,33 +308,69 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         return false;
     }
 
-    private static FileSystemBackupLease TakeLease(FileSystemBackupChain chain, BackupChainOpenMode mode)
+    private static async Task<FileSystemBackupLease> TakeLeaseAsync(FileSystemBackupChain chain, BackupChainOpenMode mode, CancellationToken cancellationToken)
     {
-        for (int attempt = 1; ; attempt++)
-        {
-            chain.ThrowIfNotReachable();
-            HasChainInfo(chain, mode);
+        var retry = new FileSystemBackupRetry(chain.AccessWait < _maxLeaseWait ? chain.AccessWait : _maxLeaseWait);
+        int missingCount = 0;
 
+        while (true)
+        {
             try
             {
+                // Looked for before every attempt: whoever has the lock file can be removing the chain, and a new lock file must not be created in what is left
+                // of it.
+                chain.ThrowIfNotReachable();
+                HasChainInfo(chain, mode);
+
                 if (mode is BackupChainOpenMode.CreateIfMissing)
                     chain.Directory.Create();
 
-                return FileSystemBackupLease.TryTake(chain.LockFile) ?? throw new BackupTargetException(
-                    BackupTargetErrorKind.LeaseHeld, $"Another writer holds the backup chain '{chain.Directory.PathDisplay}'.");
+                if (FileSystemBackupLease.TryTake(chain.LockFile) is { } lease)
+                    return lease;
+
+                if (!retry.CanRetry())
+                {
+                    throw new BackupTargetException(
+                        BackupTargetErrorKind.LeaseHeld, $"Another writer holds the backup chain '{chain.Directory.PathDisplay}'.");
+                }
             }
-            catch (DirectoryNotFoundException) when (attempt < MaxOpenAttempts)
+            catch (DirectoryNotFoundException) when (++missingCount < MaxOpenAttempts)
             {
                 // Another writer has just removed the chain, or another chain of the repository that was the last one.
+                continue;
             }
+            catch (FileDeletePendingException) when (retry.CanRetry())
+            {
+                // Somebody has deleted the lock file while another program had it open. No writer has it, so it is an error of its own if that goes on.
+            }
+            catch (Exception ex) when (OperatingSystem.IsWindows() && IsAccessDenied(ex) && retry.CanRetry())
+            {
+                // Windows also denies access to what is in a directory that is just being deleted, as that of a chain is whose writer removes it. That cannot be
+                // told from access that is really denied, unless it goes on. The look for chain.info has waited for that itself, so its failure is not one of these.
+            }
+
+            await FileSystemBackupRetry.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        static bool IsAccessDenied(Exception exception)
+        {
+            return exception is UnauthorizedAccessException or UnauthorizedIOAccessException;
         }
     }
 
-    private static void Prepare(FileSystemBackupChain chain, FileSystemBackupLease lease, bool isNew)
+    private static void PrepareChain(FileSystemBackupChain chain, bool isNew)
     {
-        // What cannot be deleted stays until the next writer: every name in it is used once.
-        new RepoTempDirectory(chain.TempDirectory).Clear();
         chain.TempDirectory.Create();
+
+        // What is made there has to be on the volume of the chain, and what is in the place that a link leads to is not the chain's to delete.
+        if (FileSystemBackupChain.IsLink(chain.TempDirectory))
+        {
+            throw new BackupTargetException(
+                BackupTargetErrorKind.Unsupported,
+                $"The directory '{chain.TempDirectory.PathDisplay}' of the backup chain is a link to somewhere else. It is created again once the link is deleted.");
+        }
+
+        ClearTempDirectory(chain, isEndOfChain: false);
 
         bool isMarked = FileSystemBackupChain.Exists(chain.InfoFile);
 
@@ -304,9 +392,51 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
             DurableIO.FlushDirectory(chain.Directory);
             DurableIO.FlushDirectory(chain.RepositoryDirectory);
             DurableIO.FlushDirectory(chain.TargetDirectory);
+        }
+    }
+
+    // What cannot be deleted stays until the next writer: every name is used once, but that of the one file that is there for as long as the chain.
+    private static void ClearTempDirectory(FileSystemBackupChain chain, bool isEndOfChain)
+    {
+        foreach (var entry in ListEntries(chain.TempDirectory))
+        {
+            if (!isEndOfChain && entry.Name == chain.ReplacingFile.Name)
+                continue;
+
+            try
+            {
+                if (entry is IAbsoluteDirectoryPath directory && !FileSystemBackupChain.IsLink(directory))
+                    directory.Delete(recursive: true);
+                else
+                    TryDeleteFileOrLink(entry);
+            }
+            catch (Exception ex) when (FileSystemBackupErrors.IsFileSystemError(ex))
+            {
+            }
+        }
+    }
+
+    // Makes every change durable that was made in the chain before this, by whichever writer (see the remarks of the type). What it creates for that is empty,
+    // so that it needs no more space than the commit does that whoever frees space begins with.
+    private static void MakeEverythingDurable(FileSystemBackupChain chain, FileSystemBackupLease lease)
+    {
+        var file = GetNewTempFile(chain);
+
+        try
+        {
+            using (var stream = file.OpenStream(FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0))
+                DurableIO.FlushFile(stream);
+
+            DurableIO.FlushDirectory(chain.TempDirectory);
 
             if (OperatingSystem.IsWindows())
                 lease.FlushVolumeLog();
+
+            chain.Observer?.Invoke(FileSystemBackupStep.Durable);
+        }
+        finally
+        {
+            DeleteTempFile(file);
         }
     }
 
@@ -326,6 +456,11 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         };
 
         throw new BackupTargetException(BackupTargetErrorKind.Unsupported, $"The info file '{chain.InfoFile.PathDisplay}' of the backup chain {problem}.");
+    }
+
+    private static IAbsoluteFilePath GetNewTempFile(FileSystemBackupChain chain)
+    {
+        return chain.TempDirectory.CombineFile(RandomNumberGenerator.GetHexString(16, lowercase: true), PathOptions.None);
     }
 
     // Best effort: whoever opens the next writer clears the directory.
@@ -394,7 +529,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
                 }
                 finally
                 {
-                    EndReplacements();
+                    EndReplacement();
                     _gate.Release();
                 }
             },
@@ -403,38 +538,60 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
 
     private async ValueTask EndAsync(bool isAbandoned)
     {
+        bool isFirst;
+
         lock (_sync)
         {
-            if (_isEnded)
-                return;
+            isFirst = !_isEnded;
 
-            _isEnded = true;
-            _isAbandoned = isAbandoned;
+            if (isFirst)
+            {
+                _isEnded = true;
+                _isAbandoned = isAbandoned;
+            }
         }
 
-        await _ended.CancelAsync().ConfigureAwait(false);
-
-        // The lease must not end while a call is still changing something.
-        await _gate.WaitAsync().ConfigureAwait(false);
+        if (!isFirst)
+        {
+            // The one before can still be waiting for a call, and whoever disposes a writer goes by that its lease is given up then.
+            await _leaseGivenUp.Task.ConfigureAwait(false);
+            return;
+        }
 
         try
         {
-            if (isAbandoned)
-                return;
-
-            lock (_sync)
-            {
-                foreach (var put in _pendingPuts.Values)
-                    DeleteTempFile(put.File);
-
-                foreach (var file in _replacedTempFiles)
-                    DeleteTempFile(file);
-            }
+            // Runs all that the content of a put or a commit has registered on its token, and then throws what that has thrown.
+            await _ended.CancelAsync().ConfigureAwait(false);
         }
         finally
         {
-            _lease.Dispose();
-            _gate.Release();
+            // The lease must not end while a call is still changing something.
+            await _gate.WaitAsync().ConfigureAwait(false);
+
+            try
+            {
+                if (!isAbandoned)
+                    DeleteTempFilesOfPuts();
+            }
+            finally
+            {
+                _replacements.Dispose();
+                _lease.Dispose();
+                _gate.Release();
+                _leaseGivenUp.SetResult();
+            }
+        }
+    }
+
+    private void DeleteTempFilesOfPuts()
+    {
+        lock (_sync)
+        {
+            foreach (var put in _pendingPuts.Values)
+                DeleteTempFile(put.File);
+
+            foreach (var file in _replacedTempFiles)
+                DeleteTempFile(file);
         }
     }
 
@@ -448,9 +605,18 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         }
         catch (Exception ex) when (ex is ObjectDisposedException || FileSystemBackupErrors.IsFileSystemError(ex))
         {
+            lock (_sync)
+            {
+                // The writer gave it up itself: it is being disposed, or has removed its chain.
+                ThrowIfNotUsableLocked();
+
+                if (_isRemoved)
+                    return;
+            }
+
             Fail(new BackupTargetException(
                 BackupTargetErrorKind.LeaseLost,
-                $"The lock file of the backup chain '{_chain.Directory.PathDisplay}' can no longer be written. {ex.Message}",
+                $"The lock file of the backup chain '{_chain.Directory.PathDisplay}' is no longer held. {ex.Message}",
                 ex));
         }
     }
@@ -489,7 +655,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
     // Writes content to a new file under temp/ and flushes it. What the content throws comes out as it is.
     private async Task<WrittenFile> WriteTempFileAsync(BackupContent content, bool keepsChecksum, bool isCommit, CancellationToken cancellationToken)
     {
-        var file = _chain.TempDirectory.CombineFile(RandomNumberGenerator.GetHexString(16, lowercase: true), PathOptions.None);
+        var file = GetNewTempFile(_chain);
         bool isWritten = false;
 
         try
@@ -593,6 +759,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
     {
         try
         {
+            _chain.Observer?.Invoke(FileSystemBackupStep.Changing);
             return file.OpenAsyncStream(FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0);
         }
         catch (Exception ex) when (FileSystemBackupErrors.IsFileSystemError(ex))
@@ -653,7 +820,13 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         try
         {
             ThrowIfLeaseIsLost();
-            isMoved = await TryMoveAsync(written.File, key, condition.Kind is not BackupConditionKind.MustNotExist, cancellationToken).ConfigureAwait(false);
+
+            // As for a put, only a key that is there is announced as one that is being replaced.
+            if (condition.Kind is not BackupConditionKind.MustMatch)
+                isMoved = await TryMoveAsync(written.File, key, overwrite: false, cancellationToken).ConfigureAwait(false);
+
+            if (!isMoved && condition.Kind is not BackupConditionKind.MustNotExist)
+                isMoved = await TryMoveAsync(written.File, key, overwrite: true, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -664,7 +837,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         if (!isMoved)
             throw GetConflictException();
 
-        // From here on the object can be seen, so nothing stops the call any more.
+        // From here on the object can be seen, so nothing stops the call any more, and whatever fails leaves its outcome unknown.
         FlushDirectories();
         return written.Tag;
 
@@ -675,18 +848,18 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         }
     }
 
-    // Moves the file of a put into place, with its checksum marker. A marker is there only while its data file is, whatever interrupts this.
+    // Moves the file of a put into place, with its checksum marker. A marker is there only while its data file is, whatever interrupts this. If somebody has
+    // deleted a data file by hand, its marker can still be there, and says nothing of the new one. So markers go first, whether there is a file or not.
     private async Task PlaceAsync(string key, PendingPut put, CancellationToken cancellationToken)
     {
         var file = _chain.GetFile(key);
 
         if (!put.IsPlaced)
         {
+            await DeleteMarkersAsync(key, cancellationToken).ConfigureAwait(false);
+
             if (!await TryMoveAsync(put.File, key, overwrite: false, cancellationToken).ConfigureAwait(false))
-            {
-                await DeleteMarkersAsync(key, cancellationToken).ConfigureAwait(false);
                 await TryMoveAsync(put.File, key, overwrite: true, cancellationToken).ConfigureAwait(false);
-            }
 
             put.IsPlaced = true;
         }
@@ -698,6 +871,8 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
 
         try
         {
+            _chain.Observer?.Invoke(FileSystemBackupStep.Changing);
+
             // One that is there already is from a flush that failed after it. One that cannot be created because it is being deleted is done without.
             var result = file.ParentDirectory.CombineFile(marker, PathOptions.None).TryCreateNew();
 
@@ -706,7 +881,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         }
         catch (Exception ex) when (FileSystemBackupErrors.IsFileSystemError(ex))
         {
-            throw FileSystemBackupErrors.Create($"The checksum of '{file.PathDisplay}' could not be written.", ex);
+            throw FileSystemBackupErrors.CreateAfterChange($"The checksum of '{file.PathDisplay}' could not be written.", ex);
         }
     }
 
@@ -718,6 +893,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         var retry = new FileSystemBackupRetry(_chain.AccessWait);
         bool hasCreatedDirectory = false;
         bool isAnnounced = !overwrite;
+        int deniedCount = 0;
 
         while (true)
         {
@@ -725,10 +901,11 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
             {
                 if (!isAnnounced)
                 {
-                    AnnounceReplacement(key);
+                    _replacements.Announce(key);
                     isAnnounced = true;
                 }
 
+                _chain.Observer?.Invoke(FileSystemBackupStep.Changing);
                 var result = source.TryMoveToExclusive(file, overwrite);
 
                 switch (result.Status)
@@ -770,9 +947,13 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
             {
                 throw GetInUseException(file);
             }
+            catch (UnauthorizedIOAccessException) when (OperatingSystem.IsWindows() && ++deniedCount < MaxDeniedMoves)
+            {
+                // The last one who held it open can have closed it just now.
+            }
             catch (Exception ex) when (FileSystemBackupErrors.IsInUse(ex) && retry.CanRetry())
             {
-                // Somebody still reads the file in which an earlier call has named its keys.
+                // Where the file system says of a file that is held open that it is in use.
             }
             catch (Exception ex) when (FileSystemBackupErrors.IsFileSystemError(ex))
             {
@@ -788,24 +969,33 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         }
     }
 
-    // Names a key whose file is about to be replaced, for whoever finds it missing meanwhile. It stays named until the call that has the gate ends, and not
-    // only until the rename has ended, so that a listing that has just missed the file still finds the key.
-    private void AnnounceReplacement(string key)
+    private void EndReplacement()
     {
-        _replacing ??= _chain.ReplacingFile.OpenStream(FileMode.Create, FileAccess.Write, FileShare.Read | FileShare.Delete, bufferSize: 0);
-        _replacing.Write(Encoding.UTF8.GetBytes(key + "\n"));
-    }
-
-    private void EndReplacements()
-    {
-        if (_replacing is null)
+        if (_isAbandoned)
             return;
 
-        _replacing.Dispose();
-        _replacing = null;
+        try
+        {
+            _replacements.End();
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException || FileSystemBackupErrors.IsFileSystemError(ex))
+        {
+            // The volume has gone, which the next call finds out.
+        }
+    }
 
-        if (!_isAbandoned)
-            DeleteTempFile(_chain.ReplacingFile);
+    // Makes durable that no replacement is under way, before the file of a key is deleted.
+    private void SettleReplacements()
+    {
+        try
+        {
+            if (_replacements.Settle())
+                _chain.Observer?.Invoke(FileSystemBackupStep.ReplacementsDurable);
+        }
+        catch (Exception ex) when (FileSystemBackupErrors.IsFileSystemError(ex))
+        {
+            throw FileSystemBackupErrors.Create($"The file '{_chain.ReplacingFile.PathDisplay}' of the backup chain could not be flushed.", ex);
+        }
     }
 
     private static bool IsHeldOpen(IAbsoluteFilePath file)
@@ -845,14 +1035,20 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         try
         {
             foreach (var directory in _changedDirectories)
+            {
+                _chain.Observer?.Invoke(FileSystemBackupStep.Changing);
                 DurableIO.FlushDirectory(directory);
+            }
 
             if (OperatingSystem.IsWindows())
                 _lease.FlushVolumeLog();
+
+            _chain.Observer?.Invoke(FileSystemBackupStep.Durable);
         }
         catch (Exception ex) when (ex is ObjectDisposedException || FileSystemBackupErrors.IsFileSystemError(ex))
         {
-            Fail(FileSystemBackupErrors.Create($"The changes of the backup chain '{_chain.Directory.PathDisplay}' could not be made durable.", ex));
+            ThrowIfLeaseIsLost();
+            Fail(FileSystemBackupErrors.CreateAfterChange($"The changes of the backup chain '{_chain.Directory.PathDisplay}' could not be made durable.", ex));
         }
 
         _changedDirectories.Clear();
@@ -865,6 +1061,17 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         ThrowIfPutsAreNotFlushed();
         ThrowIfLeaseIsLost();
 
+        try
+        {
+            if (keys.Count > 0)
+                SettleReplacements();
+        }
+        catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.OutOfSpace)
+        {
+            // Some file systems need space even for that, and a deletion is what gives it. The next writer puts right what a power loss could leave then.
+        }
+
+        long deletionCount = _deletionCount;
         var failures = new List<BackupDeleteFailure>();
         var groups = new HashSet<IAbsoluteDirectoryPath>();
         var remaining = new List<string>(keys);
@@ -905,8 +1112,15 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         foreach (string key in remaining)
             failures.Add(new(key, GetInUseException(_chain.GetFile(key))));
 
-        if (isAnyMissing)
-            _chain.ThrowIfNotReachable();
+        try
+        {
+            if (isAnyMissing)
+                _chain.ThrowIfNotReachable();
+        }
+        catch (BackupTargetException ex) when (_deletionCount != deletionCount)
+        {
+            throw FileSystemBackupErrors.CreateAfterChange("The keys were deleted only in part.", ex);
+        }
 
         foreach (var group in groups)
             DeleteGroupIfEmpty(group);
@@ -922,6 +1136,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
             if (!group.IsEmpty)
                 return;
 
+            _chain.Observer?.Invoke(FileSystemBackupStep.Changing);
             group.Delete();
             SetDeleted(group);
         }
@@ -932,6 +1147,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
 
     private void SetDeleted(IAbsoluteDirectoryPath directory)
     {
+        _deletionCount++;
         _changedDirectories.Remove(directory);
         _changedDirectories.Add(directory.ParentDirectory!);
     }
@@ -947,45 +1163,73 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         }
 
         ThrowIfLeaseIsLost();
+        long deletionCount = _deletionCount;
 
-        // 1. Everything but chain.info and the machinery, with whatever else somebody has put there.
-        foreach (var entry in ListEntries(_chain.Directory))
+        try
         {
-            if (entry.Name is BackupChainLayout.ChainInfoFileKey or BackupChainLayout.InfoFileKey or FileRepoPaths.RepoLockFileName
-                or BackupChainLayout.TempDirectoryKey)
+            // 1. Everything but chain.info and the machinery, with whatever else somebody has put there.
+            foreach (var entry in ListEntries(_chain.Directory))
             {
-                continue;
+                if (entry.Name is BackupChainLayout.ChainInfoFileKey or BackupChainLayout.InfoFileKey or FileRepoPaths.RepoLockFileName
+                    or BackupChainLayout.TempDirectoryKey)
+                {
+                    continue;
+                }
+
+                await DeleteEntryAsync(entry, cancellationToken).ConfigureAwait(false);
             }
 
-            await DeleteEntryAsync(entry, cancellationToken).ConfigureAwait(false);
+            FlushDirectories();
+            SettleReplacements();
+
+            // 2. The end of the chain. The mark that keeps it from being opened as a repository is there for longer than it.
+            await DeleteEntryAsync(_chain.ChainInfoFile, cancellationToken).ConfigureAwait(false);
+            FlushDirectories();
+            ThrowIfLeaseIsLost();
         }
-
-        FlushDirectories();
-        ThrowIfLeaseIsLost();
-
-        // 2. The end of the chain. The mark that keeps it from being opened as a repository is there for longer than it.
-        await DeleteEntryAsync(_chain.ChainInfoFile, cancellationToken).ConfigureAwait(false);
-        FlushDirectories();
+        catch (BackupTargetException ex) when (
+            _deletionCount != deletionCount && ex.Kind is not (BackupTargetErrorKind.Unreachable or BackupTargetErrorKind.LeaseLost))
+        {
+            throw FileSystemBackupErrors.CreateAfterChange("The backup chain was removed only in part.", ex);
+        }
 
         lock (_sync)
             _isRemoved = true;
 
         _chain.IsHeld = false;
 
-        // 3. What is left means nothing. The directory of the repository goes with its last chain.
-        TryRemove(() => _chain.TempDirectory.Delete(recursive: true));
-        TryRemove(() => _chain.InfoFile.Delete());
-        TryRemove(_lease.Remove);
+        // 3. What is left means nothing. The directory of the repository goes with its last chain. Without the lease it can be the beginning of a new chain.
+        _replacements.Dispose();
+        TryRemove(() =>
+        {
+            _lease.Probe();
+
+            if (!FileSystemBackupChain.IsLink(_chain.TempDirectory))
+                ClearTempDirectory(_chain, isEndOfChain: true);
+
+            _chain.TempDirectory.Delete();
+        });
+        TryRemove(() =>
+        {
+            _lease.Probe();
+            _chain.InfoFile.Delete();
+        });
+        TryRemove(() =>
+        {
+            _lease.Probe();
+            _lease.Remove();
+        });
         TryRemove(() => _chain.Directory.Delete());
         TryRemove(() => _chain.RepositoryDirectory.Delete());
 
-        static void TryRemove(Action remove)
+        void TryRemove(Action remove)
         {
             try
             {
+                _chain.Observer?.Invoke(FileSystemBackupStep.Changing);
                 remove();
             }
-            catch (Exception ex) when (FileSystemBackupErrors.IsFileSystemError(ex))
+            catch (Exception ex) when (ex is ObjectDisposedException || FileSystemBackupErrors.IsFileSystemError(ex))
             {
             }
         }
@@ -1003,12 +1247,23 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         }
     }
 
-    // Deletes a file, or a directory with all that is in it, trying each again for the access wait while somebody holds it open.
+    // Deletes a file, or a directory with all that is in it, trying each again for the access wait while somebody holds it open. Of a link to a directory, which
+    // somebody can have put into the chain, it deletes the link and nothing else.
     private async Task DeleteEntryAsync(IAbsolutePath entry, CancellationToken cancellationToken)
     {
         var directory = entry as IAbsoluteDirectoryPath;
+        bool isLink;
 
-        if (directory is not null)
+        try
+        {
+            isLink = directory is not null && FileSystemBackupChain.IsLink(directory);
+        }
+        catch (Exception ex) when (FileSystemBackupErrors.IsFileSystemError(ex))
+        {
+            throw GetDeleteException(entry, ex);
+        }
+
+        if (directory is not null && !isLink)
         {
             foreach (var child in ListEntries(directory))
                 await DeleteEntryAsync(child, cancellationToken).ConfigureAwait(false);
@@ -1019,12 +1274,19 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            ThrowIfLeaseIsLost();
 
             try
             {
                 if (directory is not null)
                 {
-                    directory.Delete();
+                    _chain.Observer?.Invoke(FileSystemBackupStep.Changing);
+
+                    if (isLink)
+                        TryDeleteFileOrLink(directory);
+                    else
+                        directory.Delete();
+
                     SetDeleted(directory);
                     return;
                 }
@@ -1058,6 +1320,11 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         {
             markers = _chain.GetMarkers(key);
         }
+        catch (DirectoryNotFoundException)
+        {
+            // The group is new. Whether the target is there shows when something is put into it.
+            return;
+        }
         catch (Exception ex) when (FileSystemBackupErrors.IsFileSystemError(ex))
         {
             throw GetDeleteException(_chain.GetFile(key), ex);
@@ -1088,12 +1355,27 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
 
     private FileDeleteStatus TryDelete(IAbsoluteFilePath file)
     {
+        _chain.Observer?.Invoke(FileSystemBackupStep.Changing);
         var status = file.TryDelete().Status;
 
         if (status is FileDeleteStatus.Deleted)
+        {
+            _deletionCount++;
             _changedDirectories.Add(file.ParentDirectory);
+        }
 
         return status;
+    }
+
+    // Deletes a file or a link, and never what a link leads to. A link to a directory is deleted like a directory on Windows and like a file on Unix.
+    private static void TryDeleteFileOrLink(IAbsolutePath entry)
+    {
+        if (entry is IAbsoluteFilePath file)
+            file.TryDelete();
+        else if (OperatingSystem.IsWindows())
+            ((IAbsoluteDirectoryPath)entry).Delete();
+        else
+            entry.ParentDirectory!.CombineFile(entry.Name, PathOptions.None).TryDelete();
     }
 
     private static bool IsInUse(FileDeleteStatus status) => status is FileDeleteStatus.InUse or FileDeleteStatus.DeletePending;

@@ -61,6 +61,11 @@ public sealed class FileSystemBackupTarget : BackupTarget
     /// </summary>
     internal TimeSpan AccessWait { get; init; } = TimeSpan.FromSeconds(8);
 
+    /// <summary>
+    /// Gets or sets the test-only observer of the chains that are opened from then on (see <see cref="FileSystemBackupChain.Observer"/>).
+    /// </summary>
+    internal Action<FileSystemBackupStep>? Observer { get; set; }
+
     /// <inheritdoc/>
     internal override bool TrimsItself => false;
 
@@ -94,13 +99,14 @@ public sealed class FileSystemBackupTarget : BackupTarget
     internal override async ValueTask<BackupChainWriter> OpenWriterAsync(
         BackupChainAddress chain, BackupChainOpenMode mode, CancellationToken cancellationToken)
     {
-        return await Task.Run(() => FileSystemBackupWriter.Open(GetChain(chain), mode, _checksum), cancellationToken).ConfigureAwait(false);
+        return await Task.Run(() => FileSystemBackupWriter.OpenAsync(GetChain(chain), mode, _checksum, cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
     /// Gets the directory of a chain. Nothing is looked at.
     /// </summary>
-    internal FileSystemBackupChain GetChain(BackupChainAddress chain) => new(_directory, chain, AccessWait);
+    internal FileSystemBackupChain GetChain(BackupChainAddress chain) => new(_directory, chain, AccessWait) { Observer = Observer };
 
     private List<BackupChainAddress> ListChains(Guid repositoryId)
     {

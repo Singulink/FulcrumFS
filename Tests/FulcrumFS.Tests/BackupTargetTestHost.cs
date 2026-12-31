@@ -14,6 +14,9 @@ internal abstract class BackupTargetTestHost : IAsyncDisposable
     // The number of objects that the target gives in one page of a listing.
     public virtual int PageLength => 10;
 
+    // The number of variants in a chain whose removal is stopped at each of its steps. A target that does each of many steps on its own needs fewer.
+    public virtual int RemovedFileCount => 20;
+
     // Whether a writer can remove its chain. If not, the target answers Refused.
     public virtual bool RemovesChains => true;
 
@@ -109,6 +112,24 @@ internal abstract class BackupTargetTestHost : IAsyncDisposable
         throw new NotSupportedException();
     }
 
+    // Makes calls of a writer, and interrupts the writer as InterruptAsync does before a step of them: a change of the storage or a request to it, counted from
+    // 0. Returns whether the calls came to that step. If not they have ended by themselves, and the writer is still there.
+    public virtual Task<bool> InterruptAtStepAsync(BackupChainAddress chain, BackupChainWriter writer, int step, Func<Task> calls)
+    {
+        throw new NotSupportedException();
+    }
+
+    // Whether LosePowerAsync takes anything. A target that shows only what is durable has nothing to lose.
+    public virtual bool CanLosePower => false;
+
+    // Called by a test that calls LosePowerAsync, before it does anything else.
+    public virtual void KeepWhatIsDurable()
+    {
+    }
+
+    // Takes from the storage what a power loss of the machine that has it can take. No writer is open.
+    public virtual ValueTask LosePowerAsync() => default;
+
     // Has the target itself be away: the volume of its directory, or its bucket. No writer is open.
     public virtual void RemoveTarget() => throw new NotSupportedException();
 
@@ -132,6 +153,7 @@ internal enum BackupTargetTestAbility
     OpenBreaking,
     InterruptRemoval,
     RemoveAndLoseLease,
+    InterruptAtSteps,
     RemoveTarget,
 }
 

@@ -2009,7 +2009,7 @@ public abstract class BackupTargetConformanceTests
         for (; isInterrupted; steps++)
         {
             var chain = NewChain();
-            await using var writer = await CreateFullChainAsync(target, chain);
+            await using var writer = await CreateFullChainAsync(target, chain, host.RemovedFileCount);
             await MarkAsBeingDeletedAsync(writer, chain);
             isInterrupted = await host.InterruptRemovalAsync(chain, writer, steps, Token);
             await writer.DisposeAsync();
@@ -2283,7 +2283,7 @@ public abstract class BackupTargetConformanceTests
         for (int steps = 0; ; steps++)
         {
             var chain = NewChain();
-            await using var writer = await CreateFullChainAsync(target, chain);
+            await using var writer = await CreateFullChainAsync(target, chain, host.RemovedFileCount);
             await MarkAsBeingDeletedAsync(writer, chain);
             await using var reader = await target.OpenReaderAsync(chain, Token);
 
@@ -2618,12 +2618,12 @@ public abstract class BackupTargetConformanceTests
     }
 
     // A chain with an object of each kind.
-    private async Task<BackupChainWriter> CreateFullChainAsync(BackupTarget target, BackupChainAddress chain)
+    private async Task<BackupChainWriter> CreateFullChainAsync(BackupTarget target, BackupChainAddress chain, int variantCount = 20)
     {
         var writer = await CreateChainAsync(target, chain);
         var file = FileId.CreateSecure().Guid;
 
-        string[] keys = [$"{BackupChainLayout.GetGroupKey(file)}/$main.jpg", BackupChainLayout.GetIndeterminateKey(file), .. NewVariantKeys(20)];
+        string[] keys = [$"{BackupChainLayout.GetGroupKey(file)}/$main.jpg", BackupChainLayout.GetIndeterminateKey(file), .. NewVariantKeys(variantCount)];
 
         try
         {
@@ -2866,6 +2866,251 @@ public abstract class BackupTargetConformanceTests
         {
             IsDisposed = true;
             base.Dispose(disposing);
+        }
+    }
+
+    // --- Interruptions at each step, and a power loss after them ---
+
+    // The puts of before go with the commit, and what the next writer has seen is there to stay: whoever goes by it writes that down elsewhere.
+    [TestMethod]
+    public async Task Commit_ThatIsInterruptedAtAnyStep_LeavesTheOldObjectOrTheNew_AndTheNextWriterMakesItStay()
+    {
+        string planKey = BackupChainLayout.GetPlanKey(1);
+        byte[][] contents = [[1], [2, 2]];
+        bool isInterrupted = true;
+        int step = 0;
+
+        for (; isInterrupted; step++)
+        {
+            await using var host = await CreateHostAsync();
+            SkipUnless(host, BackupTargetTestAbility.InterruptAtSteps);
+            host.KeepWhatIsDurable();
+
+            var chain = NewChain();
+            string key = NewVariantKey();
+            var writer = await CreateChainAsync(host.GetTarget(), chain);
+            await writer.PutAsync(key, Content(contents[0]), Token);
+            string tag = await writer.CommitAsync(planKey, Content(contents[0]), BackupCondition.MustNotExist, Token);
+            await writer.PutAsync(key, Content(contents[1]), Token);
+
+            isInterrupted = await host.InterruptAtStepAsync(
+                chain, writer, step, async () => await writer.CommitAsync(planKey, Content(contents[1]), BackupCondition.MustMatch(tag), Token));
+
+            await writer.DisposeAsync();
+            await host.WaitForAbandonedLeaseAsync(Token);
+            byte[] plan, content;
+
+            await using (var next = await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token))
+            {
+                plan = await ReadAsync(next, planKey);
+                content = await ReadAsync(next, key);
+                plan.ShouldBeOneOf(contents, ByteArrayComparer.Instance);
+                content.ShouldBeOneOf(contents, ByteArrayComparer.Instance);
+
+                if (plan.Length is 2)
+                    content.ShouldBe(contents[1], $"step {step}");
+            }
+
+            await host.LosePowerAsync();
+
+            await using var last = await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token);
+            (await ReadAsync(last, planKey)).ShouldBe(plan, $"step {step}");
+            (await ReadAsync(last, key)).ShouldBe(content, $"step {step}");
+
+            if (!isInterrupted)
+                plan.ShouldBe(contents[1]);
+        }
+
+        step.ShouldBeGreaterThan(1);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Flush_KeepsTheOrderOfTwoStages_WhereverItIsInterrupted(bool deletes)
+    {
+        bool isInterrupted = true;
+        int step = 0;
+
+        for (; isInterrupted; step++)
+        {
+            await using var host = await CreateHostAsync();
+            SkipUnless(host, BackupTargetTestAbility.InterruptAtSteps);
+            host.KeepWhatIsDurable();
+
+            var chain = NewChain();
+            string key = NewVariantKey();
+            string[] first = [key, key + "2"];
+            key = NewVariantKey();
+            string[] second = [key, key + "2"];
+            var writer = await CreateChainAsync(host.GetTarget(), chain);
+
+            if (deletes)
+            {
+                await PutAllAsync(writer, [.. first, .. second], [1]);
+                await writer.FlushAsync(Token);
+            }
+
+            isInterrupted = await host.InterruptAtStepAsync(chain, writer, step, async () =>
+            {
+                foreach (string[] stage in (string[][])[first, second])
+                {
+                    if (deletes)
+                        (await writer.DeleteAsync(stage, Token)).ShouldBeEmpty();
+                    else
+                        await PutAllAsync(writer, stage, [1]);
+
+                    await writer.FlushAsync(Token);
+                }
+            });
+
+            await writer.DisposeAsync();
+            await host.WaitForAbandonedLeaseAsync(Token);
+
+            // What is seen beside the writer before its flush has ended, what a power loss leaves of that, and what the next writer sees.
+            await using (var reader = await host.GetTarget().OpenReaderAsync(chain, Token))
+                await ShouldBeInOrderAsync(reader);
+
+            await host.LosePowerAsync();
+
+            await using var next = await host.GetTarget().OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token);
+            await ShouldBeInOrderAsync(next);
+
+            async Task ShouldBeInOrderAsync(BackupChainReader user)
+            {
+                string[] keys = await ListAsync(user, "files/");
+                bool HasChanged(string key) => keys.Contains(key) != deletes;
+
+                if (second.Any(HasChanged) || !isInterrupted)
+                    first.All(HasChanged).ShouldBeTrue($"step {step}");
+
+                if (!isInterrupted)
+                    second.All(HasChanged).ShouldBeTrue();
+            }
+        }
+
+        step.ShouldBeGreaterThan(1);
+    }
+
+    // As DeleteChain_ThatIsInterruptedAfterAnyOfItsSteps_LeavesChainInfoOrNothing, with a power loss after the interruption.
+    [TestMethod]
+    public async Task DeleteChain_ThatEndsWithAPowerLossAtAnyStep_LeavesChainInfoOrNothing_AndGoesOn()
+    {
+        bool isInterrupted = true;
+        int step = 0;
+
+        for (; isInterrupted; step++)
+        {
+            await using var host = await CreateHostAsync();
+            SkipUnless(host, BackupTargetTestAbility.InterruptRemoval);
+            SkipUnless(host.CanLosePower, "take anything by a power loss");
+            host.KeepWhatIsDurable();
+
+            var target = host.GetTarget();
+            var chain = NewChain();
+            var writer = await CreateFullChainAsync(target, chain, host.RemovedFileCount);
+            await MarkAsBeingDeletedAsync(writer, chain);
+            isInterrupted = await host.InterruptRemovalAsync(chain, writer, step, Token);
+            await writer.DisposeAsync();
+            await host.WaitForAbandonedLeaseAsync(Token);
+            await host.LosePowerAsync();
+
+            string[] keys;
+
+            await using (var reader = await target.OpenReaderAsync(chain, Token))
+                keys = await ListAsync(reader, string.Empty);
+
+            bool isListed = (await ListChainsAsync(target, chain.RepositoryId)).Length > 0;
+            keys.Contains(BackupChainLayout.ChainInfoFileKey).ShouldBe(isListed, $"step {step}");
+
+            if (!isListed)
+            {
+                keys.ShouldBeEmpty($"step {step}");
+                continue;
+            }
+
+            isInterrupted.ShouldBeTrue();
+
+            await using (var next = await target.OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token))
+                await next.DeleteChainAsync(Token);
+
+            (await ListChainsAsync(target, chain.RepositoryId)).ShouldBeEmpty();
+        }
+
+        step.ShouldBeGreaterThan(3);
+    }
+
+    [TestMethod]
+    public async Task Flush_IsForTheChainOfItsWriterOnly()
+    {
+        await using var host = await CreateHostAsync();
+        SkipUnless(host.CanInterrupt, "interrupt a writer");
+        host.KeepWhatIsDurable();
+
+        var target = host.GetTarget();
+        var chain = NewChain();
+        var otherChain = chain with { ChainId = Guid.NewGuid() };
+        string key = NewVariantKey();
+        var writer = await CreateChainAsync(target, chain);
+        var otherWriter = await CreateChainAsync(target, otherChain);
+
+        // The same key in both.
+        await otherWriter.PutAsync(key, Content([2, 2]), Token);
+        await writer.PutAsync(key, Content([1]), Token);
+        await writer.FlushAsync(Token);
+
+        // The put of the other writer is as it was: one that was not flushed.
+        await Should.ThrowAsync<InvalidOperationException>(async () => await otherWriter.DeleteAsync([key], Token));
+        (await writer.DeleteAsync([NewVariantKey()], Token)).ShouldBeEmpty();
+
+        await host.InterruptAsync(chain, writer);
+        await host.InterruptAsync(otherChain, otherWriter);
+        await host.WaitForAbandonedLeaseAsync(Token);
+        await writer.DisposeAsync();
+        await otherWriter.DisposeAsync();
+        await host.LosePowerAsync();
+
+        await using var next = await target.OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token);
+        (await ReadAsync(next, key)).ShouldBe([1]);
+        await using var otherNext = await target.OpenWriterAsync(otherChain, BackupChainOpenMode.Existing, Token);
+        await ShouldBeWholeOrMissingAsync(otherNext, key, [2, 2]);
+    }
+
+    // --- Listings beside a writer ---
+
+    [TestMethod]
+    public async Task List_OfManyKeysThatAreBeingReplaced_HasEachOnce()
+    {
+        await using var host = await CreateHostAsync();
+        var target = host.GetTarget();
+        var chain = NewChain();
+        string[] keys = Sorted([.. Enumerable.Range(0, 500).Select(_ => BackupChainLayout.GetIndeterminateKey(FileId.CreateSecure().Guid))]);
+
+        await using var writer = await CreateChainAsync(target, chain);
+        await PutAllAsync(writer, keys, []);
+        await writer.FlushAsync(Token);
+        using var end = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        var replacing = Task.Run(async () =>
+        {
+            for (int i = 0; !end.IsCancellationRequested; i++)
+            {
+                await PutAllAsync(writer, [.. Enumerable.Range(0, 20).Select(j => keys[((i * 20) + (j * 7)) % keys.Length])], []);
+                await writer.FlushAsync(Token);
+            }
+        });
+
+        try
+        {
+            await using var reader = await target.OpenReaderAsync(chain, Token);
+
+            for (int i = 0; i < 10; i++)
+                (await ListAsync(reader, "indeterminate/")).ShouldBe(keys);
+        }
+        finally
+        {
+            await end.CancelAsync();
+            await replacing;
         }
     }
 }

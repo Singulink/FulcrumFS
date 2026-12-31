@@ -478,8 +478,11 @@ public sealed class BackupChainReviewTests
         await using var chain = new FileSystemBackupTestChain(accessWait: RepoOwnerTestHarness.Timeout);
         await FillAsync(chain, 1);
         File.Delete(chain.GetFile(BackupChainLayout.ChainInfoFileKey).PathExport);
-        string replacing = chain.GetFile($"{BackupChainLayout.TempDirectoryKey}/replacing").PathExport;
-        await File.WriteAllTextAsync(replacing, $"{BackupChainLayout.ChainInfoFileKey}\n", Token);
+        var replacingFile = chain.GetFile($"{BackupChainLayout.TempDirectoryKey}/replacing");
+        string replacing = replacingFile.PathExport;
+
+        using (var replacements = FileSystemBackupReplacementsFile.Open(replacingFile, RepoOwnerTestHarness.Timeout))
+            replacements.Announce(BackupChainLayout.ChainInfoFileKey);
 
         string directory = Path.TrimEndingDirectorySeparator(chain.Host.Directory.PathExport);
         var listing = Task.Run(() => ListAsync(chain.Target), Token);

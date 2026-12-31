@@ -26,10 +26,10 @@ internal sealed class FileSystemBackupTestChain : IAsyncDisposable
     // A group for the files of a test, and the key that it begins with.
     public string GroupKey { get; } = BackupChainLayout.GetGroupKey(FileId.CreateSecure().Guid) + "/";
 
-    // What is under temp/, which nothing of the contract shows.
-    public string[] TempFiles => [.. Directory.CombineDirectory("temp").GetChildFiles().Select(f => f.Name)];
+    // What is under temp/, which nothing of the contract shows, but the file that is always there.
+    public string[] TempFiles => [.. Directory.CombineDirectory("temp").GetChildFiles().Select(f => f.Name).Where(n => n is not "replacing")];
 
-    // Every file and directory in the chain, relative to it, but the shards.
+    // Every file and directory in the chain, relative to it, but the shards and temp/replacing.
     public string[] Entries
     {
         get
@@ -40,7 +40,7 @@ internal sealed class FileSystemBackupTestChain : IAsyncDisposable
             [
                 .. root.EnumerateFileSystemInfos("*", SearchOption.AllDirectories)
                     .Select(e => Path.GetRelativePath(root.FullName, e.FullName).Replace('\\', '/') + (e is DirectoryInfo ? "/" : string.Empty))
-                    .Where(e => !(e.StartsWith("files/", StringComparison.Ordinal) && e.Length is 9 or 12))
+                    .Where(e => e is not "temp/replacing" && !(e.StartsWith("files/", StringComparison.Ordinal) && e.Length is 9 or 12))
                     .Order(StringComparer.Ordinal),
             ];
         }
@@ -58,6 +58,15 @@ internal sealed class FileSystemBackupTestChain : IAsyncDisposable
     }
 
     public async Task<BackupChainReader> OpenReaderAsync() => await Target.OpenReaderAsync(Address, default);
+
+    // A reader each step of which is observed: it comes to one of these after it has looked for something and after it has read what is being replaced.
+    public async Task<BackupChainReader> OpenObservedReaderAsync(Action<FileSystemBackupStep> observer)
+    {
+        var target = (FileSystemBackupTarget)Host.GetTarget();
+        target.Observer = observer;
+
+        return await target.OpenReaderAsync(Address, default);
+    }
 
     // A writer of the chain with its first commit made.
     public async Task<FileSystemBackupWriter> CreateAsync()

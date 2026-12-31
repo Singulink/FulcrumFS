@@ -46,14 +46,15 @@ public sealed class BackupTargetStatus
     public long? ChainBytes { get; internal init; }
 
     /// <summary>
-    /// Gets how many files the instance has left out of the backups on the target because the repository had lost them: nothing of the file was there, or its main
-    /// file was not. Each was also reported as corruption of the kind <see cref="RepoCorruptionKind.MissingFile"/>.
+    /// Gets how many files the instance has left out of the backups on the target. Either the repository had lost the file: nothing of it was there, or its main
+    /// file was not. That was also reported as corruption of the kind <see cref="RepoCorruptionKind.MissingFile"/>. Or no backup can hold its main file, because
+    /// of the extension. That was also reported as the kind <see cref="RepoCorruptionKind.FileNotBackedUp"/>.
     /// </summary>
     /// <remarks>
     /// <para>
     /// Any other value than zero means that the target does not have files that it should have, or not as they were last. What an earlier backup brought of such a
-    /// file stays on the target. A file that several runs report counts once for each. A file whose main file is there and of which only a variant is damaged is
-    /// backed up without that variant, and does not count.</para>
+    /// file stays on the target. A file that several runs report counts once for each. A file of which only a variant is damaged, or
+    /// has an extension that no backup can hold, is backed up without that variant, and does not count.</para>
     /// <para>
     /// The number is kept in memory. It lasts longer than the reports, of which a limited number waits to be raised, and it is still there after the repository was
     /// lost and taken again by the same instance, once the target has been worked on. It does not survive the instance: a new one begins at zero and does not

@@ -293,6 +293,46 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
         }
     }
 
+    // A step is a request that changes something, which gets no answer when it is the one at which the writer ends.
+    public override async Task<bool> InterruptAtStepAsync(BackupChainAddress chain, BackupChainWriter writer, int step, Func<Task> calls)
+    {
+        Task? interruption = null;
+
+        _service!.Fault = r =>
+        {
+            if (interruption is null && (!IsChange(r) || step-- > 0))
+                return null;
+
+            interruption ??= InterruptAsync(chain, writer).AsTask();
+            return new(FakeS3FaultKind.LostBefore);
+        };
+
+        try
+        {
+            await calls();
+        }
+        catch (ObjectDisposedException) when (interruption is not null)
+        {
+        }
+        finally
+        {
+            _service.Fault = null;
+        }
+
+        if (interruption is null)
+            return false;
+
+        await interruption;
+        return true;
+
+        // The renewal of the lease apart.
+        static bool IsChange(FakeS3Request request)
+        {
+            return request.Operation is not (FakeS3Operation.Get or FakeS3Operation.Head or FakeS3Operation.List) &&
+                !request.Key.EndsWith('/' + S3ChainObjects.LeaseKey, StringComparison.Ordinal);
+        }
+    }
+
     public override void RemoveTarget() => _service!.Fault = _ => FakeS3Fault.Answer(404, "NoSuchBucket");
 
     public async Task PutObjectAsync(string objectKey, byte[] content)

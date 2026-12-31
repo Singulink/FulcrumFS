@@ -322,9 +322,12 @@ internal sealed partial class BackupChainApply
 
         switch (group.Decision.Outcome)
         {
-            // A group is removed as a whole, so one without a main file is damaged whatever the change set says of the file.
+            // A group is removed as a whole, so one without a main file is damaged whatever the change set says of the file. One whose main file is there and
+            // has no key in a chain has that as its damage already.
             case BackupGroupCopyOutcome.NoMainFile when !IsOfFailedAdd(group):
-                found.Add(RepoGroupDamage.ForMissingMainFile(fileId));
+                if (group.Decision.Damage.Count is 0)
+                    found.Add(RepoGroupDamage.ForMissingMainFile(fileId));
+
                 return true;
             case BackupGroupCopyOutcome.NotFound when IsLost(group):
                 found.Add(RepoGroupDamage.ForMissingGroup(fileId));

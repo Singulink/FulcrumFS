@@ -222,7 +222,7 @@ public abstract class BackupChainCallsTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    public async Task Close_ChainThatIsClosed_OrIsBeingDeleted_ChangesNothing_AlsoWhileItIsHeld(bool isBeingDeleted)
+    public async Task Close_ChainThatIsClosed_OrIsBeingDeleted_ChangesNothing_AndIsSaidUnderTheLeaseOnly(bool isBeingDeleted)
     {
         await using var host = await CreateHostAsync();
         var target = host.GetTarget();
@@ -230,14 +230,21 @@ public abstract class BackupChainCallsTests
 
         (await BackupChainClose.CloseAsync(target, chain, new ManualTimeProvider(_now), Token)).ShouldBeTrue();
 
-        await using var writer = await target.OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token);
+        BackupChainInfoFile before;
 
-        if (isBeingDeleted)
-            await ReplaceInfoAsync(writer, chain, info => info with { IsBeingDeleted = true });
+        await using (var writer = await target.OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token))
+        {
+            if (isBeingDeleted)
+                await ReplaceInfoAsync(writer, chain, info => info with { IsBeingDeleted = true });
 
-        var before = await ReadInfoAsync(target, chain);
+            before = await ReadInfoAsync(target, chain);
 
-        // A later close does not make it any younger, and has no need of the lease to know.
+            // What can be seen beside a writer need not be durable yet.
+            (await Should.ThrowAsync<BackupTargetException>(() => BackupChainClose.CloseAsync(target, chain, TimeProvider.System, Token)))
+                .Kind.ShouldBe(BackupTargetErrorKind.LeaseHeld);
+        }
+
+        // A later close does not make it any younger.
         (await BackupChainClose.CloseAsync(target, chain, new ManualTimeProvider(_now.AddDays(1)), Token)).ShouldBeTrue();
         await FileRepoBackup.CloseChainAsync(target, (await ListAsync(target)).ShouldHaveSingleItem(), Token);
 

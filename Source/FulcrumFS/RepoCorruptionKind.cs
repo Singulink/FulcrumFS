@@ -87,4 +87,11 @@ public enum RepoCorruptionKind
     /// same chain mends it: a new chain of backups does.
     /// </remarks>
     BackupMismatch = 9,
+
+    /// <summary>
+    /// The backup cannot take a file, or a variant of it, because its extension is not well-formed text: it holds an unpaired surrogate, which format version 2
+    /// accepted for a new file and format version 3 does not. The file itself is not damaged and can be read. The backup goes on without it, so there is no
+    /// copy of it. To have it backed up, add its content again with another extension.
+    /// </summary>
+    FileNotBackedUp = 10,
 }

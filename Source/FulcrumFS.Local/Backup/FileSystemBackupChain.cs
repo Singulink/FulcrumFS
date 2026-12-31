@@ -20,9 +20,17 @@ namespace FulcrumFS.Backup;
 /// <para>
 /// <b>A file that is being replaced can look as if it was missing.</b> On Windows the name is not there at some moments of a rename that replaces it, whichever
 /// kind of rename it is: neither for whoever opens it or asks for its length, nor in a listing. That has been seen to last for tens of milliseconds. On Linux
-/// and macOS a rename replaces a name in one step, but a listing that is under way can miss it. So a writer names the keys that it replaces in a file under
-/// <c>temp/</c> from before the rename to the end of its call (see <see cref="ReplacingFile"/>). A file that is found missing is looked for again while its
-/// key is named there, and once more if it is not, and a listing looks for those of its keys that are named there and that it has not seen.</para>
+/// and macOS a rename replaces a name in one step for whoever looks at that name, but a listing that is under way can miss it. So a writer names each key in a
+/// file under <c>temp/</c> before it replaces the key's file (see <see cref="FileSystemBackupReplacementsFile"/>).</para>
+/// <para>
+/// <b>Whoever does not find a file reads that file before and after the look.</b> If the key was named in between, or was the last one named and its
+/// replacement can have been under way, the look says nothing and is made again. A listing looks, one by one, for the keys that were named meanwhile and that it
+/// has not seen, and is made again if it cannot know all of them. So no replacement goes unnoticed, whatever the writer has done since. A key whose
+/// replacement is still under way when the access wait is over was there before it, so the look fails and does not take it for missing. A single look needs all
+/// this on Windows only.</para>
+/// <para>
+/// <b>Windows also denies access to what is just being deleted,</b> which cannot be told from access that is really denied, unless it goes on. So whoever is
+/// denied tries again for the access wait.</para>
 /// </remarks>
 internal sealed class FileSystemBackupChain
 {
@@ -81,8 +89,7 @@ internal sealed class FileSystemBackupChain
     public IAbsoluteDirectoryPath TempDirectory { get; }
 
     /// <summary>
-    /// Gets the file that holds the keys whose files a writer is replacing, each followed by a line feed. It is there only while there are any, or if a writer
-    /// was interrupted.
+    /// Gets the file in which a writer names the keys whose files it replaces (see <see cref="FileSystemBackupReplacementsFile"/>).
     /// </summary>
     public IAbsoluteFilePath ReplacingFile { get; }
 
@@ -100,6 +107,12 @@ internal sealed class FileSystemBackupChain
     /// Gets the file of the identity and the state of the chain, <c>chain.info</c>.
     /// </summary>
     public IAbsoluteFilePath ChainInfoFile { get; }
+
+    /// <summary>
+    /// Gets a test-only observer of the steps of a reader or a writer, which the test can hold up, have fail, or do something in between.
+    /// <see langword="null"/> in all production use.
+    /// </summary>
+    public Action<FileSystemBackupStep>? Observer { get; init; }
 
     /// <summary>
     /// Gets or sets a value indicating whether a writer holds the chain through this instance, so that its info file has to be there.
@@ -254,15 +267,28 @@ internal sealed class FileSystemBackupChain
     }
 
     /// <summary>
+    /// Returns <see langword="true"/> if what is under a path is a link to somewhere else: a symbolic link, or a junction or another reparse point on Windows.
+    /// Nothing that a chain holds is one, so what a link to a directory leads to is no part of the chain: it is neither listed nor deleted.
+    /// </summary>
+    /// <exception cref="IOException">The path could not be looked at.</exception>
+    public static bool IsLink(IAbsolutePath path) => IsLink(path.Attributes);
+
+    /// <summary>
     /// Lists the objects whose key begins with a prefix, in the order of the keys (see <see cref="BackupKeyOrder"/>). A directory is read when its turn comes.
     /// </summary>
+    /// <remarks>
+    /// A link to a directory in the place of a shard or a group is passed over (see <see cref="IsLink(IAbsolutePath)"/>).
+    /// </remarks>
     /// <exception cref="BackupTargetException">The target is not there or cannot be read, at the start or after some of the objects.</exception>
     public IEnumerable<BackupObjectInfo> List(string prefix)
     {
         ThrowIfNotReachable();
 
+        // The reading after one directory is that before the next one, so there is only one for each.
+        var replacements = ReadReplacements();
+
         // What the root holds, in the order of the keys.
-        foreach (var info in ListFiles(BackupChainLayout.BackupsDirectoryKey + "/", prefix))
+        foreach (var info in ListFiles(BackupChainLayout.BackupsDirectoryKey + "/", prefix, ref replacements))
             yield return info;
 
         if (BackupChainLayout.ChainInfoFileKey.StartsWith(prefix, StringComparison.Ordinal) &&
@@ -277,13 +303,13 @@ internal sealed class FileSystemBackupChain
             {
                 foreach (string group in ListDirectories(innerShard, prefix))
                 {
-                    foreach (var info in ListFiles(group, prefix))
+                    foreach (var info in ListFiles(group, prefix, ref replacements))
                         yield return info;
                 }
             }
         }
 
-        foreach (var info in ListFiles(BackupChainLayout.IndeterminateDirectoryKey + "/", prefix))
+        foreach (var info in ListFiles(BackupChainLayout.IndeterminateDirectoryKey + "/", prefix, ref replacements))
             yield return info;
     }
 
@@ -307,6 +333,8 @@ internal sealed class FileSystemBackupChain
 
         return markers;
     }
+
+    private static bool IsLink(FileAttributes attributes) => (attributes & FileAttributes.ReparsePoint) is not 0;
 
     private static string? GetMarkerPrefixOfName(string name)
     {
@@ -371,7 +399,7 @@ internal sealed class FileSystemBackupChain
     {
         var file = GetFile(key);
         var retry = new FileSystemBackupRetry(AccessWait);
-        bool wasMissing = false;
+        FileSystemBackupReplacements? replacements = null;
 
         while (true)
         {
@@ -381,16 +409,21 @@ internal sealed class FileSystemBackupChain
             }
             catch (Exception ex) when (IsMissing(ex))
             {
-                if (!CanLookAgain(key, ref retry, ref wasMissing))
+                if (!CanLookAgain(key, ref retry, ref replacements, out bool afterWait))
                     return null;
+
+                if (!afterWait)
+                    continue;
+            }
+            catch (Exception ex) when (IsDeniedByWindows(ex) && retry.CanRetry())
+            {
             }
             catch (Exception ex) when (FileSystemBackupErrors.IsFileSystemError(ex))
             {
                 throw FileSystemBackupErrors.Create($"The file '{file.PathDisplay}' of the backup chain could not be looked at.", ex);
             }
 
-            if (!wasMissing)
-                FileSystemBackupRetry.Wait();
+            FileSystemBackupRetry.Wait();
         }
     }
 
@@ -414,12 +447,12 @@ internal sealed class FileSystemBackupChain
     }
 
     // Opens the file of a key, or returns null if it is not there. A writer looks for whoever is in its way by opening the file exclusively for a moment on
-    // Windows, and a virus scanner can do the same. Windows can also deny access to a file that was replaced while it was being opened.
+    // Windows, and a virus scanner can do the same.
     private async ValueTask<FileStream?> TryOpenAsync(string key, CancellationToken cancellationToken)
     {
         var file = GetFile(key);
         var retry = new FileSystemBackupRetry(AccessWait);
-        bool wasMissing = false;
+        FileSystemBackupReplacements? replacements = null;
 
         while (true)
         {
@@ -427,34 +460,26 @@ internal sealed class FileSystemBackupChain
             {
                 return file.OpenAsyncStream(FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, options: FileOptions.SequentialScan);
             }
-            catch (Exception ex) when (IsMissing(ex) || ex is UnauthorizedIOAccessException)
+            catch (Exception ex) when (IsMissing(ex))
             {
-                if (!CanLookAgain(key, ref retry, ref wasMissing))
+                if (!CanLookAgain(key, ref retry, ref replacements, out bool afterWait))
                 {
-                    if (!IsMissing(ex))
-                        throw GetException(ex);
-
                     ThrowIfNotReachable();
                     return null;
                 }
 
-                if (wasMissing)
+                if (!afterWait)
                     continue;
             }
-            catch (Exception ex) when (FileSystemBackupErrors.IsInUse(ex) && retry.CanRetry())
+            catch (Exception ex) when ((FileSystemBackupErrors.IsInUse(ex) || IsDeniedByWindows(ex)) && retry.CanRetry())
             {
             }
             catch (Exception ex) when (FileSystemBackupErrors.IsFileSystemError(ex))
             {
-                throw GetException(ex);
+                throw FileSystemBackupErrors.Create($"The file '{file.PathDisplay}' of the backup chain could not be opened.", ex);
             }
 
             await FileSystemBackupRetry.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        BackupTargetException GetException(Exception ex)
-        {
-            return FileSystemBackupErrors.Create($"The file '{file.PathDisplay}' of the backup chain could not be opened.", ex);
         }
     }
 
@@ -463,53 +488,56 @@ internal sealed class FileSystemBackupChain
         return exception is FileNotFoundException or DirectoryNotFoundException or FileDeletePendingException;
     }
 
-    // Whether a file that was found missing is to be looked for again: after a wait while it is being replaced, and otherwise once and at once, since its
-    // replacement can have ended after it was looked for. That it was missing without a replacement is kept for the next time.
-    private bool CanLookAgain(string key, ref FileSystemBackupRetry retry, ref bool wasMissing)
+    private static bool IsDeniedByWindows(Exception exception)
     {
-        if (GetKeysBeingReplaced().Contains(key))
-        {
-            wasMissing = false;
-            return retry.CanRetry();
-        }
-
-        bool isFirst = !wasMissing;
-        wasMissing = true;
-
-        return isFirst;
+        return OperatingSystem.IsWindows() && exception is UnauthorizedAccessException or UnauthorizedIOAccessException;
     }
 
-    // The keys that a writer has named as those whose files it is replacing. The last can be cut short.
-    private string[] GetKeysBeingReplaced()
+    // Whether a file that a look has not found is to be looked for again, since it can have been away for its replacement. The replacements are those of the
+    // reading after the look before this one, and are then those of the one after this. The first time there are none, so there is always a second look. Nothing
+    // is compared where a rename replaces a name in one step.
+    private bool CanLookAgain(string key, ref FileSystemBackupRetry retry, ref FileSystemBackupReplacements? replacements, out bool afterWait)
     {
-        var retry = new FileSystemBackupRetry(AccessWait);
+        afterWait = false;
 
-        while (true)
+        if (!OperatingSystem.IsWindows())
+            return false;
+
+        Observer?.Invoke(FileSystemBackupStep.Looked);
+
+        var before = replacements;
+        var after = ReadReplacements();
+        replacements = after;
+
+        if (after.IsReplacing(key))
         {
-            if (!ReplacingFile.Exists)
-                return [];
-
-            try
+            // The key was there before the replacement, and nothing else takes it away meanwhile. So it is not missing, whatever has become of the writer.
+            if (!retry.CanRetry())
             {
-                using var stream = ReplacingFile.OpenStream(FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(stream);
-
-                return reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            }
-            catch (Exception ex) when (IsMissing(ex))
-            {
-                return [];
-            }
-            catch (Exception ex) when ((ex is UnauthorizedIOAccessException || FileSystemBackupErrors.IsInUse(ex)) && retry.CanRetry())
-            {
-                // Windows can deny access to a file that was deleted and created again while it was being opened.
-            }
-            catch (Exception ex) when (FileSystemBackupErrors.IsFileSystemError(ex))
-            {
-                throw FileSystemBackupErrors.Create($"The file '{ReplacingFile.PathDisplay}' of the backup chain could not be read.", ex);
+                throw new BackupTargetException(
+                    BackupTargetErrorKind.Unreachable,
+                    $"The file '{GetFile(key).PathDisplay}' of the backup chain was being replaced for longer than the access wait.");
             }
 
-            FileSystemBackupRetry.Wait();
+            afterWait = true;
+            return true;
+        }
+
+        return before is null || after.GetKeysSince(before, out bool isKnown).Contains(key) || !isKnown;
+    }
+
+    private FileSystemBackupReplacements ReadReplacements()
+    {
+        try
+        {
+            var replacements = FileSystemBackupReplacementsFile.Read(ReplacingFile, AccessWait);
+            Observer?.Invoke(FileSystemBackupStep.ReplacementsRead);
+
+            return replacements;
+        }
+        catch (Exception ex) when (FileSystemBackupErrors.IsFileSystemError(ex))
+        {
+            throw FileSystemBackupErrors.Create($"The file '{ReplacingFile.PathDisplay}' of the backup chain could not be read.", ex);
         }
     }
 
@@ -523,11 +551,13 @@ internal sealed class FileSystemBackupChain
 
         ReadDirectory(parentKey, directory =>
         {
-            foreach (var child in directory.GetChildDirectories())
-            {
-                string key = $"{parentKey}{child.Name}/";
+            keys.Clear();
 
-                if (CanHaveKeys(key, prefix))
+            foreach (var child in directory.GetChildDirectoriesInfo())
+            {
+                string key = $"{parentKey}{child.Path.Name}/";
+
+                if (CanHaveKeys(key, prefix) && !IsLink(child.Attributes))
                     keys.Add(key);
             }
         });
@@ -537,18 +567,69 @@ internal sealed class FileSystemBackupChain
         return keys;
     }
 
-    // The objects in a directory, in their order.
-    private List<BackupObjectInfo> ListFiles(string parentKey, string prefix)
+    // The objects in a directory, in their order. The replacements are those of a reading before this, and are then those of the last one.
+    private List<BackupObjectInfo> ListFiles(string parentKey, string prefix, ref FileSystemBackupReplacements replacements)
     {
         var infos = new List<BackupObjectInfo>();
 
         if (!CanHaveKeys(parentKey, prefix))
             return infos;
 
+        var retry = new FileSystemBackupRetry(AccessWait);
+
+        while (true)
+        {
+            bool hasMarkers = ReadFiles(parentKey, prefix, infos);
+            Observer?.Invoke(FileSystemBackupStep.Looked);
+
+            var before = replacements;
+            replacements = ReadReplacements();
+            var replacedKeys = replacements.GetKeysSince(before, out bool isKnown);
+
+            if (isKnown)
+            {
+                // A marker counts only with the look at its file in between, so each file of a group that has any is looked at on its own.
+                if (hasMarkers)
+                    infos = [.. infos.Select(i => TryGetInfo(i.Key)).OfType<BackupObjectInfo>()];
+
+                if (!replacedKeys.IsEmpty)
+                {
+                    // Nor is it said that a name which is replaced under a listing is in it only once.
+                    var seen = new HashSet<string>(infos.Count, StringComparer.Ordinal);
+                    infos.RemoveAll(i => !seen.Add(i.Key));
+
+                    foreach (string key in replacedKeys)
+                    {
+                        if (key.StartsWith(prefix, StringComparison.Ordinal) && key.AsSpan(0, key.LastIndexOf('/') + 1).SequenceEqual(parentKey) &&
+                            IsKey(key) && seen.Add(key) && TryGetInfo(key) is { } info)
+                        {
+                            infos.Add(info);
+                        }
+                    }
+                }
+
+                infos.Sort((x, y) => BackupKeyOrder.Compare(x.Key, y.Key));
+                return infos;
+            }
+
+            if (!retry.CanRetry())
+            {
+                throw new BackupTargetException(
+                    BackupTargetErrorKind.Unreachable,
+                    $"The directory '{Directory.PathDisplay}{parentKey}' could not be listed. Too much of the backup chain is being replaced.");
+            }
+        }
+    }
+
+    // Reads the objects in a directory, and returns whether it has checksum markers.
+    private bool ReadFiles(string parentKey, string prefix, List<BackupObjectInfo> infos)
+    {
         bool hasMarkers = false;
 
         ReadDirectory(parentKey, directory =>
         {
+            infos.Clear();
+
             foreach (var child in directory.GetChildFilesInfo())
             {
                 string key = parentKey + child.Path.Name;
@@ -565,39 +646,37 @@ internal sealed class FileSystemBackupChain
             }
         });
 
-        // A marker counts only with the look at its file in between, so each file of a group that has any is looked at on its own.
-        if (hasMarkers)
-            infos = [.. infos.Select(i => TryGetInfo(i.Key)).OfType<BackupObjectInfo>()];
-
-        foreach (string key in GetKeysBeingReplaced())
-        {
-            if (key.StartsWith(prefix, StringComparison.Ordinal) && key.AsSpan(0, key.LastIndexOf('/') + 1).SequenceEqual(parentKey) &&
-                IsKey(key) && !infos.Exists(i => i.Key == key) && TryGetInfo(key) is { } info)
-            {
-                infos.Add(info);
-            }
-        }
-
-        infos.Sort((x, y) => BackupKeyOrder.Compare(x.Key, y.Key));
-        return infos;
+        return hasMarkers;
     }
 
+    // The reading can be made several times, each time from the start.
     private void ReadDirectory(string key, Action<IAbsoluteDirectoryPath> read)
     {
         var directory = Directory.CombineDirectory(key.AsSpan(..^1), PathFormat.Universal, PathOptions.None);
+        var retry = new FileSystemBackupRetry(AccessWait);
 
-        try
+        while (true)
         {
-            read(directory);
-        }
-        catch (DirectoryNotFoundException)
-        {
-            // Deleted meanwhile, or never there.
-            ThrowIfNotReachable();
-        }
-        catch (Exception ex) when (FileSystemBackupErrors.IsFileSystemError(ex))
-        {
-            throw FileSystemBackupErrors.Create($"The directory '{directory.PathDisplay}' of the backup chain could not be listed.", ex);
+            try
+            {
+                read(directory);
+                return;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                // Deleted meanwhile, or never there.
+                ThrowIfNotReachable();
+                return;
+            }
+            catch (Exception ex) when (IsDeniedByWindows(ex) && retry.CanRetry())
+            {
+            }
+            catch (Exception ex) when (FileSystemBackupErrors.IsFileSystemError(ex))
+            {
+                throw FileSystemBackupErrors.Create($"The directory '{directory.PathDisplay}' of the backup chain could not be listed.", ex);
+            }
+
+            FileSystemBackupRetry.Wait();
         }
     }
 
@@ -606,4 +685,35 @@ internal sealed class FileSystemBackupChain
     {
         return keyStart.StartsWith(prefix, StringComparison.Ordinal) || prefix.StartsWith(keyStart, StringComparison.Ordinal);
     }
+}
+
+/// <summary>
+/// A step of the work on a chain that a test can observe (see <see cref="FileSystemBackupChain.Observer"/>).
+/// </summary>
+internal enum FileSystemBackupStep
+{
+    /// <summary>
+    /// A file was looked for and not found, or a directory was listed.
+    /// </summary>
+    Looked,
+
+    /// <summary>
+    /// It was read which files are being replaced.
+    /// </summary>
+    ReplacementsRead,
+
+    /// <summary>
+    /// A writer is about to create, rename or delete a file or a directory, or to flush one of the directories that it has changed.
+    /// </summary>
+    Changing,
+
+    /// <summary>
+    /// Everything that was changed in the chain before this is durable.
+    /// </summary>
+    Durable,
+
+    /// <summary>
+    /// It is durable that no replacement is under way.
+    /// </summary>
+    ReplacementsDurable,
 }

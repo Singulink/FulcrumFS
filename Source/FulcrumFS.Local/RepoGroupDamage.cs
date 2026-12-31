@@ -47,6 +47,12 @@ internal enum RepoGroupDamageKind : byte
     /// finds it. The public kind <see cref="RepoCorruptionKind.BackupMismatch"/>.
     /// </summary>
     BackupMismatch,
+
+    /// <summary>
+    /// An entry whose name has no key in a backup chain (see <see cref="BackupChainLayout.IsKey"/>), since its extension is not well-formed text. Only the work
+    /// on a backup target finds it. The public kind <see cref="RepoCorruptionKind.FileNotBackedUp"/>.
+    /// </summary>
+    NoBackupKey,
 }
 
 /// <summary>
@@ -102,6 +108,8 @@ internal readonly record struct RepoGroupDamage(
         RepoGroupDamageKind.BackupMismatch =>
             $"File ID '{FileId}' has the main file '{EntryName}' with {Length} bytes in the repository and with {BackupLength} bytes in " +
             $"{DescribeBackup(TargetId)}, so one of the two is damaged. The backup keeps what it has.",
+        RepoGroupDamageKind.NoBackupKey =>
+            $"File ID '{FileId}' {DescribeSlot(VariantId)} is not backed up, because the extension of '{EntryName}' is not well-formed text.",
         _ => $"File ID '{FileId}' has multiple files mapping to {DescribeSlot(VariantId)}: '{EntryName}', '{OtherEntryName}'.",
     };
 
@@ -118,6 +126,7 @@ internal readonly record struct RepoGroupDamage(
             RepoGroupDamageKind.DuplicateEntry => RepoCorruptionKind.DuplicateVariantEntry,
             RepoGroupDamageKind.MissingGroup or RepoGroupDamageKind.MissingMainFile => RepoCorruptionKind.MissingFile,
             RepoGroupDamageKind.BackupMismatch => RepoCorruptionKind.BackupMismatch,
+            RepoGroupDamageKind.NoBackupKey => RepoCorruptionKind.FileNotBackedUp,
             _ => throw new UnreachableException($"A kind of group damage that has no kind of corruption: {Kind}."),
         };
 

@@ -20,8 +20,9 @@ public sealed class FileExtensionTests
         FileExtension.IsValidAndNormalized(expected).ShouldBeTrue();
     }
 
+    // Format version 2 accepted one, so a file that is there can have it.
     [TestMethod]
-    public void AnUnpairedSurrogate_IsNotValid()
+    public async Task AnUnpairedSurrogate_IsRefusedForANewFile_AndIsReadInANameThatIsThere()
     {
         // Built here and not given as data: an attribute cannot hold text that is not well-formed.
         string[] extensions = [$".a{(char)0xD83D}", $".{(char)0xDE00}a", $".{(char)0xDE00}{(char)0xD83D}", $".{(char)0xD83D}a{(char)0xDE00}"];
@@ -29,7 +30,19 @@ public sealed class FileExtensionTests
         foreach (string extension in extensions)
         {
             Should.Throw<ArgumentException>(() => FileExtension.Normalize(extension));
-            FileExtension.IsValidAndNormalized(extension).ShouldBeFalse();
+            FileExtension.IsValidAndNormalized(extension).ShouldBeTrue();
+            FileExtension.IsValidAndNormalized(extension + "A").ShouldBeFalse();
+            FileExtension.IsValidAndNormalized(extension + "\u00DC").ShouldBeFalse();
+
+            var id = FileId.CreateSecure();
+            id.GetRelativeFilePath(null, extension).Extension.ShouldBe(extension);
+            Should.Throw<ArgumentException>(() => id.GetRelativeFilePath(null, extension + "A"));
+
+            // A variant can be made from such a main file.
+            var directory = DirectoryPath.GetAppBase();
+            var file = directory.CombineFile("$main" + extension, PathOptions.None);
+            await using var context = new FileProcessingContext("thumb", directory.CombineDirectory("temp"), file, default);
+            context.Extension.ShouldBe(extension);
         }
     }
 

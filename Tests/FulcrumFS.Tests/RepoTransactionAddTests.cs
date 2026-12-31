@@ -229,6 +229,7 @@ public sealed class RepoTransactionAddTests
         var layout = h.Repo.Layout;
         string root = h.Repo.BaseDirectory.PathExport;
         var flushed = new List<string>();
+        var flushedDirectories = new List<string>();
 
         var pipeline = FileProcessingPipeline.Empty.WithVariant("thumb", new FileProcessingPipeline(new RewriteProcessor([9, 9])));
 
@@ -236,6 +237,12 @@ public sealed class RepoTransactionAddTests
         {
             if (path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
                 flushed.Add(path);
+        };
+
+        DurableIO.WindowsDirectoryObserver = path =>
+        {
+            if (path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                flushedDirectories.Add(path);
         };
 
         FileId file;
@@ -247,6 +254,7 @@ public sealed class RepoTransactionAddTests
         finally
         {
             DurableIO.Observer = null;
+            DurableIO.WindowsDirectoryObserver = null;
         }
 
         var group = layout.GetGroupDirectory(file.Guid);
@@ -268,6 +276,9 @@ public sealed class RepoTransactionAddTests
 
         // The line is flushed before anything of the group is, and nothing in the working directory is flushed at all.
         flushed.ShouldBe(expected);
+
+        // On Windows the flushes of the data files have covered the directories, which are not flushed themselves.
+        flushedDirectories.ShouldBeEmpty();
     }
 
     [TestMethod]

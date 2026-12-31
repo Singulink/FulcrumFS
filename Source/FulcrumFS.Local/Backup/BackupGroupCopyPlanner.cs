@@ -52,7 +52,7 @@ internal sealed class BackupGroupCopyPlanner
         if (_source.Place is RepoGroupPlace.None)
             return CreatePlan(BackupGroupCopyOutcome.NotFound);
 
-        if (_source.Entries.GetMainSlot().Kind is RepoVariantSlotKind.Missing)
+        if (_source.Entries.GetMainSlot().Kind is RepoVariantSlotKind.Missing || !HasKeyForMainFile())
             return CreatePlan(BackupGroupCopyOutcome.NoMainFile);
 
         FindDamage();
@@ -70,7 +70,30 @@ internal sealed class BackupGroupCopyPlanner
         return CreatePlan(_operations.Count is 0 ? BackupGroupCopyOutcome.UpToDate : BackupGroupCopyOutcome.Copy);
     }
 
-    // The damage of every slot of the source, as a read of the whole group finds it (see RepoGroupReader.ReadGroup).
+    // Whether a chain can hold the main file. Without it the group is not copied, and that is reported.
+    private bool HasKeyForMainFile()
+    {
+        for (int i = 0; i < _source.Entries.Count; i++)
+        {
+            var entry = _source.Entries[i];
+
+            if (entry.Kind is RepoGroupEntryKind.Main && !HasKey(entry.Name))
+            {
+                AddDamage(new(RepoGroupDamageKind.NoBackupKey, new FileId(_source.FileGuid), null, entry.Name));
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // Every name that a repository gives has a key but one with an extension that is not well-formed text, which format version 2 accepted.
+    private bool HasKey(string name) => BackupChainLayout.IsKey($"{BackupChainLayout.GetGroupKey(_source.FileGuid)}/{name}");
+
+    private void AddDamage(RepoGroupDamage damage) => (_damage ??= []).Add(damage);
+
+    // The damage of every slot of the source, as a read of the whole group finds it (see RepoGroupReader.ReadGroup). A slot that a chain has no key for is taken
+    // for damaged as well.
     private void FindDamage()
     {
         var entries = _source.Entries;
@@ -91,10 +114,14 @@ internal sealed class BackupGroupCopyPlanner
             {
                 var slot = entries.GetSlot(entry.VariantId!);
 
-                if (slot.Kind is not (RepoVariantSlotKind.DanglingAlias or RepoVariantSlotKind.MalformedAlias or RepoVariantSlotKind.Duplicate))
+                var damage = slot.Exists && !HasKey(slot.Name!)
+                    ? new(RepoGroupDamageKind.NoBackupKey, new FileId(_source.FileGuid), entry.VariantId, slot.Name!)
+                    : RepoGroupDamage.FromSlot(new FileId(_source.FileGuid), entry.VariantId, slot);
+
+                if (damage is null)
                     continue;
 
-                AddDamage(RepoGroupDamage.FromSlot(new FileId(_source.FileGuid), entry.VariantId, slot)!.Value);
+                AddDamage(damage.Value);
                 _damagedVariants.Add(entry.VariantId!);
             }
         }
@@ -115,8 +142,6 @@ internal sealed class BackupGroupCopyPlanner
                 AddDamage(RepoGroupDamage.ForBackupMismatch(new FileId(_source.FileGuid), name, sourceLength, length));
         }
     }
-
-    private void AddDamage(RepoGroupDamage damage) => (_damage ??= []).Add(damage);
 
     // What the chain has under the name of a data file can be from before the numbering of its variant began again. A V line says so, but it can be in a later
     // change set than the one that is applied, while the source is listed as it is now. A variant that is read from the file in the chain already is late then,

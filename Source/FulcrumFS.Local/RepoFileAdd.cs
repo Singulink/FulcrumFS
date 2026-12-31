@@ -184,10 +184,11 @@ internal sealed class RepoFileAdd : IAsyncDisposable
                 node.Length = DurableIO.FlushFile(node.Path!);
         }
 
+        // On Windows the flushes of the data files, which were moved in before, have covered the directories (see the remarks of DurableIO).
         for (var directory = group; !directory.Equals(layout.FilesDirectory); directory = directory.ParentDirectory!)
-            DurableIO.FlushDirectory(directory);
+            DurableIO.FlushDirectory(directory, isCoveredByFileFlush: true);
 
-        DurableIO.FlushDirectory(layout.FilesDirectory);
+        DurableIO.FlushDirectory(layout.FilesDirectory, isCoveredByFileFlush: true);
 
         var main = CreateInfo(fileId, _nodes[0]);
 

@@ -1,4 +1,5 @@
 using FulcrumFS.Journal;
+using FulcrumFS.Utilities;
 using static FulcrumFS.RepoVariantsTestHarness;
 
 namespace FulcrumFS;
@@ -36,6 +37,36 @@ public sealed class RepoVariantAddTests
         (touched.TouchesListed, touched.GroupsTidied, touched.TouchesRemoved, touched.LeftoversRemoved).ShouldBe((1, 1, 1, 0));
         h.Touches().ShouldBeEmpty();
         h.ReadVariant(file, "thumb").ShouldBe("thumb");
+    }
+
+    // No file is flushed after its rename into the group, so on Windows the directory has to be.
+    [TestMethod]
+    [DoNotParallelize] // DurableIO.WindowsDirectoryObserver is process-wide.
+    public async Task Add_FlushesTheDirectoryOfTheGroup_OnWindowsToo()
+    {
+        RepoOwnerTestHarness.RequireWindows("Elsewhere the path library flushes a directory");
+
+        await using var h = await CreateAsync();
+        var file = h.CreateFile();
+        string group = h.Owner.Layout.GetGroupDirectory(file.Guid).PathExport;
+        int count = 0;
+
+        DurableIO.WindowsDirectoryObserver = path =>
+        {
+            if (path == group)
+                Interlocked.Increment(ref count);
+        };
+
+        try
+        {
+            await h.AddAsync(file, "Thumb");
+        }
+        finally
+        {
+            DurableIO.WindowsDirectoryObserver = null;
+        }
+
+        count.ShouldBe(1);
     }
 
     [TestMethod]

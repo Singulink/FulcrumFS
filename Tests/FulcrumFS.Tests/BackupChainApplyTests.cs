@@ -323,6 +323,27 @@ public sealed class BackupChainApplyTests
         h.Status.FilesLeftOut.ShouldBe(isDamage ? 1 : 0);
     }
 
+    // Format version 2 accepted extensions that are not well-formed text, which no key can have. The main file is there, so it is not said to be missing.
+    [TestMethod]
+    public async Task GroupWhoseMainFileHasNoKey_IsLeftOut_AndIsReportedForThatOnly()
+    {
+        RepoOwnerTestHarness.RequireWindows("Elsewhere .NET cannot give a file such a name");
+
+        await using var h = await CreateAsync();
+        var file = File(1);
+        var healthy = File(2);
+        string name = $"$main.a{(char)0xD83D}";
+        await h.MakeBaseAsync();
+
+        h.SetGroup(file, RepoGroupPlace.Files, $"{name}=1");
+        h.SetGroup(healthy, RepoGroupPlace.Files, "$main.txt=1");
+        h.Seal(ChangeSetLine.Added(file), ChangeSetLine.Added(healthy));
+
+        GroupsOf(await h.ApplyAllAsync()).Keys.ShouldBe([healthy]);
+        h.DrainDamage().ShouldBe([new(RepoGroupDamageKind.NoBackupKey, new FileId(file), null, name)]);
+        h.Status.FilesLeftOut.ShouldBe(1);
+    }
+
     // The number outlasts the reports, the passes that find nothing and the session, but not the instance.
     [TestMethod]
     public async Task FilesLeftOut_AreCountedOverThePassesOfTheInstance()

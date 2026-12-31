@@ -237,7 +237,7 @@ internal sealed class RepoVariantAdd : IAsyncDisposable
             movedHook?.Invoke();
         }
 
-        // The entries in the group's directory are made durable before the add returns: the Unix half, since NTFS records them in its log.
+        // The entries in the group's directory are made durable before the add returns. No file is flushed after it was moved in.
         if (isMoved)
             DurableIO.FlushDirectory(_group);
     }

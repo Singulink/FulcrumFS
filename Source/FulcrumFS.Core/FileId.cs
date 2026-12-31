@@ -233,7 +233,10 @@ public sealed class FileId : ISpanParsable<FileId>, ISpanFormattable, IUtf8SpanF
     /// </remarks>
     public IRelativeFilePath GetRelativeFilePath(string? variantId, string extension)
     {
-        extension = FileExtension.Normalize(extension);
+        // A file that is there already can have an extension that a new one cannot have.
+        if (!FileExtension.IsValidAndNormalized(extension))
+            extension = FileExtension.Normalize(extension);
+
         string fileName = string.IsNullOrEmpty(variantId) ? FileRepoPaths.MainFileName : VariantId.Normalize(variantId);
         return GetRelativeDirectory().CombineFile(fileName + extension);
     }

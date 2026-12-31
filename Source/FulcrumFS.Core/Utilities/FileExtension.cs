@@ -32,26 +32,40 @@ public static class FileExtension
     public static bool IsValidAndNormalized(string extension) => IsValidAndNormalized(extension.AsSpan());
 
     /// <summary>
-    /// Checks if the given file extension is valid and normalized: it is well-formed text and every character of it is its own lower case, so
-    /// <see cref="Normalize(string?)"/> returns it unchanged.
+    /// Checks if the given file extension is valid and normalized: every character of it is its own lower case.
     /// </summary>
+    /// <remarks>
+    /// This is for the extension of a file that is there already. It accepts one that holds an unpaired surrogate, which repositories took in format version 2
+    /// and <see cref="Normalize(string?)"/> refuses for a new file. Any other that it accepts is returned unchanged by that method.
+    /// </remarks>
     public static bool IsValidAndNormalized(ReadOnlySpan<char> extension)
     {
         if (!PathFormat.Universal.IsValidExtension(extension)) return false;
         if (extension.ContainsAnyInRange('A', 'Z')) return false;
 
         int nonAsciiIndex = extension.IndexOfAnyInRange((char)0x0080, (char)0xFFFF);
-        return nonAsciiIndex < 0 || IsWellFormed(extension[nonAsciiIndex..], mustBeLowerCase: true);
+        return nonAsciiIndex < 0 || IsLowerCase(extension[nonAsciiIndex..]);
     }
 
-    private static bool IsWellFormed(ReadOnlySpan<char> text, bool mustBeLowerCase = false)
+    private static bool IsLowerCase(ReadOnlySpan<char> text)
     {
         while (text.Length > 0)
         {
-            if (Rune.DecodeFromUtf16(text, out var rune, out int length) is not OperationStatus.Done)
+            // An unpaired surrogate has no other case.
+            if (Rune.DecodeFromUtf16(text, out var rune, out int length) is OperationStatus.Done && Rune.ToLowerInvariant(rune) != rune)
                 return false;
 
-            if (mustBeLowerCase && Rune.ToLowerInvariant(rune) != rune)
+            text = text[length..];
+        }
+
+        return true;
+    }
+
+    private static bool IsWellFormed(ReadOnlySpan<char> text)
+    {
+        while (text.Length > 0)
+        {
+            if (Rune.DecodeFromUtf16(text, out _, out int length) is not OperationStatus.Done)
                 return false;
 
             text = text[length..];

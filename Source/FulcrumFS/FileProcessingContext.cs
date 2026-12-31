@@ -113,7 +113,10 @@ public sealed class FileProcessingContext : IAsyncDisposable
         _tempWorkingDir = tempWorkingDir;
 
         _source = sourceFile;
-        Extension = FileExtension.Normalize(sourceFile.Extension);
+
+        // A file that is in the repository already can have an extension that a new one cannot have.
+        string extension = sourceFile.Extension;
+        Extension = FileExtension.IsValidAndNormalized(extension) ? extension : FileExtension.Normalize(extension);
         CancellationToken = cancellationToken;
     }
 

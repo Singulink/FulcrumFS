@@ -4,10 +4,8 @@ using static FulcrumFS.FileSystemBackupTestChain;
 
 namespace FulcrumFS;
 
-// Points of the contract of a backup target (the plan's 10.1) for which one kind of target needs a way of its own to bring them about. The review of slice T1a
-// found two that are not kept yet, whose tests are ignored until they are mended (take the attribute away with the fix):
-// FileSystemLease_ThatIsLost_StopsReadingsToo and FileSystemCommit_ThatFailsAfterItsRename_SaysThatItsOutcomeIsNotKnown wait for the fix round of the
-// file-system target (FulcrumFS.Local/Backup/FileSystemBackup*.cs).
+// Points of the contract of a backup target (the plan's 10.1) for which one kind of target needs a way of its own to bring them about. Some of
+// them were found not to be kept at first.
 [PrefixTestClass]
 [DoNotParallelize] // DurableIO.Observer is process-wide.
 public sealed class BackupTargetContractTests
@@ -18,9 +16,8 @@ public sealed class BackupTargetContractTests
 
     private CancellationToken Token => TestContext.CancellationToken;
 
-    // To be mended with the file-system target. A writer that only reads, as that of a restore, is to find out that another one holds the chain.
+    // A writer that only reads, as that of a restore, is to find out that another one holds the chain.
     [TestMethod]
-    [Ignore("Waits for the fix round of the file-system backup target.")]
     public async Task FileSystemLease_ThatIsLost_StopsReadingsToo()
     {
         await using var chain = new FileSystemBackupTestChain();
@@ -33,9 +30,8 @@ public sealed class BackupTargetContractTests
         writer.LeaseLost.IsCancellationRequested.ShouldBeTrue();
     }
 
-    // To be mended with the file-system target. Every kind of error but Unreachable and LeaseLost is taken to say that nothing was done.
+    // Every kind of error but Unreachable and LeaseLost is taken to say that nothing was done.
     [TestMethod]
-    [Ignore("Waits for the fix round of the file-system backup target.")]
     public async Task FileSystemCommit_ThatFailsAfterItsRename_SaysThatItsOutcomeIsNotKnown()
     {
         await using var chain = new FileSystemBackupTestChain();

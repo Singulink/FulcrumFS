@@ -24,18 +24,131 @@ public sealed class FileSystemBackupTargetDurabilityTests
 
         const string Whole = "backups/ files/ fulcrumfs.info fulcrumfs.lock indeterminate/";
 
-        ShouldEndWithTheLockFile(flushes).ShouldBe(
+        WithoutTheChangeOfTheOpening(flushes).ShouldBe(
         [
             ("fulcrumfs.info.tmp", "fulcrumfs.info.tmp fulcrumfs.lock"), (".", "fulcrumfs.info fulcrumfs.lock"), (".", Whole), ("..", Whole), ("../..", Whole),
+            ("temp/replacing", Whole),
         ]);
 
         await writer.DisposeAsync();
+        chain.TempFiles.ShouldBeEmpty();
 
-        // A chain that is there is opened without a flush.
+        // The opening of a chain that is there makes a change of its own and flushes it, and with it whatever came before. It leaves nothing.
         await (await chain.CreateAsync()).DisposeAsync();
         (writer, flushes) = await ObserveAsync(chain, () => chain.OpenWriterAsync(), () => string.Empty);
-        flushes.ShouldBeEmpty();
+        WithoutTheChangeOfTheOpening(flushes).ShouldBeEmpty();
+        chain.TempFiles.ShouldBeEmpty();
         await writer.DisposeAsync();
+    }
+
+    [TestMethod]
+    public async Task Open_WhoseFlushFails_GivesNoWriter_AndCanBeRepeated()
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        await (await chain.CreateAsync()).DisposeAsync();
+
+        await FailAsync(chain, path => path is "temp", new IOException("The device is failing."), async () =>
+        {
+            foreach (var mode in Enum.GetValues<BackupChainOpenMode>())
+                await ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => chain.OpenWriterAsync(mode));
+        });
+
+        chain.TempFiles.ShouldBeEmpty();
+        await (await chain.OpenWriterAsync()).DisposeAsync();
+    }
+
+    // What a power loss takes is modelled here by the state of the chain that was the last to be durable, which is brought back: that at the last flush of a
+    // directory or of the lock file, since the file system keeps what comes before what is flushed.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PowerLoss_TakesNothingThatAWriterHasShown(bool isAfterTheNextOpening)
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        string flushed = chain.NewVariantKey();
+        string unflushed = chain.NewVariantKey();
+        var durable = new Dictionary<string, byte[]>();
+
+        var writer = await chain.CreateAsync();
+        await PutAsync(writer, (flushed, "flushed"));
+        Save();
+        string info = ReadText(chain.GetFile("chain.info"));
+
+        // Three writers end after they have changed something that can be seen and before it is durable: a commit, a put and a deletion.
+        await FailFlushAsync(async () => await writer.CommitAsync("chain.info", chain.NewChainInfo(), BackupCondition.None, default));
+        ReadText(chain.GetFile("chain.info")).ShouldNotBe(info);
+        string[] shown;
+
+        if (isAfterTheNextOpening)
+        {
+            await using (writer = await OpenAsync())
+            {
+                (await ReadAsync(writer, "chain.info")).ShouldNotBe(info);
+                await writer.PutAsync(unflushed, Content("text"), default);
+                await FailFlushAsync(async () => await writer.FlushAsync(default));
+            }
+
+            await using (writer = await OpenAsync())
+            {
+                (await ReadAsync(writer, unflushed)).ShouldBe("text");
+                (await writer.DeleteAsync([flushed], default)).ShouldBeEmpty();
+            }
+
+            await using (writer = await OpenAsync())
+                shown = await ListAsync(writer);
+
+            shown.ShouldBe(["chain.info", unflushed]);
+            info = ReadText(chain.GetFile("chain.info"));
+        }
+        else
+        {
+            shown = ["chain.info", flushed];
+        }
+
+        LosePower();
+
+        await using var next = await chain.OpenWriterAsync();
+        (await ListAsync(next)).ShouldBe(shown);
+        (await ReadAsync(next, "chain.info")).ShouldBe(info);
+
+        async Task<FileSystemBackupWriter> OpenAsync()
+        {
+            return (await ObserveAsync(chain, () => chain.OpenWriterAsync(), () =>
+            {
+                Save();
+                return string.Empty;
+            })).Result;
+        }
+
+        async Task FailFlushAsync(Func<Task> call)
+        {
+            await FailAsync(
+                chain, path => !path.StartsWith("temp/", StringComparison.Ordinal), new IOException("The device is failing."),
+                () => ShouldFailAsync(BackupTargetErrorKind.Unreachable, call));
+            await writer.DisposeAsync();
+        }
+
+        void Save()
+        {
+            durable.Clear();
+
+            foreach (string key in chain.Entries.Where(e => !e.EndsWith('/') && !e.StartsWith("temp/", StringComparison.Ordinal) && e is not "fulcrumfs.lock"))
+                durable[key] = File.ReadAllBytes(chain.GetFile(key).PathExport);
+
+            using var replacing = chain.GetFile("temp/replacing").OpenStream(FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            replacing.ReadExactly(durable["temp/replacing"] = new byte[replacing.Length]);
+        }
+
+        void LosePower()
+        {
+            chain.Directory.Delete(recursive: true);
+
+            foreach (var (key, content) in durable)
+            {
+                chain.GetFile(key).ParentDirectory.Create();
+                File.WriteAllBytes(chain.GetFile(key).PathExport, content);
+            }
+        }
     }
 
     [TestMethod]
@@ -69,14 +182,14 @@ public sealed class FileSystemBackupTargetDurabilityTests
     }
 
     [TestMethod]
-    public async Task Replacement_IsAnnouncedUntilItIsDurable()
+    public async Task Replacement_IsAnnouncedUntilItsCallEnds()
     {
         await using var chain = new FileSystemBackupTestChain();
         await using var writer = await chain.CreateAsync();
         string key = chain.GroupKey + "a.jpg";
-        var replacing = chain.GetFile("temp/replacing");
 
-        string GetState() => replacing.Exists ? ReadText(replacing) : string.Empty;
+        FileSystemBackupReplacements Read() => FileSystemBackupReplacementsFile.Read(chain.GetFile("temp/replacing"), TimeSpan.Zero);
+        string GetState() => Read() is { IsUnderWay: true } replacements ? replacements.Keys[^1] : string.Empty;
 
         // What is new cannot be missed.
         await writer.PutAsync(key, Content("before"), default);
@@ -84,13 +197,13 @@ public sealed class FileSystemBackupTargetDurabilityTests
 
         await writer.PutAsync(key, Content("after"), default);
         await writer.PutAsync(chain.GroupKey + "b.jpg", Content("new"), default);
-        (await ObserveCallAsync(chain, () => writer.FlushAsync(default), GetState)).ShouldAllBe(f => f.State == key + "\n");
-        replacing.Exists.ShouldBeFalse();
+        (await ObserveCallAsync(chain, () => writer.FlushAsync(default), GetState)).ShouldAllBe(f => f.State == key);
+        (Read().IsUnderWay, Read().Count).ShouldBe((false, 1));
 
         var flushes = await ObserveCallAsync(
             chain, async () => await writer.CommitAsync("chain.info", chain.NewChainInfo(), BackupCondition.None, default), GetState);
-        flushes[^1].State.ShouldBe("chain.info\n");
-        replacing.Exists.ShouldBeFalse();
+        flushes[^1].State.ShouldBe("chain.info");
+        (Read().IsUnderWay, Read().Count).ShouldBe((false, 2));
     }
 
     [TestMethod]
@@ -144,13 +257,65 @@ public sealed class FileSystemBackupTargetDurabilityTests
         await using var writer = await chain.CreateAsync();
         await PutAsync(writer, (chain.GroupKey + "a.jpg", "a"));
 
+        // As the mark that the chain is being deleted.
+        await writer.CommitAsync("chain.info", chain.NewChainInfo(), BackupCondition.None, default);
+
         var flushes = await ObserveCallAsync(
             chain, () => writer.DeleteChainAsync(default), () => string.Join(' ', chain.Entries.Where(e => e is not "temp/" and not "fulcrumfs.lock")));
 
         string[] lockFile = OperatingSystem.IsWindows() ? ["fulcrumfs.lock"] : [];
-        flushes.Select(f => f.Path).ShouldBe([".", .. lockFile, ".", .. lockFile]);
+        flushes.Select(f => f.Path).ShouldBe([".", .. lockFile, "temp/replacing", ".", .. lockFile]);
+        flushes.Single(f => f.Path is "temp/replacing").State.ShouldBe("chain.info fulcrumfs.info");
         flushes.Select(f => f.State).Distinct().ShouldBe(["chain.info fulcrumfs.info", "fulcrumfs.info"]);
         chain.Directory.Exists.ShouldBeFalse();
+    }
+
+    // The state in which the file that names what is being replaced reaches the disk is not ordered with anything, so that of any replacement since its last flush
+    // can be there after the power is back. A reader must not wait for a key that was deleted since, also if no writer ever comes again.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Deletion_OfAKeyThatWasReplaced_LeavesNoReaderWaitingAfterAPowerLoss(bool isByTheNextWriter)
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        chain.Host.KeepWhatIsDurable();
+        string key = chain.GroupKey + "a.jpg";
+        var writer = await chain.CreateAsync();
+        await PutAsync(writer, (key, "before"));
+        await PutAsync(writer, (key, "after"));
+
+        if (isByTheNextWriter)
+        {
+            await writer.DisposeAsync();
+            writer = await chain.OpenWriterAsync();
+        }
+
+        (await writer.DeleteAsync([key], default)).ShouldBeEmpty();
+        await writer.FlushAsync(default);
+        await writer.AbandonAsync();
+        await chain.Host.LosePowerAsync();
+
+        await using var reader = await chain.OpenReaderAsync();
+        (await reader.TryGetInfoAsync(key, default)).ShouldBeNull();
+        (await ListAsync(reader)).ShouldBe(["chain.info"]);
+    }
+
+    [TestMethod]
+    public async Task Deletion_FlushesWhatIsBeingReplaced_OnlyIfThatCanSaySoOnTheDisk()
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        await using var writer = await chain.CreateAsync();
+        string[] keys = [chain.GroupKey + "a.jpg", chain.GroupKey + "b.jpg", chain.GroupKey + "c.jpg"];
+        await PutAsync(writer, [.. keys.Select(k => (k, "before"))]);
+        (await GetFlushesAsync(keys[0])).ShouldBeEmpty();
+        await PutAsync(writer, (keys[1], "after"));
+        (await GetFlushesAsync(keys[1])).ShouldBe(["temp/replacing"]);
+        (await GetFlushesAsync(keys[2])).ShouldBeEmpty();
+
+        async Task<IEnumerable<string>> GetFlushesAsync(string key)
+        {
+            return (await ObserveCallAsync(chain, async () => await writer.DeleteAsync([key], default), () => string.Empty)).Select(f => f.Path);
+        }
     }
 
     // --- Flushes that fail ---
@@ -187,6 +352,60 @@ public sealed class FileSystemBackupTargetDurabilityTests
         await PutAsync(next, (key, "next"));
     }
 
+    // Once a call has changed something that can be seen, its failure says that its outcome is not known, whatever has failed. Before that it says what it was.
+    [TestMethod]
+    [DataRow("flush")]
+    [DataRow("commit")]
+    [DataRow("deletion")]
+    [DataRow("chain")]
+    public async Task Failure_AfterAChange_IsUnreachable_WhateverItIs(string call)
+    {
+        int diskFull = OperatingSystem.IsWindows() ? unchecked((int)0x80070070) : 28;
+
+        (Exception Failure, BackupTargetErrorKind Kind)[] cases =
+        [
+            (new IOException("There is not enough space on the disk.", diskFull), BackupTargetErrorKind.OutOfSpace),
+            (new UnauthorizedAccessException("Denied."), BackupTargetErrorKind.AccessDenied),
+        ];
+
+        foreach (var (failure, kind) in cases)
+        {
+            await using var chain = new FileSystemBackupTestChain();
+            await using var writer = await chain.CreateAsync();
+            string key = chain.NewVariantKey();
+            string otherKey = chain.NewVariantKey();
+            await PutAsync(writer, (key, "text"));
+
+            // Before: the content of a put or a commit cannot be written.
+            await FailAsync(chain, path => path.StartsWith("temp/", StringComparison.Ordinal), failure, async () =>
+            {
+                await ShouldFailAsync(kind, async () => await writer.PutAsync(otherKey, Content("new"), default));
+                await ShouldFailAsync(kind, async () => await writer.CommitAsync(PlanKey, Content("plan"), BackupCondition.None, default));
+            });
+
+            (await ListAsync(writer)).ShouldBe(["chain.info", key]);
+
+            // After: the directories cannot be flushed.
+            if (call is "flush")
+                await writer.PutAsync(otherKey, Content("new"), default);
+            else if (call is "deletion")
+                (await writer.DeleteAsync([key], default)).ShouldBeEmpty();
+
+            await FailAsync(chain, path => !path.StartsWith("temp/", StringComparison.Ordinal), failure, async () =>
+            {
+                await ShouldFailAsync(BackupTargetErrorKind.Unreachable, async () =>
+                {
+                    if (call is "commit")
+                        await writer.CommitAsync(PlanKey, Content("plan"), BackupCondition.None, default);
+                    else if (call is "chain")
+                        await writer.DeleteChainAsync(default);
+                    else
+                        await writer.FlushAsync(default);
+                });
+            });
+        }
+    }
+
     [TestMethod]
     public async Task Put_WhoseFlushFails_IsNoPut_AndTheWriterGoesOn()
     {
@@ -204,6 +423,73 @@ public sealed class FileSystemBackupTargetDurabilityTests
         (await writer.TryGetInfoAsync(key, default)).ShouldBeNull();
         await PutAsync(writer, (key, "text"));
         (await ReadAsync(writer, key)).ShouldBe("text");
+    }
+
+    // --- The flush of a directory on Windows ---
+
+    [TestMethod]
+    public async Task FlushDirectory_IsMadeOnWindows_AndLeftAtThatWhereItIsDenied()
+    {
+        RepoOwnerTestHarness.RequireWindows("Elsewhere the path library flushes a directory");
+
+        await using var chain = new FileSystemBackupTestChain();
+        var directory = chain.Host.Directory.CombineDirectory("directory");
+        Should.Throw<DirectoryNotFoundException>(() => DurableIO.FlushDirectory(directory));
+        Should.Throw<DirectoryNotFoundException>(() => DurableIO.TryFlushWindowsDirectory(directory));
+        directory.Create();
+        DurableIO.TryFlushWindowsDirectory(directory).ShouldBeTrue();
+
+        // Nobody is in its way who has something open in it or lists it, and it is in nobody's.
+        using (directory.CombineFile("file").OpenStream(FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        using (var entries = Directory.EnumerateFileSystemEntries(directory.PathExport).GetEnumerator())
+        {
+            entries.MoveNext().ShouldBeTrue();
+            DurableIO.TryFlushWindowsDirectory(directory).ShouldBeTrue();
+        }
+
+        using (JournalTestSupport.DenyAccess(directory))
+        {
+            DurableIO.TryFlushWindowsDirectory(directory).ShouldBeFalse();
+            DurableIO.FlushDirectory(directory);
+        }
+    }
+
+    [TestMethod]
+    public async Task FlushDirectory_FlushesOnWindows_UnlessAFlushOfAFileHasCoveredIt()
+    {
+        RepoOwnerTestHarness.RequireWindows("Elsewhere the path library flushes a directory");
+
+        await using var chain = new FileSystemBackupTestChain();
+        var directory = chain.Host.Directory.CombineDirectory("directory");
+        directory.Create();
+        var asked = new List<string>();
+        var flushed = new List<string>();
+
+        DurableIO.Observer = path => Add(asked, path);
+        DurableIO.WindowsDirectoryObserver = path => Add(flushed, path);
+
+        try
+        {
+            DurableIO.FlushDirectory(directory, isCoveredByFileFlush: true);
+            (asked.Count, flushed.Count).ShouldBe((1, 0));
+            DurableIO.FlushDirectory(directory);
+            (asked.Count, flushed.Count).ShouldBe((2, 1));
+
+            // It still says that there is none.
+            directory.Delete();
+            Should.Throw<DirectoryNotFoundException>(() => DurableIO.FlushDirectory(directory, isCoveredByFileFlush: true));
+        }
+        finally
+        {
+            DurableIO.Observer = null;
+            DurableIO.WindowsDirectoryObserver = null;
+        }
+
+        void Add(List<string> paths, string path)
+        {
+            if (path == directory.PathExport)
+                paths.Add(path);
+        }
     }
 
     // --- A full volume (the plan's 10.5) ---
@@ -409,6 +695,16 @@ public sealed class FileSystemBackupTargetDurabilityTests
         {
             DurableIO.Observer = null;
         }
+    }
+
+    // The last flushes of an opening are those of a change of its own.
+    private static List<(string Path, string State)> WithoutTheChangeOfTheOpening(List<(string Path, string State)> flushes)
+    {
+        flushes = ShouldEndWithTheLockFile(flushes);
+        flushes[^2].Path.ShouldMatch("^temp/[0-9a-f]{16}$");
+        flushes[^1].Path.ShouldBe("temp");
+
+        return flushes[..^2];
     }
 
     // On Windows the lock file is what is flushed last, so that the changes of the directories before it are in the log. Elsewhere it is not flushed.

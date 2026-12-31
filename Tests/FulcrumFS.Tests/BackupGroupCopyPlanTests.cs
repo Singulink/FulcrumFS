@@ -64,7 +64,35 @@ public sealed class BackupGroupCopyPlanTests
         plan.Outcome.ShouldBe(BackupGroupCopyOutcome.Copy);
     }
 
+    // A name that format version 2 took and that has no key in a chain: what a chain cannot hold is left out and said, and nothing of the rest is.
+    [TestMethod]
+    public void VariantWithoutAKey_IsReported_AndLeftOut()
+    {
+        string extension = $".a{(char)0xD83D}";
+        string source = $"$main.txt=main big{extension}=one same.big{extension}.alias small.$main.txt.alias thumb.png=two";
+        var plan = BackupGroupCopyCheck.Decide(Parse(source), Parse("$main.txt=main big.png=old"));
+
+        plan.Outcome.ShouldBe(BackupGroupCopyOutcome.Copy);
+        plan.Operations.Select(o => o.Name).ShouldBe(["thumb.png", "small.$main.txt.alias"]);
+        plan.Damage.Select(d => (d.Kind, d.VariantId, d.EntryName)).ShouldBe(
+        [
+            (RepoGroupDamageKind.NoBackupKey, "big", "big" + extension), (RepoGroupDamageKind.NoBackupKey, "same", $"same.big{extension}.alias"),
+        ]);
+    }
+
     // The group as a whole
+
+    [TestMethod]
+    public void MainFileWithoutAKey_TheGroupIsNotCopied_AndThatIsReported()
+    {
+        string name = $"$main.a{(char)0xD83D}";
+        var plan = BackupGroupCopyCheck.Decide(Parse($"{name}=main thumb.png=one"), Parse("$main.txt=main"));
+
+        (plan.Outcome, plan.Operations.Count, plan.IsHeldByChain).ShouldBe((BackupGroupCopyOutcome.NoMainFile, 0, true));
+        var damage = plan.Damage.ShouldHaveSingleItem();
+        (damage.Kind, damage.VariantId, damage.EntryName).ShouldBe((RepoGroupDamageKind.NoBackupKey, null, name));
+        (damage.ToCorruptionInfo().Kind, damage.ToCorruptionInfo().FileId).ShouldBe((RepoCorruptionKind.FileNotBackedUp, damage.FileId));
+    }
 
     [TestMethod]
     [DataRow("")]
