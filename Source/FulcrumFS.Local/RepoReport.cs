@@ -41,7 +41,6 @@ internal sealed class RepoReport : IDisposable
 
     private RepoUnresolvedFiles? _unresolvedFiles;
     private Func<Guid, RepoReportGroup>? _findGroup;
-    private bool _isDisposed;
 
     // The next candidate of the sort, if there is one.
     private RepoReportCandidate _next;
@@ -65,6 +64,11 @@ internal sealed class RepoReport : IDisposable
         _sort = new RepoReportSort(journalDirectory, options, cancellationToken);
     }
 
+    /// <summary>
+    /// Gets what the first call that failed or was cancelled threw, or <see langword="null"/> if none has.
+    /// </summary>
+    public Exception? Failure => _sort.Failure;
+
     /// <inheritdoc cref="RepoReportSort.WritingHook"/>
     internal Action<IAbsoluteFilePath>? WritingHook
     {
@@ -77,6 +81,8 @@ internal sealed class RepoReport : IDisposable
     /// </summary>
     /// <exception cref="IOException">A temporary file could not be written.</exception>
     /// <exception cref="InvalidOperationException">The report has been completed.</exception>
+    /// <exception cref="ObjectDisposedException">The report has been disposed, or an earlier call has failed or been cancelled (see <see cref="Failure"/>).
+    /// </exception>
     public void Add(in RepoReportCandidate candidate) => _sort.Add(candidate);
 
     /// <summary>
@@ -90,6 +96,8 @@ internal sealed class RepoReport : IDisposable
     /// <exception cref="IOException">A temporary file could not be written or read.</exception>
     /// <exception cref="InvalidDataException">A temporary file does not hold what was written to it.</exception>
     /// <exception cref="InvalidOperationException">The report has been completed already.</exception>
+    /// <exception cref="ObjectDisposedException">The report has been disposed, or an earlier call has failed or been cancelled (see <see cref="Failure"/>).
+    /// </exception>
     public void Complete(RepoUnresolvedFiles unresolvedFiles, Func<Guid, RepoReportGroup> findGroup)
     {
         _sort.Complete();
@@ -97,15 +105,7 @@ internal sealed class RepoReport : IDisposable
         _unresolvedFiles = unresolvedFiles;
         _findGroup = findGroup;
 
-        try
-        {
-            ReadNext();
-        }
-        catch
-        {
-            Dispose();
-            throw;
-        }
+        ReadNext();
     }
 
     /// <summary>
@@ -114,11 +114,11 @@ internal sealed class RepoReport : IDisposable
     /// <exception cref="IOException">A temporary file could not be read.</exception>
     /// <exception cref="InvalidDataException">A temporary file does not hold what was written to it.</exception>
     /// <exception cref="InvalidOperationException">The report has not been completed.</exception>
-    /// <exception cref="ObjectDisposedException">The report has been disposed, or an earlier call has failed or been cancelled: what was read until then is
-    /// not the whole report.</exception>
+    /// <exception cref="ObjectDisposedException">The report has been disposed, or an earlier call has failed or been cancelled (see <see cref="Failure"/>):
+    /// what was read until then is not the whole report.</exception>
     public bool TryRead(out ChangeSetLine line)
     {
-        ObjectDisposedException.ThrowIf(_isDisposed, this);
+        _sort.ThrowIfDisposed();
 
         if (_findGroup is null)
             throw new InvalidOperationException("The report has not been completed.");
@@ -131,9 +131,10 @@ internal sealed class RepoReport : IDisposable
                     return true;
             }
         }
-        catch
+        catch (Exception ex)
         {
-            Dispose();
+            // The sort knows of its own failures, and not of a group that could not be looked for.
+            _sort.Fail(ex);
             throw;
         }
 
@@ -144,11 +145,7 @@ internal sealed class RepoReport : IDisposable
     /// <summary>
     /// Closes and deletes every temporary file that is left.
     /// </summary>
-    public void Dispose()
-    {
-        _isDisposed = true;
-        _sort.Dispose();
-    }
+    public void Dispose() => _sort.Dispose();
 
     // Goes through the candidates of the next file up to those that name a variant, which come last, and gives the line that they come to, if any.
     private bool TryStartFile(out ChangeSetLine line)

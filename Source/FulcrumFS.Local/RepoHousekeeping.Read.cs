@@ -760,20 +760,23 @@ internal sealed partial class RepoHousekeeping
             if (reader.IsDamaged)
                 return FileReading.Damaged;
 
-            while (reader.TryRead(out var line))
+            Exception? failure;
+
+            while (TryReadLine(reader, out var line, out failure))
             {
                 if (line.Kind is JournalLineKind.Delete)
                     AddDeletion(time, isReleased, line.FileGuid);
                 else if (line.Kind is JournalLineKind.Add)
                     AddToReport(RepoReportCandidateKind.Added, line.FileGuid);
             }
-        }
-        catch (Exception ex) when (IsFileSystemFailure(ex))
-        {
+
             // The deletions that were read are those of a committed transaction, whatever becomes of the file: they stay filed. The run that
             // can read the file finds their groups gone.
-            _result.NoteUnreadable(JournalDirectory.GetRelativePath(name), ex);
-            return FileReading.Left;
+            if (failure is not null)
+            {
+                _result.NoteUnreadable(JournalDirectory.GetRelativePath(name), failure);
+                return FileReading.Left;
+            }
         }
         finally
         {

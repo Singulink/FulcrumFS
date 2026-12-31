@@ -16,8 +16,9 @@ namespace FulcrumFS;
 /// added after the others, so that the pieces that have been merged least often come first.</para>
 /// <para>
 /// <b>No file is left open or left behind.</b> A piece is deleted as soon as everything in it has been merged into another or read. A call that fails or is
-/// cancelled closes and deletes what there is before it throws, and the sort is then of no more use; disposing the sort does the same. A piece that a crash
-/// leaves, or that could not be deleted, is removed by the next session start or run (see <see cref="RepoReportPiece"/>).</para>
+/// cancelled closes and deletes what there is before it throws, and the sort is then of no more use: every later call throws an
+/// <see cref="ObjectDisposedException"/> that names the failure. Disposing the sort closes and deletes the same. A piece that a crash leaves, or that could
+/// not be deleted, is removed by the next session start or run (see <see cref="RepoReportPiece"/>).</para>
 /// <para>
 /// The files are changed by path with no check of ownership: their names are never used twice, and nobody else reads them. The type is not thread-safe.
 /// </para>
@@ -55,6 +56,11 @@ internal sealed class RepoReportSort : IDisposable
     }
 
     /// <summary>
+    /// Gets what the first call that failed or was cancelled threw, or <see langword="null"/> if none has.
+    /// </summary>
+    public Exception? Failure { get; private set; }
+
+    /// <summary>
     /// Gets or sets the test hook that is called with the path of a piece before each write to it. An <see cref="IOException"/> thrown from it is taken for
     /// a failure of the write. <see langword="null"/> in all production use.
     /// </summary>
@@ -81,9 +87,9 @@ internal sealed class RepoReportSort : IDisposable
 
             _buffer.Add(candidate);
         }
-        catch
+        catch (Exception ex)
         {
-            Dispose();
+            Fail(ex);
             throw;
         }
     }
@@ -120,9 +126,9 @@ internal sealed class RepoReportSort : IDisposable
 
             _isCompleted = true;
         }
-        catch
+        catch (Exception ex)
         {
-            Dispose();
+            Fail(ex);
             throw;
         }
     }
@@ -150,9 +156,9 @@ internal sealed class RepoReportSort : IDisposable
                 return false;
             }
         }
-        catch
+        catch (Exception ex)
         {
-            Dispose();
+            Fail(ex);
             throw;
         }
 
@@ -160,6 +166,28 @@ internal sealed class RepoReportSort : IDisposable
         candidate = hasNext ? _buffer[_nextBuffered++] : default;
 
         return hasNext;
+    }
+
+    /// <summary>
+    /// Ends the sort for a failure, which every later call names: closes and deletes every piece that is left. Only the first failure is kept.
+    /// </summary>
+    public void Fail(Exception failure)
+    {
+        Failure ??= failure;
+        Dispose();
+    }
+
+    /// <summary>
+    /// Throws if the sort has been disposed or has failed.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">The sort has been disposed, or an earlier call has failed or been cancelled, which is then the inner
+    /// exception.</exception>
+    public void ThrowIfDisposed()
+    {
+        if (Failure is not null)
+            throw new ObjectDisposedException($"The report of the run is of no more use, because an earlier call on it failed: {Failure.Message}", Failure);
+
+        ObjectDisposedException.ThrowIf(_isDisposed, this);
     }
 
     /// <summary>
@@ -231,7 +259,7 @@ internal sealed class RepoReportSort : IDisposable
 
     private void EnsureUsable(bool isCompleted)
     {
-        ObjectDisposedException.ThrowIf(_isDisposed, this);
+        ThrowIfDisposed();
 
         if (_isCompleted != isCompleted)
             throw new InvalidOperationException(isCompleted ? "The sort has not been completed." : "The sort has been completed.");

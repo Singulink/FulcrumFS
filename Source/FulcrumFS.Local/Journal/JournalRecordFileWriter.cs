@@ -29,6 +29,10 @@ internal sealed class JournalRecordFileWriter
     private long _length;
     private bool _isMoved;
 
+    // Whether an append has gone to create the file: one that then fails can leave it there with nothing in it. It is set also if the name was taken, by a file
+    // that is not this writer's, which cannot happen in practice: a name is 64 random bits and is never used again.
+    private bool _canExist;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="JournalRecordFileWriter"/> class for a file that is written under a new temporary name in a
     /// journal directory. Nothing is created yet.
@@ -44,7 +48,13 @@ internal sealed class JournalRecordFileWriter
     public IAbsoluteFilePath TemporaryFile { get; }
 
     /// <summary>
-    /// Gets a value indicating whether a write has created the temporary file.
+    /// Gets or sets the test hook that is called with the path of the temporary file before each write to it, once it is open. An <see cref="IOException"/>
+    /// thrown from it is taken for a failure of the write. <see langword="null"/> in all production use.
+    /// </summary>
+    internal Action<IAbsoluteFilePath>? WritingHook { get; set; }
+
+    /// <summary>
+    /// Gets a value indicating whether lines have been written to the temporary file.
     /// </summary>
     public bool IsCreated => _length > 0;
 
@@ -72,9 +82,12 @@ internal sealed class JournalRecordFileWriter
         {
             content = content[..JournalRecordFormat.Write(content, lines, includeHeader)];
 
+            _canExist = true;
+
             // The name has never been used, so the first write creates the file and every later one opens the file that the first created.
             using var handle = TemporaryFile.OpenHandle(includeHeader ? FileMode.CreateNew : FileMode.Open, FileAccess.Write, FileShare.Read | FileShare.Delete);
 
+            WritingHook?.Invoke(TemporaryFile);
             RandomAccess.Write(handle, content, _length);
             _length += content.Length;
         }
@@ -128,12 +141,12 @@ internal sealed class JournalRecordFileWriter
     }
 
     /// <summary>
-    /// Deletes the temporary file, if one was created and has not been moved: a caller that gives up while it is the owner does this. A file
-    /// that is left is removed by the next session start or run.
+    /// Deletes the temporary file, if one was created and has not been moved: a caller that gives up while it is the owner does this. That includes the
+    /// file of an append that created it and then failed. A file that is left is removed by the next session start or run.
     /// </summary>
     public void DeleteTemporaryFile()
     {
-        if (!IsCreated || _isMoved)
+        if (!_canExist || _isMoved)
             return;
 
         try

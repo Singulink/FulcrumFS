@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Text;
+using FulcrumFS.Backup;
 using Microsoft.Win32.SafeHandles;
 
 namespace FulcrumFS;
@@ -17,6 +18,9 @@ namespace FulcrumFS;
 /// is known by: the next run and the next session start remove it with the other temporary files that their listing finds
 /// (<see cref="JournalListing.DeleteTemporaryFiles"/>). Only the sort that wrote a piece reads it, so it has no header, is not flushed to disk, and is no
 /// part of the format of a repository.</para>
+/// <para>
+/// <b>The checksum</b> of what was written is held in memory, and the reader compares it with that of what it read once it has come to the end of the piece. So
+/// a piece that was changed after it was written fails the report, whatever the change made of its records, before the last line of the report is given.</para>
 /// </remarks>
 internal sealed class RepoReportPiece(IAbsoluteFilePath file)
 {
@@ -29,6 +33,9 @@ internal sealed class RepoReportPiece(IAbsoluteFilePath file)
     private const int GuidLength = 16;
     private const int VariantLengthStart = GuidStart + GuidLength;
     private const int FixedLength = VariantLengthStart + 1;
+
+    // Of what was written so far.
+    private Crc32C _checksum;
 
     /// <summary>
     /// Gets the path of the piece.
@@ -54,7 +61,10 @@ internal sealed class RepoReportPiece(IAbsoluteFilePath file)
         }
     }
 
-    private InvalidDataException GetDamagedException() => new($"The temporary file '{File.Name}' of the run's report does not hold what was written to it.");
+    private InvalidDataException GetDamagedException()
+    {
+        return new($"The temporary file '{File.Name}' of the run's report was changed: it does not hold what was written to it.");
+    }
 
     /// <summary>
     /// Writes a piece through a buffer of a fixed size.
@@ -135,6 +145,7 @@ internal sealed class RepoReportPiece(IAbsoluteFilePath file)
             _writingHook?.Invoke(_piece.File);
 
             RandomAccess.Write(_handle, _buffer.AsSpan(0, _buffered), _piece.Length);
+            _piece._checksum.Append(_buffer.AsSpan(0, _buffered));
             _piece.Length += _buffered;
             _buffered = 0;
         }
@@ -144,8 +155,9 @@ internal sealed class RepoReportPiece(IAbsoluteFilePath file)
     /// Reads a complete piece through a buffer of a fixed size.
     /// </summary>
     /// <remarks>
-    /// The run wrote the piece itself a moment ago, so only damage explains one that is shorter than what was written, holds something that is no record,
-    /// or is not in order. The report would silently leave out what the piece no longer holds, so reading it then fails.
+    /// The run wrote the piece itself a moment ago, so only damage explains one that is shorter than what was written, holds something that is no record, is
+    /// not in order, or has another checksum. The report would silently be another one, so reading the piece then fails. A change that leaves valid records in
+    /// order is noticed only when the end of the piece is read: the candidates given until then may be wrong ones.
     /// </remarks>
     public sealed class Reader : IDisposable
     {
@@ -158,6 +170,7 @@ internal sealed class RepoReportPiece(IAbsoluteFilePath file)
         private int _start;
         private int _end;
         private long _read;
+        private Crc32C _checksum;
 
         private RepoReportCandidate _last;
 
@@ -240,9 +253,13 @@ internal sealed class RepoReportPiece(IAbsoluteFilePath file)
                 if (read is 0)
                     throw _piece.GetDamagedException();
 
+                _checksum.Append(buffer.Slice(_end, read));
                 _end += read;
                 _read += read;
             }
+
+            if (_read == _piece.Length && _checksum.Value != _piece._checksum.Value)
+                throw _piece.GetDamagedException();
         }
     }
 }

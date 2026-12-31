@@ -272,6 +272,34 @@ public sealed class JournalRecordTests
         (second.TemporaryFile.Exists, destination.Exists).ShouldBe((false, true));
     }
 
+    // The volume has room for the entry of the file and not for what goes into it.
+    [TestMethod]
+    [DataRow(1)]
+    [DataRow(2)]
+    public void FileWriter_WhoseAppendFails_DeletesItsFile_AlsoIfThatAppendCreatedIt(int failing)
+    {
+        var directory = CreateRecordPath().ParentDirectory!;
+        var writer = new JournalRecordFileWriter(directory);
+        int writes = 0;
+
+        writer.WritingHook = file =>
+        {
+            file.Exists.ShouldBeTrue();
+
+            if (++writes == failing)
+                throw new IOException("The volume is full.");
+        };
+
+        for (int i = 1; i < failing; i++)
+            writer.Append(CreateLines(1));
+
+        Should.Throw<IOException>(() => writer.Append(CreateLines(1))).Message.ShouldBe("The volume is full.");
+        (writer.IsCreated, writer.LineCount, writer.TemporaryFile.Exists).ShouldBe((failing > 1, failing - 1, true));
+
+        writer.DeleteTemporaryFile();
+        writer.TemporaryFile.Exists.ShouldBeFalse();
+    }
+
     // Allocations
 
     [TestMethod]

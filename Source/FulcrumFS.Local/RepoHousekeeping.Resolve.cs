@@ -437,7 +437,9 @@ internal sealed partial class RepoHousekeeping
             if (utcNow is not null && !_map.LostFiles[index].IsOldEnough && (reader.IsDamaged || reader.HasTornTail))
                 return FileReading.Left;
 
-            while (reader.TryRead(out var line))
+            Exception? failure;
+
+            while (TryReadLine(reader, out var line, out failure))
             {
                 _map.Add(line.FileGuid, index);
 
@@ -452,11 +454,12 @@ internal sealed partial class RepoHousekeeping
                         _oldestBlockingBegan = status.BeganTimestamp;
                 }
             }
-        }
-        catch (Exception ex) when (IsFileSystemFailure(ex))
-        {
-            CountUnreadableLostFile(name, ex);
-            return FileReading.Left;
+
+            if (failure is not null)
+            {
+                CountUnreadableLostFile(name, failure);
+                return FileReading.Left;
+            }
         }
         finally
         {

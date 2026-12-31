@@ -169,10 +169,7 @@ internal sealed partial class RepoHousekeeping
 
             // A file that has to be read and cannot be is left where it is, and its lines are acted on by the run that can read it. It is not
             // damage: the result counts it and names the first, and nothing is reported.
-            result.UnreadableWaitingFiles++;
-            result.NoteUnreadable(JournalDirectory.GetRelativePath(name), ex);
-
-            return FileReading.Left;
+            return LeaveUnreadable(ex);
         }
 
         try
@@ -180,7 +177,8 @@ internal sealed partial class RepoHousekeeping
             // Known before any line is acted on: the reader has been through the whole file.
             if (reader.IsDamaged)
             {
-                WriteDamagedWaitingFileAsLost(reader);
+                if (WriteDamagedWaitingFileAsLost(reader) is { } salvageFailure)
+                    return LeaveUnreadable(salvageFailure);
 
                 _owner.ReportDamagedWaitingFile(name);
                 result.DamagedWaitingFiles++;
@@ -189,7 +187,9 @@ internal sealed partial class RepoHousekeeping
                 return FileReading.Damaged;
             }
 
-            while (reader.TryRead(out var line))
+            Exception? failure;
+
+            while (TryReadLine(reader, out var line, out failure))
             {
                 // A kept file is reported under a policy. Otherwise it means nothing to a run, and an add never does.
                 if (line.Kind is JournalLineKind.Keep)
@@ -204,15 +204,11 @@ internal sealed partial class RepoHousekeeping
                 if (!await CarryOutAsync(line.FileGuid).ConfigureAwait(false))
                     return FileReading.OwnershipLost;
             }
-        }
-        catch (Exception ex) when (IsFileSystemFailure(ex))
-        {
+
             // What was done of it stays done, and what was carried from it stays carried: they are deletions that are not finished, whatever
             // becomes of the file. The run that can read it finds the first gone and passes over the second.
-            result.UnreadableWaitingFiles++;
-            result.NoteUnreadable(JournalDirectory.GetRelativePath(name), ex);
-
-            return FileReading.Left;
+            if (failure is not null)
+                return LeaveUnreadable(failure);
         }
         finally
         {
@@ -223,6 +219,33 @@ internal sealed partial class RepoHousekeeping
         _waitingToDelete.Add(name);
 
         return FileReading.Read;
+
+        FileReading LeaveUnreadable(Exception ex)
+        {
+            result.UnreadableWaitingFiles++;
+            result.NoteUnreadable(JournalDirectory.GetRelativePath(name), ex);
+
+            return FileReading.Left;
+        }
+    }
+
+    // Reads the next line of a lost file or a waiting file, and returns false at its end or if it could not be read, with the failure. Only what this gives is
+    // a failure of that file. What the run does with a line writes to files of its own (the carry, the temporary files and the pieces of the report): a
+    // failure of that says nothing about the file that is read, and ends the run.
+    private static bool TryReadLine(JournalRecordLineReader reader, out JournalLine line, out Exception? failure)
+    {
+        try
+        {
+            failure = null;
+            return reader.TryRead(out line);
+        }
+        catch (Exception ex) when (IsFileSystemFailure(ex))
+        {
+            line = default;
+            failure = ex;
+
+            return false;
+        }
     }
 
     // THE ONE PLACE that decides what becomes of a waiting file that holds damage: content that a write cut short by a crash cannot explain.
@@ -233,13 +256,16 @@ internal sealed partial class RepoHousekeeping
     // lost files asks the database about each before anything is removed. The waiting file is deleted with the others, after the checks of
     // the consume step; the owner is told of it, and the result counts it. Under a policy the lost file is reported and enters the map here, which
     // was built before the fourth step came to the waiting file.
-    private void WriteDamagedWaitingFileAsLost(JournalRecordLineReader reader)
+    //
+    // Returns the failure if the waiting file could not be read to its end, and null otherwise.
+    private Exception? WriteDamagedWaitingFileAsLost(JournalRecordLineReader reader)
     {
         var lost = new LostFile(AddFile(), new JournalLostFileName(JournalTransactionId.Create(), _utcNow));
 
         int index = -1;
+        Exception? failure;
 
-        while (reader.TryRead(out var line))
+        while (TryReadLine(reader, out var line, out failure))
         {
             AddLine(lost.FileIndex, line);
 
@@ -256,7 +282,10 @@ internal sealed partial class RepoHousekeeping
             AddToReport(RepoReportCandidateKind.Indeterminate, line.FileGuid);
         }
 
-        _lostFiles.Add(lost);
+        if (failure is null)
+            _lostFiles.Add(lost);
+
+        return failure;
     }
 
     // The deletion step for one file (the plan's 7.3), and what becomes of a deletion that it does not finish: a P line of the new carry, or a Q line if
@@ -570,6 +599,11 @@ internal sealed partial class RepoHousekeeping
             PlaceWaitingFile(name, null, writer).ThrowIfFailed();
             result.WaitingFilesWritten++;
         }
+
+        // What is left was given up: the lost file of a damaged waiting file that could not be read to its end. It goes only here, because lines of it can be
+        // held until they are written out above, which would fail without the file.
+        foreach (var writer in _files)
+            writer.DeleteTemporaryFile();
     }
 
     // Deletes the waiting files that were carried out and the lost files of late commits. Returns false if a check of ownership failed.

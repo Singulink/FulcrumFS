@@ -1,5 +1,7 @@
+using System.Reflection;
 using FulcrumFS.Backup;
 using FulcrumFS.Journal;
+using Microsoft.Win32.SafeHandles;
 
 namespace FulcrumFS;
 
@@ -34,6 +36,25 @@ internal sealed class RepoReportTestHarness
     public static RepoReportCandidate Added(Guid file) => RepoReportCandidate.ForFile(RepoReportCandidateKind.Added, file);
 
     public static RepoReportCandidate Variant(Guid file, string variantId) => RepoReportCandidate.ForVariant(file, variantId);
+
+    // The report of the run that is inside its steps, or null if it has none yet.
+    public static RepoReport? GetReport(RepoHousekeeping run)
+    {
+        return (RepoReport?)GetFieldInfo(run, "_report").GetValue(run);
+    }
+
+    // From here on every write of the carry of the run that is inside its steps is refused by the operating system.
+    public static void MakeCarryReadOnly(RepoHousekeeping run)
+    {
+        var carry = GetField<JournalCarryWriter>(run, "_carry");
+        var field = GetFieldInfo(carry, "_handle");
+        var writing = (SafeFileHandle)field.GetValue(carry).ShouldNotBeNull();
+
+        field.SetValue(carry, File.OpenHandle(carry.TemporaryFile.PathExport, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        writing.Dispose();
+    }
+
+    public static T GetField<T>(object owner, string name) where T : class => (T)GetFieldInfo(owner, name).GetValue(owner).ShouldNotBeNull();
 
     // A new file whose group is where it is said to be.
     public Guid NewFile(RepoReportGroup group = RepoReportGroup.InFiles)
@@ -92,4 +113,9 @@ internal sealed class RepoReportTestHarness
     public List<string> FileNames() => _journal.FileNames();
 
     public JournalListing List() => _journal.List();
+
+    private static FieldInfo GetFieldInfo(object owner, string name)
+    {
+        return owner.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).ShouldNotBeNull();
+    }
 }
