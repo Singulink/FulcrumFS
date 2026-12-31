@@ -43,8 +43,41 @@ jobs:
       run: dotnet restore FulcrumFS.slnx
     - name: Build
       run: dotnet build FulcrumFS.slnx --configuration ${{ matrix.configuration }} --no-restore
+
+    # On Linux the tests of the S3-style backup target also run against a real service. Elsewhere they run against the service in memory that the tests have.
+    # The version is pinned, with the SHA-256 that GitHub gives for the archive in the release: update both together. The access key and the secret key are
+    # made up for the test and are no secrets. SeaweedFS sends statistics to its makers unless -master.telemetry=false is given. It is ready once it stores
+    # an object, which also creates the bucket.
+    - name: Start SeaweedFS
+      if: ${{ runner.os == 'Linux' }}
+      env:
+        SEAWEEDFS_VERSION: '4.59'
+        SEAWEEDFS_SHA256: 6d4d63ecde9772b34aea4a23d159179dab050ad5d0163d2718d619c88728d8ab
+        AWS_ACCESS_KEY_ID: test-access-key
+        AWS_SECRET_ACCESS_KEY: test-secret-key
+      run: |
+        mkdir -p "$RUNNER_TEMP/seaweedfs/data"
+        cd "$RUNNER_TEMP/seaweedfs"
+        curl -fsSL --retry 3 -o seaweedfs.tar.gz "https://github.com/seaweedfs/seaweedfs/releases/download/$SEAWEEDFS_VERSION/linux_amd64.tar.gz"
+        echo "$SEAWEEDFS_SHA256  seaweedfs.tar.gz" | sha256sum --check
+        tar -xzf seaweedfs.tar.gz weed
+        nohup ./weed server -master.telemetry=false -ip=127.0.0.1 -dir=data -s3 -s3.port=8333 > seaweedfs.log 2>&1 &
+        deadline=$((SECONDS + 120))
+        until curl -fsS --max-time 10 --aws-sigv4 aws:amz:us-east-1:s3 --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
+          -X PUT --data-binary ready http://127.0.0.1:8333/fulcrumfs-tests/ready; do
+          if [ $SECONDS -ge $deadline ]; then
+            echo "::error::SeaweedFS did not store an object within two minutes of its start."
+            exit 1
+          fi
+          sleep 1
+        done
     - name: Test
       run: dotnet test FulcrumFS.NoExternalTools.slnf --configuration ${{ matrix.configuration }} --no-build --verbosity normal
+      env:
+        S3_TEST_SERVICE_URL: ${{ runner.os == 'Linux' && 'http://test-access-key:test-secret-key@127.0.0.1:8333/fulcrumfs-tests' || '' }}
+    - name: SeaweedFS log
+      if: ${{ runner.os == 'Linux' && failure() }}
+      run: cat "$RUNNER_TEMP/seaweedfs/seaweedfs.log"
 
   build-and-test-documents-linux:
     runs-on: ubuntu-latest

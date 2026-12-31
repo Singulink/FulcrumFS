@@ -24,6 +24,7 @@ The libraries are available on NuGet. Install the packages that match your needs
 - `Singulink.FulcrumFS.Pdf` - PDF image extraction pipeline steps (powered by PDFium / PDFtoImage).
 - `Singulink.FulcrumFS.Videos` - video processing pipeline steps (powered by FFmpeg / FFprobe).
 - `Singulink.FulcrumFS.Documents` - document to PDF conversion pipeline steps (powered by LibreOffice).
+- `Singulink.FulcrumFS.S3` - backup target in a bucket of an S3-compatible object storage service (powered by the AWS SDK for .NET).
 
 **Supported Runtimes**: .NET 10.0+
 

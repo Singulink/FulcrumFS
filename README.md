@@ -31,6 +31,7 @@ Details of each component are provided below:
 | ![FulcrumFS Icon](https://raw.githubusercontent.com/Singulink/FulcrumFS/main/Resources/FulcrumFS%20Icon%2032x32.png) | **Singulink.FulcrumFS.Images** | Public | [![View nuget package](https://img.shields.io/nuget/v/Singulink.FulcrumFS.Images.svg)](https://www.nuget.org/packages/Singulink.FulcrumFS.Images/) |
 | ![FulcrumFS Icon](https://raw.githubusercontent.com/Singulink/FulcrumFS/main/Resources/FulcrumFS%20Icon%2032x32.png) | **Singulink.FulcrumFS.Local** | Public | [![View nuget package](https://img.shields.io/nuget/v/Singulink.FulcrumFS.Local.svg)](https://www.nuget.org/packages/Singulink.FulcrumFS.Local/) |
 | ![FulcrumFS Icon](https://raw.githubusercontent.com/Singulink/FulcrumFS/main/Resources/FulcrumFS%20Icon%2032x32.png) | **Singulink.FulcrumFS.Pdf** | Public | [![View nuget package](https://img.shields.io/nuget/v/Singulink.FulcrumFS.Pdf.svg)](https://www.nuget.org/packages/Singulink.FulcrumFS.Pdf/) |
+| ![FulcrumFS Icon](https://raw.githubusercontent.com/Singulink/FulcrumFS/main/Resources/FulcrumFS%20Icon%2032x32.png) | **Singulink.FulcrumFS.S3** | Public | [![View nuget package](https://img.shields.io/nuget/v/Singulink.FulcrumFS.S3.svg)](https://www.nuget.org/packages/Singulink.FulcrumFS.S3/) |
 | ![FulcrumFS Icon](https://raw.githubusercontent.com/Singulink/FulcrumFS/main/Resources/FulcrumFS%20Icon%2032x32.png) | **Singulink.FulcrumFS.Videos** | Public | [![View nuget package](https://img.shields.io/nuget/v/Singulink.FulcrumFS.Videos.svg)](https://www.nuget.org/packages/Singulink.FulcrumFS.Videos/) |
 
 **Supported Runtimes**: .NET 10.0+
@@ -101,6 +102,12 @@ The local file system repository implementation: `FileRepo` stores a repository 
 Extension package that adds PDF image extraction capabilities to file processing pipelines, rendering PDF pages to images (e.g. for thumbnail generation).
 
 PDF rendering is provided by [PDFium](https://pdfium.googlesource.com/pdfium/) via the [PDFtoImage](https://github.com/sungaila/PDFtoImage) library.
+
+#### FulcrumFS.S3
+
+Backup target that keeps the backups of repositories in a bucket of an object storage service with the S3 protocol, such as AWS S3, Cloudflare R2 or SeaweedFS. The service must have atomic conditional writes. The automated tests run against SeaweedFS; AWS S3 and Cloudflare R2 have not been tested yet.
+
+Requests are made with the [AWS SDK for .NET](https://github.com/aws/aws-sdk-net). The [Setting Up an S3 Backup Target](https://www.singulink.com/Docs/FulcrumFS/articles/guides/s3-backup-target.html) guide covers the credentials and the settings of the bucket.
 
 #### FulcrumFS.Videos
 

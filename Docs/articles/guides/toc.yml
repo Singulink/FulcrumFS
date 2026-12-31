@@ -46,6 +46,9 @@
   - name: Setting Up LibreOffice
     href: libreoffice-setup.md
 
+  - name: Setting Up an S3 Backup Target
+    href: s3-backup-target.md
+
 - name: Keeping a Repository Healthy
   items:
   - name: Scheduling Cleanup

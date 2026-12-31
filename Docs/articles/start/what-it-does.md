@@ -61,6 +61,7 @@ The libraries are on NuGet. Install the ones you need:
 | `Singulink.FulcrumFS.Pdf` | PDF pages are rendered to images, such as thumbnails. | PDFium, through PDFtoImage |
 | `Singulink.FulcrumFS.Videos` | Videos are transcoded to web-friendly formats, or given poster frames. | FFmpeg and FFprobe |
 | `Singulink.FulcrumFS.Documents` | Word processing documents, spreadsheets and presentations get PDF previews. | LibreOffice |
+| `Singulink.FulcrumFS.S3` | Backups are kept in a bucket of an object storage service, such as AWS S3, Cloudflare R2 or SeaweedFS. See [Setting Up an S3 Backup Target](../guides/s3-backup-target.md). | AWS SDK for .NET |
 
 The libraries need .NET 10.0 or later.
 
