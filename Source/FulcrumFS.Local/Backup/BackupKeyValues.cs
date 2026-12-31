@@ -20,6 +20,11 @@ internal static class BackupKeyValues
     /// </summary>
     public const char ListSeparator = ',';
 
+    /// <summary>
+    /// What <see cref="TryParseContent"/> accepts, for the problem of a value that it does not.
+    /// </summary>
+    public const string ExpectedContent = $"'{AllFiles}' or '{DeletedFilesOnly}'";
+
     // Between the ID of a target and what its chain holds. No ID has the character.
     private const char ContentSeparator = ':';
 

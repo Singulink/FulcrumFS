@@ -201,6 +201,58 @@ public sealed class RepoOwnerPolicyLoadTests
     }
 
     [TestMethod]
+    public async Task SessionStart_RemovesTheCursorAndTheBaseFileOfAnotherContentKindThanThePolicyGivesTheTarget()
+    {
+        var h = new RepoOwnerTestHarness();
+        await h.CreateRepositoryAsync();
+
+        var policy = new BackupPolicy(
+            Month, new BackupPolicyTarget("local"), new BackupPolicyTarget("offsite") { Content = BackupTargetContent.DeletedFilesOnly })
+        {
+            TimeValidation = BackupTimeValidation.SystemClock,
+        };
+
+        h.AttachPolicyOnDisk(policy);
+        WriteCursorAndBase(h.Layout, "local", BackupTargetContent.AllFiles);
+        WriteCursorAndBase(h.Layout, "offsite", BackupTargetContent.DeletedFilesOnly);
+
+        await (await h.OpenNewOwnerAsync(create: false)).DisposeAsync();
+        TargetFiles(h.Layout).ShouldBe(["local", "local.base", "offsite", "offsite.base"]);
+
+        // A change of the kinds that was interrupted once the policy was written. Nothing reads the temporary files, whatever is in them.
+        WriteCursorAndBase(h.Layout, "local", BackupTargetContent.DeletedFilesOnly);
+        WriteCursorAndBase(h.Layout, "offsite", BackupTargetContent.AllFiles);
+        File.Copy(h.Layout.Backup.GetCursorFile("local").PathExport, h.Layout.Backup.GetCursorFile("local").PathExport + ".tmp");
+
+        await (await h.OpenNewOwnerAsync(create: false)).DisposeAsync();
+        TargetFiles(h.Layout).ShouldBe(["local.tmp"]);
+
+        // Each file is looked at by itself.
+        WriteCursorAndBase(h.Layout, "local", BackupTargetContent.DeletedFilesOnly);
+        BackupKeyFile.Write(
+            h.Layout.Backup.GetBaseFile("local"), new BackupBaseFile(Guid.NewGuid(), BackupTargetContent.AllFiles, BackupTestSupport.Reference).GetContent());
+
+        await (await h.OpenNewOwnerAsync(create: false)).DisposeAsync();
+        TargetFiles(h.Layout).ShouldBe(["local.base"]);
+    }
+
+    [TestMethod]
+    [DataRow("version=1\n")]
+    [DataRow("version=1\nchain=c2a97f0e-61d4-4b1f-8a35-7e0d9b42c6f8\ncontent=some-files\nas-of=0000000042 7c1e0a52-3f5b-4a86-9d0e-2b6c8f1a4e73\n")]
+    [DataRow("version=2\ncontent=deleted-files-only\n")]
+    public async Task SessionStart_KeepsACursorOfATargetOfThePolicyThatCannotBeRead(string content)
+    {
+        var h = new RepoOwnerTestHarness();
+        await h.CreateRepositoryAsync();
+        h.AttachPolicyOnDisk(NewPolicy("local"));
+        h.Layout.Backup.TargetsDirectory.Create();
+        File.WriteAllText(h.Layout.Backup.GetCursorFile("local").PathExport, content);
+
+        await using var owner = await h.OpenNewOwnerAsync(create: false);
+        File.ReadAllText(h.Layout.Backup.GetCursorFile("local").PathExport).ShouldBe(content);
+    }
+
+    [TestMethod]
     public async Task SessionStart_ToleratesALeftoverThatCannotBeDeleted_AndTheNextOneRemovesIt()
     {
         RepoOwnerTestHarness.RequireWindows("A file that is open without sharing deletion cannot be deleted");

@@ -787,6 +787,12 @@ public sealed class RepoOwnerPolicyTests
         WriteTargetFiles(h.Layout, "local", "local.base", "local.tmp", "offsite", "offsite.base", "offsite.tmp", "offsite.base.tmp");
         await SetAsync(owner, NewPolicy("local", "offsite"));
         TargetFiles(h.Layout).ShouldBe(["Not a target", "local", "local.base", "local.tmp"]);
+
+        // Nor does a change leave the files of a chain of another content kind.
+        WriteCursorAndBase(h.Layout, "local", BackupTargetContent.AllFiles);
+        WriteCursorAndBase(h.Layout, "offsite", BackupTargetContent.DeletedFilesOnly);
+        await SetAsync(owner, NewPolicy(2 * Month, "local", "offsite"));
+        TargetFiles(h.Layout).ShouldBe(["Not a target", "local", "local.base"]);
     }
 
     [TestMethod]

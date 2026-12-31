@@ -5,7 +5,7 @@ namespace FulcrumFS.Backup;
 
 /// <summary>
 /// The format of a manifest of a chain, <c>backups/{run}.manifest</c>, which records what one run brought to the chain, or several where it is a merged one
-/// (the plan's 10.2 and 10.4). The plan of an apply that is under way, <c>backups/{run}.tmp</c>, is the same file before it is committed.
+/// (the plan's 10.2 and 10.4). The plan of an apply that is under way, <c>backups/{run}.plan</c>, has the same format.
 /// <see cref="ManifestWriter"/> writes one and <see cref="ManifestReader"/> reads it.
 /// </summary>
 /// <remarks>

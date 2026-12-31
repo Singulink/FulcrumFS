@@ -15,7 +15,7 @@ internal readonly record struct BackupRunFileName
 {
     private const string ChangeSetExtension = ".changes";
     private const string ManifestExtension = ".manifest";
-    private const string PlanExtension = ".tmp";
+    private const string PlanExtension = ".plan";
 
     /// <summary>
     /// Initializes a new instance of the <see cref="BackupRunFileName"/> struct.
@@ -105,7 +105,7 @@ internal enum BackupRunFileKind : byte
     Manifest,
 
     /// <summary>
-    /// The plan of an apply that is under way in a chain, <c>backups/{run}.tmp</c>.
+    /// The plan of an apply that is under way in a chain, <c>backups/{run}.plan</c>.
     /// </summary>
     ManifestPlan,
 }

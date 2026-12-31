@@ -59,10 +59,10 @@ internal sealed partial class RepoOwner
     /// comes meanwhile waits for the call. If the policy is no longer the one that was compared once the entry is had, because another call or another
     /// session changed it, the call leaves the entry and starts over.</para>
     /// <para>
-    /// <b>Inside the entry,</b> in this order: the leftovers of targets that the policy before does not name are removed from <c>backup/targets/</c>, all of
-    /// them at an attach, so that none is there when a target of that ID starts its chain; the directories of the backup are created;
-    /// <see cref="PolicyLock"/> is entered in write mode, for no longer than the usual access wait; <c>backup/policy</c> is written, which is the moment at
-    /// which a change has happened; and an attach then writes the info file, which is the moment at which an attach has. The memory of the instance
+    /// <b>Inside the entry,</b> in this order: the leftovers of targets that the policy before does not name, or names with another content kind, are removed
+    /// from <c>backup/targets/</c>, all of them at an attach, so that none is there when a target of that ID starts its chain; the directories of the backup
+    /// are created; <see cref="PolicyLock"/> is entered in write mode, for no longer than the usual access wait; <c>backup/policy</c> is written, which is the
+    /// moment at which a change has happened; and an attach then writes the info file, which is the moment at which an attach has. The memory of the instance
     /// follows, the lock is released and the entry left, and a run is noted as due.</para>
     /// <para>
     /// <b>Ownership</b> is confirmed before the first of these changes and again before each try of each of the two writes, never from an earlier
@@ -430,7 +430,7 @@ internal sealed partial class RepoOwner
         throw result.Status is BackupFileReadStatus.NotSupported ? new NotSupportedException(message) : new InvalidDataException(message);
     }
 
-    // Step 7 of a session start (the plan's 5.5): loads the policy again from disk, and removes what targets that it does not name have left.
+    // Step 7 of a session start (the plan's 5.5): loads the policy again from disk, and removes the leftovers of targets that were removed from it.
     //
     // The take has read the policy once before it wrote its session ID, to refuse a repository whose policy it cannot read before it changes anything. That is
     // not the reading that counts: an instance that had lost the lock without knowing it could still write between its last ownership check and the write
@@ -473,6 +473,10 @@ internal sealed partial class RepoOwner
     // Removes the cursors and base files of the targets that a policy does not name, or all of them if there is none, and the temporary files beside them.
     // A name that is not one of a target is left alone.
     //
+    // A cursor or a base file of a target that the policy names is a leftover too if it records another content kind than the policy gives the target. The
+    // kind was changed, which removes the target and adds it again under the same ID, and that was interrupted before the files of the old one were gone.
+    // One that cannot be parsed records none, so it stays for whoever works on the target to report.
+    //
     // SEAM (the plan's 9.1 and 5.5 step 7, slices P7 and P9): a leftover names a chain that gets no more backups. Whoever builds the closing of a chain
     // reads the chain's ID from it before it is deleted, and closes the chain in step 8 of the next run, or in the call. Until a target can be removed there
     // is no leftover but one that something outside the library put there.
@@ -487,10 +491,18 @@ internal sealed partial class RepoOwner
 
             foreach (var file in directory.GetChildFiles().ToList())
             {
-                if (!BackupDirectory.TryParseTargetFileName(BackupDirectory.TrimTemporaryExtension(file.Name), out string? targetId, out _) ||
-                    policy?.Targets.Any(t => t.Id == targetId) is true)
-                {
+                var name = BackupDirectory.TrimTemporaryExtension(file.Name);
+
+                if (!BackupDirectory.TryParseTargetFileName(name, out string? targetId, out bool isBase))
                     continue;
+
+                if (policy?.Targets.FirstOrDefault(t => t.Id == targetId) is { } target)
+                {
+                    // Nothing reads a temporary file, and the next write of the file beside it replaces it.
+                    bool isTemporary = name.Length != file.Name.Length;
+
+                    if (isTemporary || ReadRecordedContent(file, isBase) is not { } content || content == target.Content)
+                        continue;
                 }
 
                 file.Delete();
@@ -500,6 +512,13 @@ internal sealed partial class RepoOwner
         }
         catch (IOException) when (!isRequired)
         {
+        }
+
+        // Null if the file cannot be parsed.
+        static BackupTargetContent? ReadRecordedContent(IAbsoluteFilePath file, bool isBase)
+        {
+            byte[] bytes = BackupKeyFile.Read(file);
+            return isBase ? BackupBaseFile.Parse(bytes).File?.Content : BackupCursorFile.Parse(bytes).File?.Content;
         }
     }
 

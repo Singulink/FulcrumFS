@@ -249,6 +249,7 @@ Generated_Code/
 _UpgradeReport_Files/
 Backup*/
 !/Source/FulcrumFS.Local/Backup/
+!/Source/FulcrumFS/Backup/
 UpgradeLog*.XML
 UpgradeLog*.htm
 ServiceFabricBackup/

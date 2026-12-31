@@ -52,6 +52,21 @@
     <WriteLinesToFile File="$(GeneratedPackageReadme)" Lines="$([MSBuild]::Escape($(_PackageReadmeText.TrimEnd())))" Overwrite="true" />
   </Target>
 
+  <!--
+    The packages use each other's internal members (see Source/FulcrumFS/Global.cs), so each depends on the exact version of the others that it was built with,
+    [x.y.z], and all of them are updated together. NuGet has no setting for that: a project reference is packed as a minimum version. The items hold the version
+    that its GenerateNuspec target writes for each project reference. Their name is internal to NuGet, so a project whose references have none is an error.
+  -->
+  <Target Name="PackExactProjectReferenceVersions" BeforeTargets="GenerateNuspec">
+    <Error Condition="'@(ProjectReference)' != '' And '@(_ProjectReferencesWithVersions)' == ''" Text="The versions of the project references were not found, so the package would not depend on their exact versions. Check the GenerateNuspec target of this version of NuGet." />
+
+    <ItemGroup>
+      <_ProjectReferencesWithVersions>
+        <ProjectVersion>[%(ProjectVersion)]</ProjectVersion>
+      </_ProjectReferencesWithVersions>
+    </ItemGroup>
+  </Target>
+
   <PropertyGroup Label="AOT Compatibility" Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net6.0'))">
     <IsAotCompatible>true</IsAotCompatible>
     <CsWinRTAotWarningLevel>2</CsWinRTAotWarningLevel>

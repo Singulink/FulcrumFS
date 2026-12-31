@@ -2,7 +2,7 @@ using FulcrumFS.Backup;
 
 namespace FulcrumFS;
 
-// The backup services of the tests of the backup policy: a target that nothing calls yet, and a provider that records what it was asked for.
+// The backup services of the tests of the backup policy, with a provider that records what it was asked for, and the files that a policy has on disk.
 internal static class BackupPolicyTestSupport
 {
     public static readonly TimeSpan Month = TimeSpan.FromDays(30);
@@ -48,12 +48,18 @@ internal static class BackupPolicyTestSupport
             File.WriteAllText(layout.Backup.TargetsDirectory.CombineFile(name, PathOptions.None).PathExport, "left by " + name);
     }
 
+    // The cursor and the base file of a target, as the repository writes them for a chain that holds this.
+    public static void WriteCursorAndBase(RepoLayout layout, string targetId, BackupTargetContent content)
+    {
+        layout.Backup.TargetsDirectory.Create();
+        BackupKeyFile.Write(layout.Backup.GetCursorFile(targetId), new BackupCursorFile(Guid.NewGuid(), content, BackupTestSupport.Reference).GetContent());
+        BackupKeyFile.Write(layout.Backup.GetBaseFile(targetId), new BackupBaseFile(Guid.NewGuid(), content, BackupTestSupport.Reference).GetContent());
+    }
+
     public static List<string> TargetFiles(RepoLayout layout)
     {
         return [.. layout.Backup.TargetsDirectory.GetChildFiles().Select(f => f.Name).Order(StringComparer.Ordinal)];
     }
-
-    public sealed class FakeBackupTarget : BackupTarget;
 
     public sealed class FakeTimeSource : IReferenceTimeSource
     {
@@ -91,7 +97,7 @@ internal static class BackupPolicyTestSupport
             if (Inside is { } inside)
                 await inside(request.TargetId, cancellationToken);
 
-            return _known.Contains(request.TargetId) ? new FakeBackupTarget() : null;
+            return _known.Contains(request.TargetId) ? new FakeBackupTarget(0) : null;
         }
     }
 }

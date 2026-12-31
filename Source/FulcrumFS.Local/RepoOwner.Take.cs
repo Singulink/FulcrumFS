@@ -593,7 +593,7 @@ internal sealed partial class RepoOwner
             StepHook?.Invoke(RepoOwnerStep.JournalSessionStarted);
             cancellationToken.ThrowIfCancellationRequested();
 
-            // 7. Load the policy again from disk, and remove what targets that it does not name have left.
+            // 7. Load the policy again from disk, and remove the leftovers of targets that were removed from it.
             await ReloadPolicyAsync(hold, cancellationToken).ConfigureAwait(false);
 
             // 8. Delete what can be deleted in the working directory, skipping what the operations of this instance still use, until the time for

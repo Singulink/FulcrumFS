@@ -9,6 +9,7 @@ public sealed class BackupKeyFileTests
 {
     private const string ChainIdText = "c2a97f0e-61d4-4b1f-8a35-7e0d9b42c6f8";
     private const string RepositoryIdText = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    private const string WriteIdText = "3f0c9d5e-7a41-4c88-b2d6-1e9f5a7b3c20";
     private const string ReferenceText = "0000000042 " + BackupTestSupport.IdText;
 
     private const string PolicyText =
@@ -19,10 +20,12 @@ public sealed class BackupKeyFileTests
         "allowed-clock-offset=00:05:00\n";
 
     private const string SequenceText = "version=1\nlast=" + ReferenceText + "\n";
-    private const string CursorText = "version=1\nchain=" + ChainIdText + "\nas-of=" + ReferenceText + "\n";
-    private const string BaseText = "version=1\nchain=" + ChainIdText + "\nrun=" + ReferenceText + "\n";
+    private const string CursorText = "version=1\nchain=" + ChainIdText + "\ncontent=deleted-files-only\nas-of=" + ReferenceText + "\n";
+    private const string BaseText = "version=1\nchain=" + ChainIdText + "\ncontent=all-files\nrun=" + ReferenceText + "\n";
 
-    private const string ChainInfoHead = "version=1\nchain=" + ChainIdText + "\nrepository=" + RepositoryIdText + "\ncontent=all-files\n";
+    private const string ChainInfoHead =
+        "version=1\nchain=" + ChainIdText + "\nrepository=" + RepositoryIdText + "\ncontent=all-files\nwrite-id=" + WriteIdText + "\n";
+
     private const string ChainInfoTail = "retention=90.00:00:00\ntime-validation=reference-source\nallowed-clock-offset=00:05:00\n";
     private const string NewChainInfoText = ChainInfoHead + "bytes=0\n" + ChainInfoTail;
 
@@ -34,20 +37,24 @@ public sealed class BackupKeyFileTests
         "closed=true\n" +
         "closed-run=0000000042\n" +
         "closed-at=2026-11-13T02:00:00Z\n" +
+        "deleting=true\n" +
         "bytes=183421177\n" +
         ChainInfoTail;
 
     private static readonly Guid _chainId = Guid.Parse(ChainIdText);
     private static readonly Guid _repositoryId = Guid.Parse(RepositoryIdText);
+    private static readonly Guid _writeId = Guid.Parse(WriteIdText);
     private static readonly BackupPolicy _policy = new(TimeSpan.FromDays(90), "offsite", "local");
 
     private static readonly BackupChainInfoFile _fullChainInfo = new(_chainId, _repositoryId, BackupTargetContent.AllFiles, _policy)
     {
+        WriteId = _writeId,
         FirstRestorableRun = 12,
         AsOf = BackupTestSupport.Reference,
         TrimmedThrough = new BackupRunBound(20, new DateTime(2026, 8, 11, 2, 0, 0, DateTimeKind.Utc)),
         SealedBefore = new BackupRunBound(42, new DateTime(2026, 11, 12, 2, 0, 0, DateTimeKind.Utc)),
         Closing = new BackupChainClosing(42, new DateTime(2026, 11, 13, 2, 0, 0, DateTimeKind.Utc)),
+        IsBeingDeleted = true,
         Bytes = 183421177,
     };
 
@@ -58,8 +65,8 @@ public sealed class BackupKeyFileTests
         ("seq", SequenceText, c => GetOutcome(BackupSequenceFile.Parse(c), f => f.GetContent())),
         ("cursor", CursorText, c => GetOutcome(BackupCursorFile.Parse(c), f => f.GetContent())),
         ("base", BaseText, c => GetOutcome(BackupBaseFile.Parse(c), f => f.GetContent())),
-        ("new chain.info", NewChainInfoText, c => GetOutcome(BackupChainInfoFile.Parse(c), f => f.GetContent())),
-        ("full chain.info", FullChainInfoText, c => GetOutcome(BackupChainInfoFile.Parse(c), f => f.GetContent())),
+        ("new chain.info", NewChainInfoText, c => GetOutcome(BackupChainInfoFile.Parse(c), f => f.GetContent(f.WriteId))),
+        ("full chain.info", FullChainInfoText, c => GetOutcome(BackupChainInfoFile.Parse(c), f => f.GetContent(f.WriteId))),
     ];
 
     [TestMethod]
@@ -67,10 +74,10 @@ public sealed class BackupKeyFileTests
     {
         ToText(new BackupPolicyFile(_policy).GetContent()).ShouldBe(PolicyText);
         ToText(new BackupSequenceFile(BackupTestSupport.Reference).GetContent()).ShouldBe(SequenceText);
-        ToText(new BackupCursorFile(_chainId, BackupTestSupport.Reference).GetContent()).ShouldBe(CursorText);
-        ToText(new BackupBaseFile(_chainId, BackupTestSupport.Reference).GetContent()).ShouldBe(BaseText);
-        ToText(new BackupChainInfoFile(_chainId, _repositoryId, BackupTargetContent.AllFiles, _policy).GetContent()).ShouldBe(NewChainInfoText);
-        ToText(_fullChainInfo.GetContent()).ShouldBe(FullChainInfoText);
+        ToText(new BackupCursorFile(_chainId, BackupTargetContent.DeletedFilesOnly, BackupTestSupport.Reference).GetContent()).ShouldBe(CursorText);
+        ToText(new BackupBaseFile(_chainId, BackupTargetContent.AllFiles, BackupTestSupport.Reference).GetContent()).ShouldBe(BaseText);
+        ToText(new BackupChainInfoFile(_chainId, _repositoryId, BackupTargetContent.AllFiles, _policy).GetContent(_writeId)).ShouldBe(NewChainInfoText);
+        ToText(_fullChainInfo.GetContent(_writeId)).ShouldBe(FullChainInfoText);
     }
 
     [TestMethod]
@@ -92,8 +99,16 @@ public sealed class BackupKeyFileTests
         {
             var reference = new ChangeSetReference(run, Guid.NewGuid());
             BackupSequenceFile.Parse(new BackupSequenceFile(reference).GetContent()).File.ShouldBe(new BackupSequenceFile(reference));
-            BackupCursorFile.Parse(new BackupCursorFile(_chainId, reference).GetContent()).File.ShouldBe(new BackupCursorFile(_chainId, reference));
-            BackupBaseFile.Parse(new BackupBaseFile(_chainId, reference).GetContent()).File.ShouldBe(new BackupBaseFile(_chainId, reference));
+
+            foreach (var content in Enum.GetValues<BackupTargetContent>())
+            {
+                var cursor = new BackupCursorFile(_chainId, content, reference);
+                var baseFile = new BackupBaseFile(_chainId, content, reference);
+
+                BackupCursorFile.Parse(cursor.GetContent()).File.ShouldBe(cursor);
+                BackupBaseFile.Parse(baseFile.GetContent()).File.ShouldBe(baseFile);
+                (cursor.Content, baseFile.Content).ShouldBe((content, content));
+            }
         }
 
         var largest = new BackupRunBound(9_999_999_999, new DateTime(9999, 12, 31, 23, 59, 59, DateTimeKind.Utc));
@@ -107,6 +122,7 @@ public sealed class BackupKeyFileTests
             // Closed before its base completed, and closed while no validated time was to be had.
             new(_chainId, _repositoryId, BackupTargetContent.DeletedFilesOnly, policy) { Closing = new BackupChainClosing(null, null) },
             _fullChainInfo with { Closing = new BackupChainClosing(42, null) },
+            _fullChainInfo with { IsBeingDeleted = false },
             new(_chainId, _repositoryId, BackupTargetContent.DeletedFilesOnly, policy)
             {
                 FirstRestorableRun = 9_999_999_999,
@@ -119,7 +135,7 @@ public sealed class BackupKeyFileTests
         ];
 
         foreach (var chain in chains)
-            BackupChainInfoFile.Parse(chain.GetContent()).File.ShouldBe(chain);
+            BackupChainInfoFile.Parse(chain.GetContent(_writeId)).File.ShouldBe(chain with { WriteId = _writeId });
     }
 
     // The rules of the info file, for every one of the files.
@@ -243,7 +259,7 @@ public sealed class BackupKeyFileTests
     [TestMethod]
     public void Read_KeyThatIsMissing_IsNamed()
     {
-        string[] optional = ["first-restorable-run", "as-of", "trimmed-through", "sealed-before", "closed", "closed-run", "closed-at"];
+        string[] optional = ["first-restorable-run", "as-of", "trimmed-through", "sealed-before", "closed", "closed-run", "closed-at", "deleting"];
 
         foreach (var (name, text, read) in _files)
         {
@@ -292,14 +308,19 @@ public sealed class BackupKeyFileTests
     [DataRow("seq", "last", "none")]
     [DataRow("cursor", "chain", "00000000-0000-0000-0000-000000000000")]
     [DataRow("cursor", "chain", "")]
+    [DataRow("cursor", "content", "")]
+    [DataRow("cursor", "content", "all")]
     [DataRow("cursor", "as-of", "42")]
     [DataRow("base", "chain", "chain")]
+    [DataRow("base", "content", "0")]
     [DataRow("base", "run", "42")]
     [DataRow("full chain.info", "repository", "x")]
     [DataRow("full chain.info", "content", "")]
     [DataRow("full chain.info", "content", "everything")]
     [DataRow("full chain.info", "content", "1")]
     [DataRow("full chain.info", "content", "all-files,deleted-files-only")]
+    [DataRow("full chain.info", "write-id", "")]
+    [DataRow("full chain.info", "write-id", "00000000-0000-0000-0000-000000000000")]
     [DataRow("full chain.info", "first-restorable-run", "0")]
     [DataRow("full chain.info", "as-of", "none")]
     [DataRow("full chain.info", "trimmed-through", "0000000020")]
@@ -309,6 +330,7 @@ public sealed class BackupKeyFileTests
     [DataRow("full chain.info", "closed", "false")]
     [DataRow("full chain.info", "closed-run", "none")]
     [DataRow("full chain.info", "closed-at", "yesterday")]
+    [DataRow("full chain.info", "deleting", "false")]
     [DataRow("full chain.info", "bytes", "-1")]
     [DataRow("full chain.info", "bytes", "9223372036854775808")]
     [DataRow("full chain.info", "retention", "00:00:01")]
@@ -354,10 +376,11 @@ public sealed class BackupKeyFileTests
             _fullChainInfo with { FirstRestorableRun = 0 },
             _fullChainInfo with { FirstRestorableRun = 10_000_000_000 },
             _fullChainInfo with { SealedBefore = default(BackupRunBound) },
+            _fullChainInfo with { Closing = null },
         ];
 
         foreach (var file in files)
-            Should.Throw<InvalidOperationException>(() => file.GetContent());
+            Should.Throw<InvalidOperationException>(() => file.GetContent(_writeId));
 
         foreach (string line in (string[])["as-of=" + ReferenceText + "\n", "first-restorable-run=0000000012\n"])
             AssertMalformed(NewChainInfoText + line, "come together");
@@ -365,6 +388,7 @@ public sealed class BackupKeyFileTests
         AssertMalformed(NewChainInfoText + "trimmed-through=20 2026-08-11T02:00:00Z\n", "trimmed through");
         AssertMalformed(FullChainInfoText.Replace("through=0000000020", "through=0000000043", StringComparison.Ordinal), "trimmed through");
         AssertMalformed(FullChainInfoText.Replace("closed=true\n", string.Empty, StringComparison.Ordinal), "without the 'closed' key");
+        AssertMalformed(NewChainInfoText + "deleting=true\n", "being deleted");
 
         static void AssertMalformed(string text, string problem)
         {
@@ -390,7 +414,7 @@ public sealed class BackupKeyFileTests
         var changed = _fullChainInfo.WithPolicyValues(policy);
 
         changed.ShouldNotBe(_fullChainInfo);
-        ToText(changed.GetContent()).ShouldBe(FullChainInfoText.Replace(
+        ToText(changed.GetContent(_writeId)).ShouldBe(FullChainInfoText.Replace(
             ChainInfoTail, "retention=365.00:00:00\ntime-validation=system-clock\nallowed-clock-offset=00:01:00\n", StringComparison.Ordinal));
         changed.WithPolicyValues(_policy).ShouldBe(_fullChainInfo);
     }
@@ -431,7 +455,7 @@ public sealed class BackupKeyFileTests
         var file = new BackupChainInfoFile(_chainId, _repositoryId, BackupTargetContent.DeletedFilesOnly, _policy);
         string text = NewChainInfoText.Replace("content=all-files", "content=deleted-files-only", StringComparison.Ordinal);
 
-        ToText(file.GetContent()).ShouldBe(text);
+        ToText(file.GetContent(_writeId)).ShouldBe(text);
         BackupChainInfoFile.Parse(Encoding.UTF8.GetBytes(text)).File.ShouldNotBeNull().Content.ShouldBe(BackupTargetContent.DeletedFilesOnly);
         file.ShouldNotBe(new BackupChainInfoFile(_chainId, _repositoryId, BackupTargetContent.AllFiles, _policy));
 
@@ -439,6 +463,21 @@ public sealed class BackupKeyFileTests
         file.WithPolicyValues(_policy with { Retention = TimeSpan.FromDays(1) }).Content.ShouldBe(BackupTargetContent.DeletedFilesOnly);
 
         Should.Throw<ArgumentException>(() => new BackupChainInfoFile(_chainId, _repositoryId, (BackupTargetContent)2, _policy));
+    }
+
+    [TestMethod]
+    public void ChainInfo_EveryWrite_IsGivenAnIdOfItsOwn()
+    {
+        var file = BackupChainInfoFile.Parse(Encoding.UTF8.GetBytes(FullChainInfoText)).File.ShouldNotBeNull();
+        var writeId = Guid.NewGuid();
+        byte[] content = file.GetContent(writeId);
+
+        // The ID that was read is not written again, and nothing else is changed.
+        ToText(content).ShouldBe(FullChainInfoText.Replace(WriteIdText, writeId.ToString("D"), StringComparison.Ordinal));
+        BackupChainInfoFile.Parse(content).File.ShouldBe(file with { WriteId = writeId });
+
+        Should.Throw<ArgumentException>(() => file.GetContent(Guid.Empty));
+        new BackupChainInfoFile(_chainId, _repositoryId, BackupTargetContent.AllFiles, _policy).WriteId.ShouldBe(Guid.Empty);
     }
 
     [TestMethod]
@@ -451,10 +490,12 @@ public sealed class BackupKeyFileTests
     }
 
     [TestMethod]
-    public void EmptyIds_AreRefused()
+    public void EmptyIds_AndUndefinedContent_AreRefused()
     {
-        Should.Throw<ArgumentException>(() => new BackupCursorFile(Guid.Empty, BackupTestSupport.Reference));
-        Should.Throw<ArgumentException>(() => new BackupBaseFile(Guid.Empty, BackupTestSupport.Reference));
+        Should.Throw<ArgumentException>(() => new BackupCursorFile(Guid.Empty, BackupTargetContent.AllFiles, BackupTestSupport.Reference));
+        Should.Throw<ArgumentException>(() => new BackupCursorFile(_chainId, (BackupTargetContent)2, BackupTestSupport.Reference));
+        Should.Throw<ArgumentException>(() => new BackupBaseFile(Guid.Empty, BackupTargetContent.AllFiles, BackupTestSupport.Reference));
+        Should.Throw<ArgumentException>(() => new BackupBaseFile(_chainId, (BackupTargetContent)2, BackupTestSupport.Reference));
         Should.Throw<ArgumentException>(() => new BackupChainInfoFile(Guid.Empty, _repositoryId, BackupTargetContent.AllFiles, _policy));
         Should.Throw<ArgumentException>(() => new BackupChainInfoFile(_chainId, Guid.Empty, BackupTargetContent.AllFiles, _policy));
     }

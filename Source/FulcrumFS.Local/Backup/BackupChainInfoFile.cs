@@ -13,6 +13,7 @@ namespace FulcrumFS.Backup;
 /// chain=c2a97f0e-61d4-4b1f-8a35-7e0d9b42c6f8
 /// repository=0f8fad5b-d9cb-469f-a165-70867728950e
 /// content=all-files                     or: deleted-files-only
+/// write-id=3f0c9d5e-7a41-4c88-b2d6-1e9f5a7b3c20
 /// first-restorable-run=0000000012
 /// as-of=0000000042 7c1e0a52-3f5b-4a86-9d0e-2b6c8f1a4e73
 /// trimmed-through=0000000020 2026-08-11T02:00:00Z
@@ -20,20 +21,26 @@ namespace FulcrumFS.Backup;
 /// closed=true
 /// closed-run=0000000042
 /// closed-at=2026-11-12T02:00:00Z
+/// deleting=true
 /// bytes=183421177
 /// retention=90.00:00:00
 /// time-validation=reference-source      or: system-clock
 /// allowed-clock-offset=00:05:00
 /// </code>
 /// <para>
-/// <c>version</c>, <c>chain</c>, <c>repository</c>, <c>content</c>, <c>bytes</c> and the three keys of the policy are required. The others are
+/// <c>version</c>, <c>chain</c>, <c>repository</c>, <c>content</c>, <c>write-id</c>, <c>bytes</c> and the three keys of the policy are required. The others are
 /// there only once they have a value:</para>
 /// <list type="bullet">
 /// <item><c>first-restorable-run</c> and <c>as-of</c> come together, when the base completes.</item>
 /// <item><c>trimmed-through</c> comes with the first trim that removes something. Its run is not after that of <c>as-of</c>.</item>
 /// <item><c>sealed-before</c> is there once a trim has found that the newest runs have no validated time.</item>
 /// <item><c>closed</c> is a flag. <c>closed-run</c> and <c>closed-at</c> are only there with it, and each only if there is one to record.</item>
+/// <item><c>deleting</c> is a flag as well: the removal of the chain has begun, and some of what it held may be gone. Only a closed chain can have it.</item>
 /// </list>
+/// <para>
+/// <b><c>write-id</c> is a random value that is new for every write</b> (the plan's 10.1). The file is replaced by a commit under its tag, and a writer whose
+/// commit lost its answer knows by the ID whether what is there is its own. So <see cref="GetContent"/> asks for it, and the value that was read is only for
+/// that comparison.</para>
 /// <para>
 /// <see cref="BackupKeyReader"/> says how the file is read, what a <c>requires</c> key does, and what becomes of keys that are not known. The file is
 /// changed as a value: <c>file with { AsOf = reference, Bytes = bytes }</c>. What has to hold between the values is checked when the file is read and when
@@ -60,6 +67,11 @@ internal sealed record BackupChainInfoFile
     /// The key of what the chain holds.
     /// </summary>
     public const string ContentKey = "content";
+
+    /// <summary>
+    /// The key of the ID of the write that put the file there.
+    /// </summary>
+    public const string WriteIdKey = "write-id";
 
     /// <summary>
     /// The key of the first run the chain can be restored to.
@@ -95,6 +107,11 @@ internal sealed record BackupChainInfoFile
     /// The key of the validated time of the close.
     /// </summary>
     public const string ClosedAtKey = "closed-at";
+
+    /// <summary>
+    /// The flag that says the chain is being deleted.
+    /// </summary>
+    public const string DeletingKey = "deleting";
 
     /// <summary>
     /// The key of the byte total.
@@ -150,6 +167,12 @@ internal sealed record BackupChainInfoFile
     public BackupTargetContent Content { get; }
 
     /// <summary>
+    /// Gets or initializes the ID of the write that put the file there, or the empty GUID if the content was not read from a file. A write is given an ID of
+    /// its own (see <see cref="GetContent"/>).
+    /// </summary>
+    public Guid WriteId { get; init; }
+
+    /// <summary>
     /// Gets or initializes the first run the chain can be restored to, or <see langword="null"/> until its base completes.
     /// </summary>
     public long? FirstRestorableRun { get; init; }
@@ -176,6 +199,12 @@ internal sealed record BackupChainInfoFile
     /// Gets or initializes at which run and when the chain was closed, or <see langword="null"/> while it is open.
     /// </summary>
     public BackupChainClosing? Closing { get; init; }
+
+    /// <summary>
+    /// Gets or initializes a value indicating whether the chain is being deleted. It is neither restored from nor written any more, and its removal goes on
+    /// until nothing is left.
+    /// </summary>
+    public bool IsBeingDeleted { get; init; }
 
     /// <summary>
     /// Gets or initializes the sum of the lengths of the chain's data files, in bytes.
@@ -212,25 +241,27 @@ internal sealed record BackupChainInfoFile
     /// </summary>
     public static BackupFileReadResult<BackupChainInfoFile> Parse(ReadOnlySpan<byte> content)
     {
+        const string ExpectedFlag = $"'{BackupKeyValues.FlagValue}'";
         const string ExpectedRun = "a run number";
         const string ExpectedBound = "a run number and a time with a time zone";
 
         var reader = new BackupKeyReader(
-            content, Version, BackupKeyReader.RequiresKey, ChainKey, RepositoryKey, ContentKey, FirstRestorableRunKey, AsOfKey, TrimmedThroughKey,
-            SealedBeforeKey, ClosedKey, ClosedRunKey, ClosedAtKey, BytesKey, BackupPolicyFile.RetentionKey,
+            content, Version, BackupKeyReader.RequiresKey, ChainKey, RepositoryKey, ContentKey, WriteIdKey, FirstRestorableRunKey, AsOfKey,
+            TrimmedThroughKey, SealedBeforeKey, ClosedKey, ClosedRunKey, ClosedAtKey, DeletingKey, BytesKey, BackupPolicyFile.RetentionKey,
             BackupPolicyFile.TimeValidationKey, BackupPolicyFile.AllowedClockOffsetKey);
 
         var chainId = reader.GetRequired<Guid>(ChainKey, BackupKeyValues.TryParseId, "a GUID");
         var repositoryId = reader.GetRequired<Guid>(RepositoryKey, BackupKeyValues.TryParseId, "a GUID");
-        var chainContent = reader.GetRequired<BackupTargetContent>(
-            ContentKey, BackupKeyValues.TryParseContent, "'all-files' or 'deleted-files-only'");
+        var chainContent = reader.GetRequired<BackupTargetContent>(ContentKey, BackupKeyValues.TryParseContent, BackupKeyValues.ExpectedContent);
+        var writeId = reader.GetRequired<Guid>(WriteIdKey, BackupKeyValues.TryParseId, "a GUID");
         long? firstRestorableRun = reader.GetOptional<long>(FirstRestorableRunKey, BackupKeyValues.TryParseRun, ExpectedRun);
         var asOf = reader.GetOptional<ChangeSetReference>(AsOfKey, BackupKeyValues.TryParseReference, "a run number and a GUID");
         var trimmedThrough = reader.GetOptional<BackupRunBound>(TrimmedThroughKey, BackupKeyValues.TryParseBound, ExpectedBound);
         var sealedBefore = reader.GetOptional<BackupRunBound>(SealedBeforeKey, BackupKeyValues.TryParseBound, ExpectedBound);
-        bool isClosed = reader.GetOptional<bool>(ClosedKey, BackupKeyValues.TryParseFlag, $"'{BackupKeyValues.FlagValue}'") ?? false;
+        bool isClosed = reader.GetOptional<bool>(ClosedKey, BackupKeyValues.TryParseFlag, ExpectedFlag) ?? false;
         long? closedRun = reader.GetOptional<long>(ClosedRunKey, BackupKeyValues.TryParseRun, ExpectedRun);
         var closedAt = reader.GetOptional<DateTime>(ClosedAtKey, BackupKeyValues.TryParseTime, "a time with a time zone");
+        bool isBeingDeleted = reader.GetOptional<bool>(DeletingKey, BackupKeyValues.TryParseFlag, ExpectedFlag) ?? false;
         long bytes = reader.GetRequired<long>(BytesKey, BackupKeyValues.TryParseBytes, "a number of bytes");
         var retention = reader.GetRequired<TimeSpan>(BackupPolicyFile.RetentionKey, BackupKeyValues.TryParseRetention, BackupPolicyFile.ExpectedRetention);
         var validation = reader.GetRequired<BackupTimeValidation>(
@@ -246,11 +277,13 @@ internal sealed record BackupChainInfoFile
 
         var file = new BackupChainInfoFile(chainId, repositoryId, chainContent, retention, validation, offset)
         {
+            WriteId = writeId,
             FirstRestorableRun = firstRestorableRun,
             AsOf = asOf,
             TrimmedThrough = trimmedThrough,
             SealedBefore = sealedBefore,
             Closing = isClosed ? new BackupChainClosing(closedRun, closedAt) : null,
+            IsBeingDeleted = isBeingDeleted,
             Bytes = bytes,
             RequiredKeys = reader.RequiredKeys,
             UnknownLines = reader.GetUnknownLines(),
@@ -272,9 +305,15 @@ internal sealed record BackupChainInfoFile
     /// <summary>
     /// Returns the content of the file as it is written.
     /// </summary>
+    /// <param name="writeId">A random ID that is new for this write. <see cref="WriteId"/> is not used: it is that of an earlier one. An attempt to make the
+    /// same write again can use its ID again.</param>
+    /// <exception cref="ArgumentException"><paramref name="writeId"/> is the empty GUID.</exception>
     /// <exception cref="InvalidOperationException">The values do not go together (see the remarks of the type), or one is out of its range.</exception>
-    public byte[] GetContent()
+    public byte[] GetContent(Guid writeId)
     {
+        if (writeId == Guid.Empty)
+            throw new ArgumentException("The ID of a write cannot be empty.", nameof(writeId));
+
         if (GetProblem() is { } problem)
             throw new InvalidOperationException(problem);
 
@@ -283,6 +322,7 @@ internal sealed record BackupChainInfoFile
         writer.Write(ChainKey, BackupKeyValues.ToText(ChainId));
         writer.Write(RepositoryKey, BackupKeyValues.ToText(RepositoryId));
         writer.Write(ContentKey, BackupKeyValues.ToText(Content));
+        writer.Write(WriteIdKey, BackupKeyValues.ToText(writeId));
 
         if (FirstRestorableRun is { } firstRestorableRun)
             writer.Write(FirstRestorableRunKey, BackupKeyValues.ToRunText(firstRestorableRun));
@@ -307,6 +347,9 @@ internal sealed record BackupChainInfoFile
                 writer.Write(ClosedAtKey, BackupTime.ToText(closedAt));
         }
 
+        if (IsBeingDeleted)
+            writer.Write(DeletingKey, BackupKeyValues.FlagValue);
+
         writer.Write(BytesKey, BackupKeyValues.ToText(Bytes));
         writer.Write(BackupPolicyFile.RetentionKey, BackupKeyValues.ToText(Retention));
         writer.Write(BackupPolicyFile.TimeValidationKey, BackupKeyValues.ToText(TimeValidation));
@@ -329,6 +372,9 @@ internal sealed record BackupChainInfoFile
 
         if ((AsOf is null) != (FirstRestorableRun is null))
             return $"The chain has only one of '{AsOfKey}' and '{FirstRestorableRunKey}', which come together when its base completes.";
+
+        if (IsBeingDeleted && Closing is null)
+            return $"The chain is being deleted ('{DeletingKey}') and is not closed ('{ClosedKey}').";
 
         if (TrimmedThrough is { } trimmed && (AsOf is not { } asOf || trimmed.Run > asOf.Run))
             return $"The chain is trimmed through a run after the one it is as of ('{TrimmedThroughKey}', '{AsOfKey}').";

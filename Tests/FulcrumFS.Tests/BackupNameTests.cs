@@ -73,7 +73,7 @@ public sealed class BackupNameTests
     [TestMethod]
     [DataRow("0000000001.changes", (int)BackupRunFileKind.ChangeSet, 1L)]
     [DataRow("9999999999.manifest", (int)BackupRunFileKind.Manifest, 9_999_999_999L)]
-    [DataRow("0000000042.tmp", (int)BackupRunFileKind.ManifestPlan, 42L)]
+    [DataRow("0000000042.plan", (int)BackupRunFileKind.ManifestPlan, 42L)]
     public void RunFileName_RoundTrip(string text, int kind, long run)
     {
         var name = new BackupRunFileName((BackupRunFileKind)kind, run);
@@ -91,7 +91,8 @@ public sealed class BackupNameTests
     [DataRow("00000000042.changes")]
     [DataRow("0000000042.CHANGES")]
     [DataRow("0000000042.change")]
-    [DataRow("0000000042.manifest.tmp")]
+    [DataRow("0000000042.tmp")]
+    [DataRow("0000000042.manifest.plan")]
     [DataRow("+000000042.changes")]
     [DataRow("000000004\u0662.changes")]
     public void RunFileName_ThatTheRepositoryDidNotWrite_IsNotParsed(string text) => BackupRunFileName.TryParse(text, out _).ShouldBeFalse();
@@ -110,7 +111,7 @@ public sealed class BackupNameTests
         BackupChainLayout.GetGroupKey(file).ShouldBe("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3");
         BackupChainLayout.GetIndeterminateKey(file).ShouldBe("indeterminate/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3");
         BackupChainLayout.GetManifestKey(42).ShouldBe("backups/0000000042.manifest");
-        BackupChainLayout.GetPlanKey(42).ShouldBe("backups/0000000042.tmp");
+        BackupChainLayout.GetPlanKey(42).ShouldBe("backups/0000000042.plan");
 
         // The same layout as a repository has.
         GetPath(new RepoLayout(_baseDirectory).GetGroupDirectory(file)).ShouldBe(BackupChainLayout.GetGroupKey(file));
@@ -123,6 +124,53 @@ public sealed class BackupNameTests
         {
             BackupChainLayout.TryParseDirectoryName(name, out _).ShouldBeFalse(name);
         }
+    }
+
+    [TestMethod]
+    [DataRow("chain.info", true)]
+    [DataRow("backups/0000000042.manifest", true)]
+    [DataRow("backups/0000000042.plan", true)]
+    [DataRow("indeterminate/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3", false)]
+    [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/$main.jpg", false)]
+    [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/con@2.c#", false)]
+    [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/x.$main.jpg.alias", false)]
+    public void Keys_OfAChain_AreRecognized(string key, bool isPutByACommit)
+    {
+        BackupChainLayout.IsKey(key).ShouldBeTrue();
+        BackupChainLayout.IsCommitKey(key).ShouldBe(isPutByACommit);
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("/")]
+    [DataRow("/chain.info")]
+    [DataRow("Chain.info")]
+    [DataRow("chain.info/")]
+    [DataRow("../chain.info")]
+    [DataRow("fulcrumfs.info")]
+    [DataRow("temp/chain.info")]
+    [DataRow("backups")]
+    [DataRow("backups/")]
+    [DataRow("backups/0000000042.changes")]
+    [DataRow("backups/0000000042.tmp")]
+    [DataRow("backups/x/0000000042.plan")]
+    [DataRow("indeterminate/")]
+    [DataRow("indeterminate/x")]
+    [DataRow("indeterminate/01936F5E-2B7C-7A41-9C3D-5E8F70A1B2C3")]
+    [DataRow("indeterminate/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/x")]
+    [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3")]
+    [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/")]
+    [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/..")]
+    [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/x/y")]
+    [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/x\\y")]
+    [DataRow("files/2b/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/c:x")]
+    [DataRow("files\\2b\\7c\\01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3\\x")]
+    [DataRow("files/00/7c/01936f5e-2b7c-7a41-9c3d-5e8f70a1b2c3/$main")]
+    [DataRow("files/2b/7c/00000000-0000-0000-0000-000000000000/$main")]
+    public void Keys_OfNoChain_AreNotRecognized(string text)
+    {
+        BackupChainLayout.IsKey(text).ShouldBeFalse();
+        BackupChainLayout.IsCommitKey(text).ShouldBeFalse();
     }
 
     [TestMethod]

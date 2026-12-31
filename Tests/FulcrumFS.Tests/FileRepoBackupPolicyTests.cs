@@ -15,7 +15,7 @@ public sealed class FileRepoBackupPolicyTests
     [TestMethod]
     public async Task FixedProvider_KnowsItsTargetsInAnyCase_AndKeepsACopy()
     {
-        var target = new FakeBackupTarget();
+        var target = new FakeBackupTarget(0);
         var targets = new Dictionary<string, BackupTarget> { ["Local"] = target };
         var provider = BackupTargetProvider.Fixed(targets);
         targets["offsite"] = target;
@@ -32,7 +32,7 @@ public sealed class FileRepoBackupPolicyTests
     [TestMethod]
     public async Task DelegateProvider_PassesTheRequestAndTheTokenOn()
     {
-        var target = new FakeBackupTarget();
+        var target = new FakeBackupTarget(0);
         var repositoryId = Guid.NewGuid();
         using var cancellation = new CancellationTokenSource();
 

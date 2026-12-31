@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Runtime.CompilerServices;
 using FulcrumFS.Utilities;
 
@@ -21,13 +23,84 @@ public sealed class ImplementationSpiTests
     // --- Visibility ---
 
     [TestMethod]
-    public void SharedPackage_GrantsInternalsOnlyToItsTests()
+    public void SharedPackage_GrantsInternalsOnlyToItsTestsAndToThePackagesThatUseBackupTargets()
     {
-        // The local implementation must build against the public surface alone, like any other implementation.
+        // The contract of a backup target is internal, so the packages that implement or use it need the grant. Anything else in this list is a mistake. What
+        // the grant is used for is tested below.
         // The assemblies are strong-named, so each friend declaration carries the public key after the name.
         var friends = typeof(IFileRepo).Assembly.GetCustomAttributes<InternalsVisibleToAttribute>()
             .Select(a => a.AssemblyName.Split(',', 2)[0].Trim());
-        friends.ShouldBe(["FulcrumFS.Tests"]);
+        friends.ShouldBe(["FulcrumFS.Local", "FulcrumFS.Tests"], ignoreOrder: true);
+    }
+
+    [TestMethod]
+    public void LocalPackage_UsesNoInternalsOfTheSharedPackageButThoseOfBackupTargets()
+    {
+        // The local implementation must build against the public surface alone, like any other implementation of IFileRepo. The members of a constructed
+        // generic type are not looked at.
+        using var file = File.OpenRead(typeof(FileRepo).Assembly.Location);
+        using var peReader = new PEReader(file);
+        var metadata = peReader.GetMetadataReader();
+        var shared = typeof(IFileRepo).Assembly;
+        int publicTypes = 0;
+        int backupTypes = 0;
+
+        foreach (var handle in metadata.TypeReferences)
+        {
+            if (Resolve(handle) is not { } type)
+                continue;
+
+            if (type.Namespace is "FulcrumFS.Backup")
+                backupTypes++;
+            else if (type.IsVisible)
+                publicTypes++;
+            else
+                throw new ShouldAssertException($"FulcrumFS.Local uses the internal type {type}.");
+        }
+
+        // The test looks at something.
+        publicTypes.ShouldBeGreaterThan(10);
+        backupTypes.ShouldBeGreaterThan(0);
+
+        foreach (var handle in metadata.MemberReferences)
+        {
+            var member = metadata.GetMemberReference(handle);
+
+            if (member.Parent.Kind is not HandleKind.TypeReference || Resolve((TypeReferenceHandle)member.Parent) is not { } type ||
+                type.Namespace is "FulcrumFS.Backup" || type == typeof(BackupTarget) || type == typeof(BackupTargetException))
+            {
+                continue;
+            }
+
+            string name = metadata.GetString(member.Name);
+            const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+
+            // By name, since an overload that is not public would have to be told by its signature.
+            type.GetMember(name, All).Any(m => m switch
+            {
+                MethodBase method => method.IsPublic || method.IsFamily || method.IsFamilyOrAssembly,
+                FieldInfo field => field.IsPublic || field.IsFamily || field.IsFamilyOrAssembly,
+                _ => false,
+            }).ShouldBeTrue($"FulcrumFS.Local uses the internal member {type}.{name}.");
+        }
+
+        // Null for a type of another assembly.
+        Type? Resolve(TypeReferenceHandle handle)
+        {
+            var reference = metadata.GetTypeReference(handle);
+            string name = metadata.GetString(reference.Name);
+
+            if (reference.ResolutionScope.Kind is HandleKind.TypeReference)
+                return Resolve((TypeReferenceHandle)reference.ResolutionScope)?.GetNestedType(name, BindingFlags.Public | BindingFlags.NonPublic);
+
+            if (reference.ResolutionScope.Kind is not HandleKind.AssemblyReference ||
+                metadata.GetString(metadata.GetAssemblyReference((AssemblyReferenceHandle)reference.ResolutionScope).Name) != shared.GetName().Name)
+            {
+                return null;
+            }
+
+            return shared.GetType($"{metadata.GetString(reference.Namespace)}.{name}", throwOnError: true);
+        }
     }
 
     [TestMethod]

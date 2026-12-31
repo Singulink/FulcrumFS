@@ -1,19 +1,24 @@
 using Singulink.Collections;
+using Singulink.Enums;
 
 namespace FulcrumFS.Backup;
 
 /// <summary>
-/// The content of the file <c>backup/targets/{target-id}.base</c>, which is there while the base of a new chain is under way: the ID of the chain, and the run
-/// at which the base began with the ID of its change set (the plan's 10.3). A base that was interrupted goes on with the same chain and the same run.
+/// The content of the file <c>backup/targets/{target-id}.base</c>, which is there while the base of a new chain is under way: the ID of the chain, what it
+/// holds, and the run at which the base began with the ID of its change set (the plan's 10.3). A base that was interrupted goes on with the same chain and the
+/// same run.
 /// </summary>
 /// <remarks>
 /// <code>
 /// version=1
 /// chain=c2a97f0e-61d4-4b1f-8a35-7e0d9b42c6f8
+/// content=all-files                     or: deleted-files-only
 /// run=0000000042 7c1e0a52-3f5b-4a86-9d0e-2b6c8f1a4e73
 /// </code>
 /// <para>
-/// All three keys are required. The file is written once and then removed, never rewritten. <see cref="BackupKeyReader"/> says how it is read.</para>
+/// All four keys are required, and <c>chain</c> and <c>content</c> mean the same in <c>chain.info</c> (see <see cref="BackupChainInfoFile"/>). A file whose
+/// <c>content</c> is not that of the target in the policy is a leftover (the plan's 9.1). The file is written once and then removed, never rewritten.
+/// <see cref="BackupKeyReader"/> says how it is read.</para>
 /// </remarks>
 internal sealed record BackupBaseFile
 {
@@ -28,6 +33,11 @@ internal sealed record BackupBaseFile
     public const string ChainKey = "chain";
 
     /// <summary>
+    /// The key of what the chain holds.
+    /// </summary>
+    public const string ContentKey = "content";
+
+    /// <summary>
     /// The key of the run at which the base began.
     /// </summary>
     public const string RunKey = "run";
@@ -36,14 +46,19 @@ internal sealed record BackupBaseFile
     /// Initializes a new instance of the <see cref="BackupBaseFile"/> class.
     /// </summary>
     /// <param name="chainId">The ID of the new chain.</param>
+    /// <param name="content">What the chain will hold, which is what its target says.</param>
     /// <param name="run">The run at which the base begins, with the ID of its change set.</param>
-    /// <exception cref="ArgumentException">The ID of the chain is the empty GUID.</exception>
-    public BackupBaseFile(Guid chainId, ChangeSetReference run)
+    /// <exception cref="ArgumentException">The ID of the chain is the empty GUID, or <paramref name="content"/> is not a defined value.</exception>
+    public BackupBaseFile(Guid chainId, BackupTargetContent content, ChangeSetReference run)
     {
         if (chainId == Guid.Empty)
             throw new ArgumentException("The ID of a chain cannot be empty.", nameof(chainId));
 
+        if (!content.IsDefined())
+            throw new ArgumentOutOfRangeException(nameof(content), content, "The value is not a defined target content.");
+
         ChainId = chainId;
+        Content = content;
         Run = run;
     }
 
@@ -51,6 +66,11 @@ internal sealed record BackupBaseFile
     /// Gets the ID of the new chain.
     /// </summary>
     public Guid ChainId { get; }
+
+    /// <summary>
+    /// Gets what the chain holds, which it keeps for as long as it exists.
+    /// </summary>
+    public BackupTargetContent Content { get; }
 
     /// <summary>
     /// Gets the run at which the base began, with the ID of its change set.
@@ -67,13 +87,14 @@ internal sealed record BackupBaseFile
     /// </summary>
     public static BackupFileReadResult<BackupBaseFile> Parse(ReadOnlySpan<byte> content)
     {
-        var reader = new BackupKeyReader(content, Version, ChainKey, RunKey);
+        var reader = new BackupKeyReader(content, Version, ChainKey, ContentKey, RunKey);
         var chainId = reader.GetRequired<Guid>(ChainKey, BackupKeyValues.TryParseId, "a GUID");
+        var chainContent = reader.GetRequired<BackupTargetContent>(ContentKey, BackupKeyValues.TryParseContent, BackupKeyValues.ExpectedContent);
         var run = reader.GetRequired<ChangeSetReference>(RunKey, BackupKeyValues.TryParseReference, "a run number and a GUID");
 
         return reader.IsRefused
             ? reader.GetRefusal<BackupBaseFile>()
-            : BackupFileReadResult<BackupBaseFile>.Valid(new(chainId, run) { UnknownLines = reader.GetUnknownLines() });
+            : BackupFileReadResult<BackupBaseFile>.Valid(new(chainId, chainContent, run) { UnknownLines = reader.GetUnknownLines() });
     }
 
     /// <summary>
@@ -83,6 +104,7 @@ internal sealed record BackupBaseFile
     {
         var writer = new BackupKeyWriter(Version, []);
         writer.Write(ChainKey, BackupKeyValues.ToText(ChainId));
+        writer.Write(ContentKey, BackupKeyValues.ToText(Content));
         writer.Write(RunKey, Run.ToString());
 
         return writer.Complete(UnknownLines);

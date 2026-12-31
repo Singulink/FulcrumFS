@@ -42,11 +42,6 @@ internal sealed class RepoLayout
     public const string DeletedMarkerName = "$deleted";
 
     /// <summary>
-    /// The number of characters of the path of a group (see <see cref="FormatGroupPath"/>): <c>xx/yy/</c> and a GUID with hyphens.
-    /// </summary>
-    internal const int GroupPathLength = 6 + 36;
-
-    /// <summary>
     /// Initializes a new instance of the <see cref="RepoLayout"/> class for the repository with the specified base directory. Nothing is read or created.
     /// </summary>
     public RepoLayout(IAbsoluteDirectoryPath baseDirectory)
@@ -342,27 +337,10 @@ internal sealed class RepoLayout
         TempDirectory.Create();
     }
 
-    /// <summary>
-    /// Writes the path of a group relative to the directory that holds the groups, <c>{shard}/{shard}/{file-id}</c>, which has <see cref="GroupPathLength"/>
-    /// characters: the same path as <see cref="FileId.RelativeDirectory"/> gives, without a <see cref="FileId"/> and its strings.
-    /// </summary>
-    internal static void FormatGroupPath(Guid fileGuid, Span<char> destination)
-    {
-        var id = destination[6..];
-        fileGuid.TryFormat(id, out _, "D");
-
-        destination[0] = id[9];
-        destination[1] = id[10];
-        destination[2] = '/';
-        destination[3] = id[11];
-        destination[4] = id[12];
-        destination[5] = '/';
-    }
-
     private static IAbsoluteDirectoryPath GetGroupDirectory(IAbsoluteDirectoryPath root, Guid fileGuid)
     {
-        Span<char> path = stackalloc char[GroupPathLength];
-        FormatGroupPath(fileGuid, path);
+        Span<char> path = stackalloc char[BackupChainLayout.GroupPathLength];
+        BackupChainLayout.FormatGroupPath(fileGuid, path);
 
         return root.CombineDirectory(path, PathFormat.Universal, PathOptions.None);
     }
