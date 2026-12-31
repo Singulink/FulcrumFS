@@ -38,6 +38,11 @@ internal sealed class RepoHousekeepingOptions
     public int CarriedLineBufferSize { get; init; } = 1024;
 
     /// <summary>
+    /// Gets the bounds on what the report of a run under a backup policy holds in memory and has open at once.
+    /// </summary>
+    public RepoReportOptions Report { get; init; } = new();
+
+    /// <summary>
     /// Throws if a setting is out of range.
     /// </summary>
     public void Validate()
@@ -52,5 +57,6 @@ internal sealed class RepoHousekeepingOptions
 
         ArgumentOutOfRangeException.ThrowIfLessThan(RecordBufferSize, JournalRecordLineReader.MinBufferSize);
         ArgumentOutOfRangeException.ThrowIfLessThan(CarriedLineBufferSize, 1);
+        Report.Validate();
     }
 }

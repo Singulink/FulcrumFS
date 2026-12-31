@@ -9,7 +9,7 @@ namespace FulcrumFS;
 /// <remarks>
 /// <para>
 /// <b>Its three jobs.</b> It tells a resolution which lost files have to wait: one that lists a file which another lost file lists and which is not
-/// old enough yet. It keeps a file indeterminate while any lost file still lists it, which a run under a backup policy reports (phase 3). And it
+/// old enough yet. It keeps a file indeterminate while any lost file still lists it, which a run under a backup policy reports. And it
 /// tidies lost files whose files have gone: a deletion that a run carries out flags the lost files that list the file (see
 /// <see cref="GetListers"/>; the run keeps the flags, for its session), and the consume step deletes a flagged lost file once none of its files
 /// is still in the files directory.</para>

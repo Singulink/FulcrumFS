@@ -72,6 +72,21 @@ internal enum RepoHousekeepingStep
     CutOffWorkedOut,
 
     /// <summary>
+    /// Under a backup policy, a lost file that the second step has not read is about to be opened, to see before the cut that it can be read.
+    /// </summary>
+    LostFileTesting,
+
+    /// <summary>
+    /// Under a backup policy, every lost file could be read, and the staged transactions have not been noted yet.
+    /// </summary>
+    LostFilesTested,
+
+    /// <summary>
+    /// Under a backup policy, the staged transactions have been noted and waited for, and nothing has been created for the cut yet.
+    /// </summary>
+    StagedAwaited,
+
+    /// <summary>
     /// The journal directory has been listed, the temporary files and what was left over have been removed, and the next segment has not been
     /// created yet.
     /// </summary>
@@ -132,6 +147,16 @@ internal enum RepoHousekeepingStep
     /// The deletions have been carried out, and nothing has been consumed yet.
     /// </summary>
     DeletionsCarriedOut,
+
+    /// <summary>
+    /// Under a backup policy, the report has everything that it is made from and can be read, and nothing has taken it yet.
+    /// </summary>
+    ReportCompleted,
+
+    /// <summary>
+    /// Under a backup policy, the lines of the report have been committed, and nothing has been consumed yet.
+    /// </summary>
+    ReportCommitted,
 
     /// <summary>
     /// The new carry has been finished and flushed in its temporary file. No lost file or waiting file has been moved into place yet.
@@ -236,9 +261,8 @@ internal enum RepoHousekeepingStep
 }
 
 /// <summary>
-/// The steps of a housekeeping run in a format version 3 repository while no backup policy is attached: the first step, the resolution of the
-/// lost files, the cut and the reading, the deletions, the consume step and the touched groups (the plan's 7.1, steps 1 to 4, 6 and 7, with
-/// 5.6, 7.3, 7.4 and 7.5).
+/// The steps of a housekeeping run in a format version 3 repository: the first step, the resolution of the lost files, the cut and the reading, the
+/// deletions, the report under a backup policy, the consume step and the touched groups (the plan's 7.1, steps 1 to 7, with 5.6 and 7.2 to 7.5).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -266,7 +290,8 @@ internal enum RepoHousekeepingStep
 /// <item><b>Deletions.</b> The deletions of the input that the cut-off releases, the <c>P</c> lines of the carry and the lines of the waiting
 /// files that are due are carried out (see <see cref="RepoDeletions"/>). One that is not finished becomes a <c>P</c> line of the new carry.
 /// A deletion that is carried out flags the lost files that list its file.</item>
-/// <item>Report. Not built: it needs a backup policy.</item>
+/// <item><b>Report,</b> under a backup policy only (see <c>CommitReport</c>): the lines that the change set of the run holds. If they are not
+/// committed the run stops here, and has consumed nothing.</item>
 /// <item><b>Consume,</b> in the plan's order: the carry is finished and flushed; the lost files and waiting files are flushed and moved into
 /// place; ownership is confirmed; the carry is moved into place; ownership is confirmed again; and then the input, the waiting files that
 /// were carried out and the lost files of late commits are deleted, and last the flagged lost files whose files have all gone.</item>
@@ -309,15 +334,20 @@ internal enum RepoHousekeepingStep
 /// waiting file that holds damage is reported to the owner as well, which queues the report for an operation to raise (see
 /// <see cref="RepoOwnerNotice"/>): a file that cannot be read for an input or output error is not damage, and only the result counts it.</para>
 /// <para>
-/// <b>Under a backup policy</b> nothing of the journal is built. A run of this type makes the first step and stops there
-/// (<see cref="RepoRunStepsOutcome.BackupNotConfigured"/>): it makes no cut, so nothing is read and nothing piles up but the active segment.
-/// What a run that cannot seal does with the journal is to be worked out with the policy (the plan's section 7, open point 6).</para>
+/// <b>Under a backup policy</b> a run whose report nothing takes, because the instance has no backup services or because no change set is written yet
+/// (see <see cref="ReportCommitter"/>), makes the first two steps and stops (<see cref="RepoRunStepsOutcome.BackupNotConfigured"/>): it makes no cut, so
+/// nothing is consumed that was not reported, and nothing piles up but the active segment and the waiting files of its resolutions. A run whose report
+/// is taken differs from the steps above in this: every deletion is released, whatever the removal rule says; before its cut it sees that every lost
+/// file can be read, and notes the staged transactions and waits for them for a few seconds; the cut marks those that are still staged; a deleted group
+/// stays in the retained directory; and the touches go only after the report. See <c>RepoHousekeeping.Report.cs</c>.</para>
 /// <para>
 /// <b>Memory.</b> The input is read as a stream, twice, through one buffer of a fixed size. What grows is one small entry for each transaction
 /// of the input, not one for each line. The deletions that are released, the lines of the lost files and those of the waiting files are held
 /// up to a fixed number and then written out, and a waiting file is read through a buffer of a fixed size. A resolution holds one block of the
 /// resolver's files and its answers. What grows with the lost files is the map of unresolved files, which holds one small entry for each line
-/// of a lost file, and is built only by a run that has a lost file due or a deletion to carry out.</para>
+/// of a lost file, and is built only by a run that has a lost file due or a deletion to carry out, or that reports. A run that reports also holds one
+/// entry for each file that a transaction which no run has reported was adding at the cut, or adds after it, and sorts its report in pieces on disk
+/// (see <see cref="RepoReport"/>).</para>
 /// <para>
 /// <b>What it remembers between runs:</b> the waiting files, and the lost files of late commits, that a run of this session acted on while its
 /// carry came into place and that were not deleted. Their lines that are not finished are in the carry, so the next run does not read them
@@ -673,23 +703,23 @@ internal sealed partial class RepoHousekeeping
 
         StepHook?.Invoke(RepoHousekeepingStep.TempCleared, null);
 
-        // SEAM (the plan's section 7, open point 6, phase 3): under a policy, an instance that has its backup services notes the staged
-        // transactions before the cut, waits for them, marks them in the hold of the cut, reports, and writes Q lines. This type has none of
-        // that, so under a policy it stops here. It makes no cut: a cut whose carry is never put in place would pile segments up.
+        // Looked at once: a policy is attached and changed only between two runs.
         result.HasBackupPolicy = _owner.HasBackupPolicy;
-
-        if (result.HasBackupPolicy)
-            return RepoRunStepsOutcome.BackupNotConfigured;
 
         // 2. Resolve, if the instance has a resolver. It is made here, before the run decides whether it cuts, because a resolution writes a
         //    waiting file, which the same run then finds: the journal holds its day folder in memory from the hold that moves it into place.
         //    Whatever it writes in the journal directory it has moved into place or deleted before the listing of step 3. The resolver is
         //    called through _run.CallOutAsync, as the callback of the removal rule is, so that a housekeeping call made from inside it throws
-        //    and a dispose made from inside it returns at once.
-        //
-        // SEAM (the plan's 5.6 and 7.2, phase 3): under a policy a resolution writes a K line for each Keep, and is made before the stop above.
+        //    and a dispose made from inside it returns at once. Under a policy it is made whether or not the run reports: its answers are in a
+        //    waiting file, which waits for the run that does.
         if (!await ResolveAsync().ConfigureAwait(false))
             return GetEndedOutcome(session, result);
+
+        // Under a policy a run goes on only if something takes its report. It makes no cut otherwise: the cut would mark staged transactions, the
+        // deletion step would take files away from readers, and the segment that the cut closed would stay under a carry that is never put in place,
+        // one more for every run.
+        if (result.HasBackupPolicy && !CanReport)
+            return RepoRunStepsOutcome.BackupNotConfigured;
 
         // The cut-off is worked out here, after the two steps that can append lines and before the cut (the plan's 7.1 and 7.4, decision 127),
         // from what the journal holds in memory: whether the callback of the rule for an external backup is asked, and whether the run cuts, are
@@ -715,6 +745,12 @@ internal sealed partial class RepoHousekeeping
             if (_lostFlagged.Count > 0 && (!ConfirmOwnership() || !DeleteFlaggedLostFiles()))
                 return GetEndedOutcome(session, result);
 
+            // SEAM (the plan's 7.1 and 7.5, slice P6): under a policy a touch is removed only once the change of its variant has been reported, and a
+            // touch that names a variant is a reason to cut, for which the run lists the touches before it decides. Until that is built, a run that
+            // makes no cut leaves every touch.
+            if (result.HasBackupPolicy)
+                return RepoRunStepsOutcome.Completed;
+
             // 7. Touched groups, which a run that makes no cut tidies too: it lists the touches here.
             ListTouches();
 
@@ -730,11 +766,15 @@ internal sealed partial class RepoHousekeeping
         if (!ConfirmOwnership())
             return GetEndedOutcome(session, result);
 
+        if (result.HasBackupPolicy && await PrepareReportAsync().ConfigureAwait(false) is { } unprepared)
+            return unprepared;
+
         if (await CutAndReadAsync().ConfigureAwait(false) is { } stopped)
             return stopped;
 
-        // 3.6. The map of unresolved files, if there are deletions to carry out. Nothing has been acted on yet.
-        MapLostFilesAgain();
+        // 3.6. The map of unresolved files, if there are deletions to carry out or the run reports. Nothing has been acted on yet.
+        if (!MapLostFilesAgain())
+            return NotReported;
 
         // 4. Deletions.
         if (!ConfirmOwnership())
@@ -746,8 +786,15 @@ internal sealed partial class RepoHousekeeping
         NoteStuckGroups();
         StepHook?.Invoke(RepoHousekeepingStep.DeletionsCarriedOut, null);
 
-        // SEAM (the plan's 7.1 step 5 and 7.2, phase 3): under a policy the change set is committed here. If that fails the run stops and
-        // nothing below happens.
+        // 5. Report. If the lines are not committed the run stops, and nothing below happens.
+        if (result.HasBackupPolicy)
+        {
+            if (!ConfirmOwnership())
+                return GetEndedOutcome(session, result);
+
+            if (!CommitReport())
+                return NotReported;
+        }
 
         // 6. Consume.
         if (!ConfirmOwnership())
@@ -987,6 +1034,7 @@ internal sealed partial class RepoHousekeeping
         _carryHoldsUnreleasedWork = false;
 
         EndResolutionWork();
+        EndReport();
 
         _result = null!;
         _run = null!;

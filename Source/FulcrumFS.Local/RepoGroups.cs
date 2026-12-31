@@ -244,9 +244,23 @@ internal sealed class RepoGroups
     /// <see cref="List(RepoLayout, Guid, List{string})"/>). Everything that changes a group, moves it or removes it takes the file's lock, so the listing is
     /// an exact picture of the group at one moment.
     /// </remarks>
+    /// <inheritdoc cref="ListWhereverItIs" path="/exception"/>
+    public static RepoGroupPlace ListForCopyLocked(RepoLayout layout, Guid fileGuid, List<RepoGroupFile> files) => ListWhereverItIs(layout, fileGuid, files);
+
+    /// <summary>
+    /// Lists the group of a file wherever it is, as <see cref="ListForCopyLocked"/> does, without the file's lock.
+    /// </summary>
+    /// <param name="layout">The layout of the repository.</param>
+    /// <param name="fileGuid">The <see cref="FileId.Guid"/> of the file.</param>
+    /// <param name="files">The list that every file of the group is added to with its length. Directories are left out, and so is the marker.</param>
+    /// <remarks>
+    /// Without the lock a variant operation can change the group while it is listed, so the caller goes by what no such operation changes: the place of the
+    /// group and its main file. The report of a run asks for those two, and only the run itself moves the group of a file that no transaction is adding
+    /// while a backup policy is attached.
+    /// </remarks>
     /// <exception cref="IOException">The group is there and could not be listed, or it was not found and the files directory or the retained directory is not
     /// there either, as when the volume has stopped answering: nothing is known of the group then, and it must not be taken for one that is gone.</exception>
-    public static RepoGroupPlace ListForCopyLocked(RepoLayout layout, Guid fileGuid, List<RepoGroupFile> files)
+    public static RepoGroupPlace ListWhereverItIs(RepoLayout layout, Guid fileGuid, List<RepoGroupFile> files)
     {
         if (TryListAll(layout.GetGroupDirectory(fileGuid), files, out bool isDeleted))
             return isDeleted ? RepoGroupPlace.FilesPendingDeletion : RepoGroupPlace.Files;

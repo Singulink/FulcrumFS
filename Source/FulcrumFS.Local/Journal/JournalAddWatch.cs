@@ -3,7 +3,8 @@ namespace FulcrumFS.Journal;
 /// <summary>
 /// The files that transactions add while an enumeration lists the groups of the repository (see <see cref="JournalEngine.CopyFilesAndWatchAdds"/>).
 /// A group that is created after the enumeration has read its flags is in nothing it read, and the file of such a group is indeterminate when it is
-/// added, since its transaction is not staged.
+/// added, since its transaction is not staged. A run under a backup policy watches the files that are added after its cut in the same way (see
+/// <see cref="JournalStagedNote.AddsSinceCut"/>), and leaves them out of its report.
 /// </summary>
 /// <remarks>
 /// <para>

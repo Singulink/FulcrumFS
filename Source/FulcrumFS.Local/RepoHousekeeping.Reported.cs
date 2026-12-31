@@ -6,10 +6,8 @@ namespace FulcrumFS;
 /// </content>
 internal sealed partial class RepoHousekeeping
 {
-    // The lost files under the extension .lost that the change set of this run reported, which the consume step renames.
-    //
-    // SEAM (the plan's 7.1 step 5, phase 3): nothing reports yet, so nothing is ever added in production use, and the consume step renames nothing.
-    // The report adds each lost file whose lines it wrote into the change set, once the change set has been committed and not before.
+    // The lost files under the extension .lost that the change set of this run reported, which the consume step renames. They are added once the change
+    // set has been committed and not before (see CommitReport).
     private readonly List<JournalLostFileName> _lostReported = [];
 
     /// <summary>

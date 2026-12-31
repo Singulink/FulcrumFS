@@ -2,7 +2,8 @@ namespace FulcrumFS.Journal;
 
 /// <content>
 /// The watches of the files that are added while an enumeration lists the groups (the plan's section 13): an enumeration reads its flags from the
-/// journal once, at its start, and a group created after that is in nothing it read (see <see cref="JournalAddWatch"/>).
+/// journal once, at its start, and a group created after that is in nothing it read (see <see cref="JournalAddWatch"/>). And those of the files that are
+/// added after the cut of a run under a backup policy, which are in nothing that the run read (see <see cref="JournalStagedNote.AddsSinceCut"/>).
 /// </content>
 internal sealed partial class JournalEngine
 {

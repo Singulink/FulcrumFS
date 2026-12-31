@@ -13,7 +13,8 @@ namespace FulcrumFS.Journal;
 /// of the run and is reported by its outcome; one that finishes after it is marked, and writes <c>B</c> if it is rolled back. There is no moment
 /// between the two.</para>
 /// <para>
-/// A run without a policy takes no note: it waits for nothing and marks nothing.</para>
+/// A run without a policy takes no note: it waits for nothing and marks nothing. Neither does a run under a policy whose report nothing takes, which makes
+/// no cut (see <see cref="RepoHousekeeping"/>).</para>
 /// </remarks>
 internal sealed partial class JournalEngine
 {

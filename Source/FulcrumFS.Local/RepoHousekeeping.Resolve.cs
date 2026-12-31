@@ -3,9 +3,9 @@ using System.Buffers;
 namespace FulcrumFS;
 
 /// <content>
-/// The second step of a run, resolve (the plan's 7.1 step 2 and 5.6); the map of unresolved files, with the two of its jobs that a run without a
-/// backup policy has: which lost files wait, and the tidying of lost files whose files have gone, which the deletion step flags and the consume
-/// step deletes; and the count of the lost files that a run notes for the warning about indeterminate files.
+/// The second step of a run, resolve (the plan's 7.1 step 2 and 5.6); the map of unresolved files, with its three jobs: which lost files wait; the
+/// tidying of lost files whose files have gone, which the deletion step flags and the consume step deletes; and, under a backup policy, which files
+/// the run reports as indeterminate; and the count of the lost files that a run notes for the warning about indeterminate files.
 /// </content>
 internal sealed partial class RepoHousekeeping
 {
@@ -409,6 +409,9 @@ internal sealed partial class RepoHousekeeping
         int index = _map.AddLostFile(name);
         bool isDue = false;
 
+        // Each file that a lost file lists is reported as indeterminate once, by the first run that reports, and by the map from then on.
+        bool isNewToReport = _report is not null && !name.IsReported;
+
         if (utcNow is { } now)
         {
             ref var lostFile = ref _map.LostFiles[index];
@@ -434,6 +437,9 @@ internal sealed partial class RepoHousekeeping
             {
                 _map.Add(line.FileGuid, index);
 
+                if (isNewToReport)
+                    AddToReport(RepoReportCandidateKind.Indeterminate, line.FileGuid);
+
                 if (isDue && _adding.TryGetValue(line.FileGuid, out var status) && status.CanStillBeReferenced)
                 {
                     _map.LostFiles[index].IsWaiting = true;
@@ -452,6 +458,12 @@ internal sealed partial class RepoHousekeeping
         {
             reader.Close();
         }
+
+        // What a run that reports need not test again before its cut (see TestLostFiles), and what its report has the lines of.
+        if (utcNow is not null)
+            _lostRead.Add(name);
+        else if (isNewToReport && !isOwn)
+            _lostInReport.Add(name);
 
         return FileReading.Read;
     }
@@ -578,7 +590,7 @@ internal sealed partial class RepoHousekeeping
     }
 
     // Steps 1 to 3 of a resolution: reads the lost file, looks at the group of each file that it lists, and puts the files that are there to the
-    // resolver, block by block. The lines of the answers go to the temporary file as they come. A Keep writes nothing without a policy.
+    // resolver, block by block. The lines of the answers go to the temporary file as they come.
     private async ValueTask<Resolution> ReadAndAskAsync(JournalLostFileName name)
     {
         var result = _result;
@@ -693,20 +705,24 @@ internal sealed partial class RepoHousekeeping
     // The main file of a group is named $main with the file's extension.
     private static bool HasMainFile(List<string> names)
     {
-        const string main = FileRepoPaths.MainFileName;
-
         foreach (string name in names)
         {
-            if (name.StartsWith(main, StringComparison.Ordinal) && (name.Length == main.Length || name[main.Length] is '.'))
+            if (IsMainFile(name))
                 return true;
         }
 
         return false;
     }
 
+    private static bool IsMainFile(string name)
+    {
+        const string main = FileRepoPaths.MainFileName;
+        return name.StartsWith(main, StringComparison.Ordinal) && (name.Length == main.Length || name[main.Length] is '.');
+    }
+
     // Step 2 for one block: puts the files of the block to the resolver through the run's own callout, with every answer set to Unspecified first,
-    // and writes a D line for each Delete. Returns false if the resolver failed: it threw, or left an answer unspecified, or gave one that is no
-    // answer. A cancellation of the run that it passes on is the run's.
+    // and writes a D line for each Delete, and under a backup policy a K line for each Keep, which a run reports. Returns false if the resolver
+    // failed: it threw, or left an answer unspecified, or gave one that is no answer. A cancellation of the run that it passes on is the run's.
     private async ValueTask<bool> AskAsync()
     {
         int count = _blockCount;
@@ -742,6 +758,9 @@ internal sealed partial class RepoHousekeeping
             switch (answered[i])
             {
                 case IndeterminateResolution.Keep:
+                    if (_result.HasBackupPolicy)
+                        AddAnswerLine(JournalLine.Keep(_block![i].Guid));
+
                     _counts.Kept++;
                     break;
 
@@ -765,7 +784,7 @@ internal sealed partial class RepoHousekeeping
 
     // Step 4 of a resolution: the temporary file of the answers is flushed, and in one hold of the journal lock that first checks that no late
     // commit is noted for the transaction, it is moved into today's folder of the waiting files as {time}.{tx}.del, with the current time, and the
-    // lost file is deleted. Without a line to write, as when every answer was Keep, the lost file is simply deleted in the same hold. A name that
+    // lost file is deleted. Without a line to write, as when every answer was Keep and there is no policy, the lost file is simply deleted. A name that
     // is taken gets the next second. If a late commit is noted, nothing is written and the commit stands.
     //
     // ACTS BY PATH, inside the journal: the waiting file is moved into place, its day folder created if it is missing, and the lost file deleted.
@@ -954,19 +973,22 @@ internal sealed partial class RepoHousekeeping
         _blockFiles.Clear();
     }
 
-    // 3.6. Builds the map of unresolved files again, if the run has deletions to carry out (the plan's 7.1 step 3.6): from the directory of the lost
+    // 3.6. Builds the map of unresolved files again, if the run has deletions to carry out or reports (the plan's 7.1 step 3.6): from the directory of the lost
     //      files, which the second step may have changed since, and from the lost files that the reading wrote, which are in their temporary files
     //      and are not in place yet. A deletion that the fourth step carries out then flags the lost files that list its file. A lost file that
-    //      cannot be read is left out, and is not flagged. A run with no deletion to carry out reads no lost file here.
+    //      cannot be read is left out, and is not flagged. A run that neither reports nor has a deletion to carry out reads no lost file here.
     //
-    // SEAM (the plan's 7.2, phase 3): under a policy the map also keeps a file indeterminate while a lost file lists it: a run that would report a
-    // file as added or as resolved and kept reports it as indeterminate instead.
-    private void MapLostFilesAgain()
+    // A run that reports needs the map whole, since it keeps each file indeterminate that a lost file lists, and needs the lines of the lost files that
+    // no run has reported. It leaves out those that list nothing (see ListsNothing), and returns false if any other is there and cannot be read.
+    // Without a policy this always returns true.
+    private bool MapLostFilesAgain()
     {
         _map.Clear();
 
-        if (!HasDeletionsToCarryOut())
-            return;
+        bool isReporting = _report is not null;
+
+        if (!isReporting && !HasDeletionsToCarryOut())
+            return true;
 
         _lostAll.Clear();
         NoteLostCount(_directory.ListLostFiles(_lostAll), _utcNow);
@@ -975,17 +997,25 @@ internal sealed partial class RepoHousekeeping
         // The lost files of late commits that the run read as committed are deleted in its consume step, and list nothing that is unresolved.
         foreach (var name in _lostAll)
         {
-            if (!_lostToDelete.Contains(name))
-                MapLostFile(name, name.GetFile(_directory.LostDirectory), null, isOwn: false);
+            if (_lostToDelete.Contains(name) || (isReporting && ListsNothing(name)))
+                continue;
+
+            if (MapLostFile(name, name.GetFile(_directory.LostDirectory), null, isOwn: false) is FileReading.Left && isReporting)
+                return false;
         }
 
         FlagEveryLostFileOnce();
 
         foreach (var lost in _lostFiles)
-            MapOwnLostFile(lost);
+        {
+            if (!MapOwnLostFile(lost) && isReporting)
+                return false;
+        }
 
         _result.LostFilesMapped = _map.LostFileCount;
         StepHook?.Invoke(RepoHousekeepingStep.UnresolvedFilesMapped, null);
+
+        return true;
     }
 
     // The first map of a session flags every lost file that it holds, once: the flag of a lost file is kept in memory, so the flags of a run
@@ -1007,8 +1037,9 @@ internal sealed partial class RepoHousekeeping
     }
 
     // Reads a lost file that the run is writing into the map: the lines that it has written out to the temporary file, and those that it still
-    // holds. Nothing is written out for this, so the run creates nothing in the journal directory here that it would not have created anyway.
-    private void MapOwnLostFile(LostFile lost)
+    // holds. Nothing is written out for this, so the run creates nothing in the journal directory here that it would not have created anyway. Returns
+    // false if what was written out could not be read.
+    private bool MapOwnLostFile(LostFile lost)
     {
         var writer = _files[lost.FileIndex];
         int index = -1;
@@ -1016,7 +1047,7 @@ internal sealed partial class RepoHousekeeping
         if (writer.IsCreated)
         {
             if (MapLostFile(lost.Name, writer.TemporaryFile, null, isOwn: true) is not FileReading.Read)
-                return;
+                return false;
 
             index = _map.LostFileCount - 1;
         }
@@ -1030,7 +1061,14 @@ internal sealed partial class RepoHousekeeping
                 index = _map.AddLostFile(lost.Name);
 
             _map.Add(pending.Line.FileGuid, index);
+            AddToReport(RepoReportCandidateKind.Indeterminate, pending.Line.FileGuid);
         }
+
+        // A transaction that wrote no line that counts has no lost file.
+        if (_report is not null && index >= 0)
+            _lostInReport.Add(lost.Name);
+
+        return true;
     }
 
     // Whether the fourth step has a deletion to carry out: a released deletion of the input or a P line of the carry, or a day folder that can
@@ -1058,7 +1096,7 @@ internal sealed partial class RepoHousekeeping
             return;
 
         if (outcome is RepoDeletionOutcome.Removed or RepoDeletionOutcome.RemovedFromRetained or RepoDeletionOutcome.NotFound
-            or RepoDeletionOutcome.Stuck or RepoDeletionOutcome.RetainedNotDestroyed)
+            or RepoDeletionOutcome.Stuck or RepoDeletionOutcome.RetainedNotDestroyed or RepoDeletionOutcome.Retained)
         {
             var lostFiles = _map.LostFiles;
 

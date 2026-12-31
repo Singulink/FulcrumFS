@@ -73,6 +73,13 @@ internal sealed class JournalStagedNote
     public IReadOnlySet<JournalTransactionId> Reported => _reported;
 
     /// <summary>
+    /// Gets the watch of the files that transactions add from the cut on, which the hold of the cut starts, or <see langword="null"/> until the cut is
+    /// made. The input of the run holds no <c>A</c> line of such a file, and each of its transactions is unreported. The run stops the watch
+    /// (<see cref="JournalEngine.StopWatchingAdds"/>).
+    /// </summary>
+    public JournalAddWatch? AddsSinceCut { get; private set; }
+
+    /// <summary>
     /// Gets a task that completes once each transaction that is waited for has finished. It never fails and is never cancelled.
     /// </summary>
     internal Task AllFinished => _allFinished?.Task ?? Task.CompletedTask;
@@ -110,11 +117,12 @@ internal sealed class JournalStagedNote
     }
 
     /// <summary>
-    /// Marks each noted transaction that is still staged as reported. In the hold of the cut.
+    /// Marks each noted transaction that is still staged as reported, and keeps the watch of the adds that begin after the cut. In the hold of the cut.
     /// </summary>
-    internal void MarkLocked(long timestamp)
+    internal void MarkLocked(long timestamp, JournalAddWatch addsSinceCut)
     {
         CutTimestamp = timestamp;
+        AddsSinceCut = addsSinceCut;
         IsCut = true;
 
         foreach (var transaction in _staged)

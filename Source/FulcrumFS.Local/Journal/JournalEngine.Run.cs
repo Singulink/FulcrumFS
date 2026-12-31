@@ -54,8 +54,8 @@ internal sealed partial class JournalEngine
     /// staged, or being rolled back. A lost transaction is not one of them, although the session still holds it and its files are still in the
     /// set: its <c>L</c> line decides what a run does with it.</param>
     /// <param name="note">The run's note of the staged transactions, for which it has waited, or <see langword="null"/> for a run without a backup
-    /// policy. Each noted transaction that is still staged is marked as reported, and the note then holds which they are and the time of the cut.
-    /// </param>
+    /// policy. Each noted transaction that is still staged is marked as reported, and the note then holds which they are, the time of the cut and the watch
+    /// of the files that are added from then on.</param>
     /// <param name="cancellationToken">The run's token. A run that has been cancelled makes no cut.</param>
     /// <returns><see langword="true"/> if the cut was made; <see langword="false"/> if the run has been cancelled, the journal has no session, the
     /// session has ended or the note is of another session, in which case nothing has changed, nothing was noted or marked, and the segment is still
@@ -70,6 +70,9 @@ internal sealed partial class JournalEngine
     /// <b>The marks are set in the same hold,</b> and a rollback reads the mark in the hold in which it appends its <c>B</c> or its <c>U</c>. So a noted
     /// transaction either finished before the cut, and the run reports it by the line that says so, or is marked by it, and its rollback goes through
     /// a run. A transaction that was staged after the note is not marked: it is unreported, and its rollback removes its groups directly.</para>
+    /// <para>
+    /// <b>The watch of the adds starts in the same hold.</b> A file enters the set in the hold in which its <c>A</c> is appended, so every file that a
+    /// transaction adds has its line in the input of the run or is in the watch, and none is in both.</para>
     /// <para>
     /// <b>The flush of the closed segment belongs to the writer:</b> the next shared flush makes it first and then closes the handle, whoever
     /// asks for it (<see cref="JournalSession.FlushAsync()"/>). A run that is cancelled after its cut leaves nothing undone.</para>
@@ -86,6 +89,9 @@ internal sealed partial class JournalEngine
 
         if (_session is not { } session || (note is not null && !ReferenceEquals(note.Session, session)))
             return false;
+
+        // Made outside the hold, which only starts it.
+        var addWatch = note is null ? null : new JournalAddWatch(_lock);
 
         using var journal = session.EnterLock();
         long closedLength = GetLineLength(journal.ActiveSegment);
@@ -106,7 +112,11 @@ internal sealed partial class JournalEngine
         _closedInputLength += closedLength;
 
         // Read in the hold and after the switch: every line of the input was appended before it.
-        note?.MarkLocked(_time.GetTimestamp());
+        if (note is not null)
+        {
+            _addWatches.Add(new WeakReference<JournalAddWatch>(addWatch!));
+            note.MarkLocked(_time.GetTimestamp(), addWatch!);
+        }
 
         return true;
     }

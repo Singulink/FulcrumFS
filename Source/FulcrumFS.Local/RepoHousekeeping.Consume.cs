@@ -184,11 +184,15 @@ internal sealed partial class RepoHousekeeping
 
             while (reader.TryRead(out var line))
             {
-                // Without a policy an add and a kept file mean nothing to a run.
+                // A kept file is reported under a policy. Otherwise it means nothing to a run, and an add never does.
+                if (line.Kind is JournalLineKind.Keep)
+                    AddToReport(RepoReportCandidateKind.Kept, line.FileGuid);
+
                 if (line.Kind is not JournalLineKind.Delete)
                     continue;
 
                 result.DeletionLines++;
+                AddToReport(RepoReportCandidateKind.Deleted, line.FileGuid);
 
                 if (!await CarryOutAsync(line.FileGuid).ConfigureAwait(false))
                     return FileReading.OwnershipLost;
@@ -220,13 +224,30 @@ internal sealed partial class RepoHousekeeping
     // turns one file ID into another gives a well-formed deletion of a file that nothing deleted. Its well-formed lines are written as a lost
     // file under a new transaction ID and the current time, so that its files are indeterminate and not unaccounted for: whatever resolves
     // lost files asks the database about each before anything is removed. The waiting file is deleted with the others, after the checks of
-    // the consume step; the owner is told of it, and the result counts it.
+    // the consume step; the owner is told of it, and the result counts it. Under a policy the lost file is reported and enters the map here, which
+    // was built before the fourth step came to the waiting file.
     private void WriteDamagedWaitingFileAsLost(JournalRecordLineReader reader)
     {
         var lost = new LostFile(AddFile(), new JournalLostFileName(JournalTransactionId.Create(), _utcNow));
 
+        int index = -1;
+
         while (reader.TryRead(out var line))
+        {
             AddLine(lost.FileIndex, line);
+
+            if (_report is null)
+                continue;
+
+            if (index < 0)
+            {
+                index = _map.AddLostFile(lost.Name);
+                _lostInReport.Add(lost.Name);
+            }
+
+            _map.Add(line.FileGuid, index);
+            AddToReport(RepoReportCandidateKind.Indeterminate, line.FileGuid);
+        }
 
         _lostFiles.Add(lost);
     }
@@ -251,21 +272,36 @@ internal sealed partial class RepoHousekeeping
         // are acted on only in such a run, by the cut-off that made them due. A P line was released when it was first read, and is read by
         // every run: one with no cut-off carries out only what readers have lost already, which the deletion step sees.
         bool isReleased = !_cutOff.IsNone;
+        bool hasBackupPolicy = _result.HasBackupPolicy;
         RepoDeletionOutcome outcome;
 
-        do
+        // The deletion step asks for the state of a file's adding transaction as it is now. A run that reports goes by the state at its cut, here as in its
+        // report: a transaction that has finished since would otherwise have its file moved out of the files directory and left out of the report.
+        if (IsLeftOut(fileGuid))
         {
-            // A deletion that had to wait for the lock has given it back without acting, and comes here again: however long the wait was, the
-            // group is removed on a confirmation that is no older than any other.
-            if (!ConfirmOwnershipWhenDue())
-                return false;
-
-            outcome = await Deletions.CarryOutAsync(fileGuid, isReleased, hasBackupPolicy: false, _options.FileLockWait, _cancellationToken).ConfigureAwait(false);
+            outcome = RepoDeletionOutcome.WaitingForAdd;
         }
-        while (outcome is RepoDeletionOutcome.Waited);
+        else
+        {
+            do
+            {
+                // A deletion that had to wait for the lock has given it back without acting, and comes here again: however long the wait was, the
+                // group is removed on a confirmation that is no older than any other.
+                if (!ConfirmOwnershipWhenDue())
+                    return false;
 
-        // A touch on a group that is stuck or retained is removed (the plan's 7.3).
-        RemoveTouchesAfterDeletion(fileGuid, outcome);
+                outcome = await Deletions.CarryOutAsync(fileGuid, isReleased, hasBackupPolicy, _options.FileLockWait, _cancellationToken).ConfigureAwait(false);
+            }
+            while (outcome is RepoDeletionOutcome.Waited);
+        }
+
+        // The report goes by what was done here: a deletion that waits is not reported.
+        if (outcome is RepoDeletionOutcome.WaitingForAdd)
+            LeaveOutOfReport(fileGuid);
+
+        // A touch on a group that is stuck or retained is removed (the plan's 7.3). Under a policy it goes in step 7, after the report.
+        if (!hasBackupPolicy)
+            RemoveTouchesAfterDeletion(fileGuid, outcome);
 
         FlagLostFiles(outcome, fileGuid);
         Count(outcome, fileGuid);
@@ -310,6 +346,11 @@ internal sealed partial class RepoHousekeeping
                 _carryHoldsWork = true;
                 break;
 
+            case RepoDeletionOutcome.Retained:
+                result.RetainedForBackup++;
+                _carryHoldsWork = true;
+                break;
+
             case RepoDeletionOutcome.Busy:
                 // What the group is like is not known, so the next run may find its file still readable, which only a run with a cut-off
                 // carries out.
@@ -327,6 +368,10 @@ internal sealed partial class RepoHousekeeping
 
         // The deletion was released and is not finished: it waits for another transaction's add, its group is stuck, or its group is in the
         // retained directory and not yet deleted.
+        //
+        // SEAM (the plan's 7.3, slice P6): under a policy, a deletion that this run's change set reports is finished once its group is in the retained
+        // directory, is a Q line with the number of the run while its group is stuck, and stays the Q line that it was until its group is gone. Until
+        // then each is a P line, which the next run reports again: that is harmless, and nothing is lost by it.
         if (_carriedFiles.Count < MaxDistinctCarriedFiles)
             _carriedFiles.Add(fileGuid);
 

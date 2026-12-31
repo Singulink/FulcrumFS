@@ -71,8 +71,7 @@ internal sealed partial class RepoHousekeeping
     //    Ownership is confirmed before the step, as before every other step, if the run listed a touch. A run that listed none makes no check: it does
     //    nothing by path here, and a run with nothing to tidy makes no more checks than it did before this step was built.
     //
-    // SEAM (the plan's 7.1 step 7 and 7.5, phase 3): under a policy this step comes after the change set that reports each listed touch as a V line has
-    // been committed, so that a crash cannot lose the change, and a run that cannot report removes no touch. Nothing is reported without a policy.
+    // Under a policy this step comes after the report that has each listed touch as a V line has been committed, so that a crash cannot lose the change.
     private async ValueTask<bool> TidyTouchedGroupsAsync()
     {
         if (_touches.Count is not 0 && !ConfirmOwnership())
@@ -149,8 +148,9 @@ internal sealed partial class RepoHousekeeping
         }
 
         // 1. A file that a transaction which no run has reported is adding keeps its touches until that add has finished. The set is asked before the
-        //    disk, so that a group that the add has not created yet is never taken for one that is gone.
-        if (_journal.TryGetFileStatus(fileGuid, out var status) && status.HoldsDeletions)
+        //    disk, so that a group that the add has not created yet is never taken for one that is gone. A file that the run left out of its report keeps
+        //    them as well, also if its add has finished since: nothing has reported them.
+        if (IsLeftOut(fileGuid) || (_journal.TryGetFileStatus(fileGuid, out var status) && status.HoldsDeletions))
         {
             result.GroupsBeingAdded++;
             return;

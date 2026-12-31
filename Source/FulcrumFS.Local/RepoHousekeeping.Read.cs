@@ -122,9 +122,10 @@ internal sealed partial class RepoHousekeeping
             StepHook?.Invoke(RepoHousekeepingStep.SegmentCreated, null);
 
             // 3.2. The cut, in one hold of the journal lock: the new segment becomes the active one, and the transactions that are unfinished
-            //      in memory are noted. A run that has been cancelled, or whose session has ended, makes none.
+            //      in memory are noted, and under a policy those of the note that are still staged are marked. A run that has been cancelled, or
+            //      whose session has ended, makes none.
             ThrowIfCanceled();
-            isCut = _journal.TryCut(next, _unfinished, _cancellationToken);
+            isCut = _journal.TryCut(next, _unfinished, _stagedNote, _cancellationToken);
         }
         finally
         {
@@ -152,7 +153,9 @@ internal sealed partial class RepoHousekeeping
 
         // 3.4. The touches, which step 7 acts on, and the directory of the waiting files, which holds one name for each day. The cut-off is the
         //      one that was worked out before the cut, and it is applied to these names before any day folder is opened.
+        BeginReport();
         ListTouches();
+        ReportTouches();
 
         _days.Clear();
         _directory.ListWaitingDays(_days);
@@ -196,7 +199,11 @@ internal sealed partial class RepoHousekeeping
         var carry = _carry = JournalCarryWriter.Create(reader, _options.RecordBufferSize);
 
         ReadLines(reader, carry);
-        ReadLostFilesOfLateCommits(reader);
+
+        // Under a policy the run needs every lost file for its report, so it stops before it has acted on anything.
+        if (!ReadLostFilesOfLateCommits(reader) && result.HasBackupPolicy)
+            return NotReported;
+
         WriteDecisions(reader, carry);
 
         StepHook?.Invoke(RepoHousekeepingStep.InputRead, null);
@@ -371,7 +378,7 @@ internal sealed partial class RepoHousekeeping
     //
     // - Ended (E): dropped.
     // - Committed (C): each deletion that the cut-off releases goes to the fourth step, and each that it does not is filed as waiting. An add
-    //   means nothing while no policy is attached. If an L is among its lines, the C is copied into the carry, where the next run finds it
+    //   is reported under a policy and means nothing otherwise. If an L is among its lines, the C is copied into the carry, where the next run finds it
     //   as a late commit and removes a lost file that an interrupted run wrote.
     // - Rolled back after a report (B): each add is a deletion recorded at the time of the B, and each deletion is kept.
     // - Lost (L): written to its lost file, named for the time of the L. A file of that name under either extension means that it is
@@ -514,6 +521,11 @@ internal sealed partial class RepoHousekeeping
                 // A deletion that an earlier run released and did not finish. While no policy is attached, one that was reported to the backup
                 // is a deletion like any other, which is what a detach leaves.
                 result.DeletionLines++;
+
+                AddToReport(
+                    line.Kind is JournalSegmentLineKind.ReportedDeletion ? RepoReportCandidateKind.DeletionReported : RepoReportCandidateKind.Deleted,
+                    line.FileGuid);
+
                 SpoolDeletion(line.FileGuid);
 
                 continue;
@@ -527,10 +539,12 @@ internal sealed partial class RepoHousekeeping
             {
                 case PlanKind.Carry:
                     carry.Write(line);
+                    ReportUnfinished(line);
                     break;
 
                 case PlanKind.Rollback:
                     carry.Write(line);
+                    ReportUnfinished(line);
 
                     if (line.Kind is JournalSegmentLineKind.Add)
                         _rollbackFiles.Add((line.Transaction, line.FileGuid));
@@ -540,16 +554,21 @@ internal sealed partial class RepoHousekeeping
                 case PlanKind.Committed:
                     if (line.Kind is JournalSegmentLineKind.Delete)
                         AddDeletion(status.Time, plan.IsReleased, line.FileGuid);
+                    else if (line.Kind is JournalSegmentLineKind.Add)
+                        AddToReport(RepoReportCandidateKind.Added, line.FileGuid);
 
                     break;
 
                 case PlanKind.RolledBackAfterReport:
                     if (line.Kind is JournalSegmentLineKind.Add)
                         AddDeletion(status.Time, plan.IsReleased, line.FileGuid);
+                    else if (line.Kind is JournalSegmentLineKind.Delete)
+                        AddToReport(RepoReportCandidateKind.Kept, line.FileGuid);
 
                     break;
 
                 case PlanKind.Lost:
+                    // Reported from the lost file that these lines are written to, with the lines of the other lost files (see MapLostFilesAgain).
                     if (line.Kind is JournalSegmentLineKind.Add)
                         AddLine(_fileByLostTransaction[line.Transaction], JournalLine.Add(line.FileGuid));
                     else if (line.Kind is JournalSegmentLineKind.Delete)
@@ -568,6 +587,7 @@ internal sealed partial class RepoHousekeeping
     private void AddDeletion(DateTime time, bool isReleased, Guid fileGuid)
     {
         _result.DeletionLines++;
+        AddToReport(RepoReportCandidateKind.Deleted, fileGuid);
 
         if (isReleased)
         {
@@ -597,10 +617,12 @@ internal sealed partial class RepoHousekeeping
 
     // Reads the lost files of the late commits of the input as committed transactions: each deletion in them is in force from the time of the
     // C line. A lost file that was read is deleted in the consume step, and the C is copied into the carry for as long as a lost file of
-    // its transaction is there, so that one that could not be deleted is not mistaken for a lost transaction again.
-    private void ReadLostFilesOfLateCommits(JournalReader reader)
+    // its transaction is there, so that one that could not be deleted is not mistaken for a lost transaction again. Returns false if one is there
+    // and could not be read.
+    private bool ReadLostFilesOfLateCommits(JournalReader reader)
     {
         var result = _result;
+        bool isEveryOneRead = true;
 
         foreach (var id in _lateCommits)
         {
@@ -633,6 +655,7 @@ internal sealed partial class RepoHousekeeping
                     case FileReading.Left:
                         CountUnreadableLostFile(name);
                         isFileLeft = true;
+                        isEveryOneRead = false;
                         break;
 
                     case FileReading.Damaged:
@@ -659,6 +682,8 @@ internal sealed partial class RepoHousekeeping
                 _lateCommitsSettled.Add(id);
             }
         }
+
+        return isEveryOneRead;
     }
 
     private FileReading ReadLostFileAsCommitted(JournalLostFileName name, DateTime time, bool isReleased)
@@ -692,6 +717,8 @@ internal sealed partial class RepoHousekeeping
             {
                 if (line.Kind is JournalLineKind.Delete)
                     AddDeletion(time, isReleased, line.FileGuid);
+                else if (line.Kind is JournalLineKind.Add)
+                    AddToReport(RepoReportCandidateKind.Added, line.FileGuid);
             }
         }
         catch (Exception ex) when (IsFileSystemFailure(ex))

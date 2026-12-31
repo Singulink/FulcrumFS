@@ -114,7 +114,8 @@ public sealed class RepoHousekeepingCrashTests
     // Whether the run of this workload reaches a step. It always has something to consume. It has no resolver, so it makes no second step; it
     // holds no lost file before the run, and the map built again after the reading takes the run's own lost files from what it holds in memory,
     // so it opens none; and no lost file of it has all of its files deleted: RepoHousekeepingResolutionCrashTests interrupts those steps.
-    // Without a backup policy it renames none as reported: RepoHousekeepingReportedTests interrupts that.
+    // Without a backup policy it reports nothing and renames no lost file as reported: RepoHousekeepingReportTests and RepoHousekeepingReportedTests
+    // interrupt that.
     private static bool IsReached(RepoHousekeepingStep step) => step is not (
         RepoHousekeepingStep.NothingToConsume or
         RepoHousekeepingStep.LostListed or
@@ -126,7 +127,12 @@ public sealed class RepoHousekeepingCrashTests
         RepoHousekeepingStep.Resolved or
         RepoHousekeepingStep.ResolvedLostFileDeleting or
         RepoHousekeepingStep.LostFileRenamingToReported or
-        RepoHousekeepingStep.FlaggedLostFileDeleting);
+        RepoHousekeepingStep.FlaggedLostFileDeleting or
+        RepoHousekeepingStep.LostFileTesting or
+        RepoHousekeepingStep.LostFilesTested or
+        RepoHousekeepingStep.StagedAwaited or
+        RepoHousekeepingStep.ReportCompleted or
+        RepoHousekeepingStep.ReportCommitted);
 
     // Makes the workload, makes the run, which is interrupted at the specified point if one is given, moves the clock, lets the repository
     // settle, and returns what it holds then.

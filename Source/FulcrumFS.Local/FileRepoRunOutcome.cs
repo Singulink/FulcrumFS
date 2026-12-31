@@ -24,8 +24,9 @@ public enum FileRepoRunOutcome
     /// <summary>
     /// The repository has a backup policy and the instance has no backup services. In this version of the library, which does not make backups yet, every
     /// run under a backup policy ends this way, whatever services the instance has. The run made only its first steps, which end the transactions
-    /// that stayed staged for too long, finish the rollbacks that were left unfinished and clear the repository's working directory, and stopped
-    /// there: it removed no deleted file and resolved no indeterminate file.
+    /// that stayed staged for too long, finish the rollbacks that were left unfinished, clear the repository's working directory and resolve the
+    /// indeterminate files that are due, if the instance has a resolver. It stopped there and removed no deleted file: a file that the resolver answered
+    /// <see cref="IndeterminateResolution.Delete"/> for is removed by a later run, as any other deleted file.
     /// </summary>
     BackupNotConfigured,
 

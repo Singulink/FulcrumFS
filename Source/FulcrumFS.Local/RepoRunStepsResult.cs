@@ -11,8 +11,8 @@ internal enum RepoRunStepsOutcome
     Completed,
 
     /// <summary>
-    /// A backup policy is attached, which this run cannot report to. It made the first step and stopped there: it made no cut, read nothing and
-    /// consumed nothing.
+    /// A backup policy is attached, and nothing takes the report of the run. It made the first two steps and stopped there: it made no cut, read nothing
+    /// of the journal and consumed nothing.
     /// </summary>
     BackupNotConfigured,
 
@@ -415,6 +415,12 @@ internal sealed class RepoRunStepsResult
     public long RetainedNotDestroyed { get; internal set; }
 
     /// <summary>
+    /// Gets or sets the number of groups in the retained directory that the run moved there or found there under a backup policy, where each stays until
+    /// every target holds it.
+    /// </summary>
+    public long RetainedForBackup { get; internal set; }
+
+    /// <summary>
     /// Gets or sets the number of deletions that were not looked at because the file's lock could not be had in time.
     /// </summary>
     public long BusyFiles { get; internal set; }
@@ -435,7 +441,7 @@ internal sealed class RepoRunStepsResult
     /// Gets the number of deletions that are still to be acted on by a later run: those carried forward as <c>P</c> lines, whatever the
     /// reason.
     /// </summary>
-    public long DeletionsLeft => WaitingForAdd + NotReleased + StuckGroups + RetainedNotDestroyed + BusyFiles + UnknownFiles;
+    public long DeletionsLeft => WaitingForAdd + NotReleased + StuckGroups + RetainedNotDestroyed + RetainedForBackup + BusyFiles + UnknownFiles;
 
     /// <summary>
     /// Gets or sets the number of day folders of waiting files that the run did not open, because nothing in them can be due by the cut-off.

@@ -67,6 +67,24 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
         return new RepoHousekeepingTestHarness(owners, owner, options);
     }
 
+    // A repository with a backup policy, whose owner has backup services unless the test says otherwise. A run in it stops before its cut until the test
+    // gives it something that takes its report (see RepoHousekeeping.ReportCommitter).
+    public static async Task<RepoHousekeepingTestHarness> CreateUnderPolicyAsync(
+        RepoHousekeepingOptions? options = null, DeletedFileRemoval? removalRule = null, IIndeterminateFileResolver? resolver = null, bool hasServices = true)
+    {
+        var owners = new RepoOwnerTestHarness();
+        await owners.CreateRepositoryAsync();
+        owners.AttachPolicyOnDisk();
+
+        var services = hasServices ? new BackupPolicyTestSupport.RecordingProvider().ToServices() : null;
+        var owner = owners.NewOwner(removalRule: removalRule, resolver: resolver, backupServices: services);
+
+        await owner.OpenAsync(create: false);
+        RepoOwnerTestHarness.DrainNotices(owner);
+
+        return new RepoHousekeepingTestHarness(owners, owner, options);
+    }
+
     // A harness over an owner that a test made itself, on the directory of the owners' harness or on another path that leads to it. The run goes
     // by the owner's removal rule.
     public static RepoHousekeepingTestHarness Over(
@@ -86,7 +104,9 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
     {
         await Owner.DisposeAsync();
 
-        var owner = Owners.NewOwner(removalRule: Owner.RemovalRule, resolver: Owner.IndeterminateFileResolver, schedule: Owner.Schedule);
+        var owner = Owners.NewOwner(
+            removalRule: Owner.RemovalRule, resolver: Owner.IndeterminateFileResolver, schedule: Owner.Schedule, backupServices: Owner.BackupServices);
+
         configure?.Invoke(owner);
 
         await owner.OpenAsync(create: false);

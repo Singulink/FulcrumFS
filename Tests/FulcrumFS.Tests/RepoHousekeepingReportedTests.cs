@@ -6,8 +6,8 @@ namespace FulcrumFS;
 // The rename of a lost file to .reported once a run has reported it to a backup (the plan's 5.6 and 7.1 step 6): the operation of the journal, its
 // place in the consume step, what an interruption around it leaves, and what a session remembers of the lost file under its new name.
 //
-// No run reports yet. A test stands for the report: it gives the run the names that a change set would have held, after the point where the change set
-// is committed, and the repository has no backup policy, under which a run would stop before its cut.
+// Which lost files a run reports is in RepoHousekeepingReportTests. Here a test stands for the report: it gives the run the names, after the point where a
+// change set is committed, and the repository has no backup policy, so that the run does nothing else for a report.
 [PrefixTestClass]
 public sealed class RepoHousekeepingReportedTests
 {

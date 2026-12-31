@@ -16,11 +16,22 @@ internal sealed partial class RepoHousekeeping
     // no answer gives no cut-off. The callback is asked at most once in a run, here, and only if the journal holds something that a cut-off could
     // release (see NeedsCutOff). It is awaited on the run with the run's token. If it throws, or answers a time later than the time of the run,
     // the run has no cut-off, says why in its result, and makes its other steps. A cancellation of the run that it passes on is the run's.
+    //
+    // Under a backup policy there is no rule for whole files: every deletion is released, and the gate and the retention keep the file instead. The
+    // callback is never asked, and a cut-off that the caller gave does nothing.
     private async ValueTask WorkOutCutOffAsync(JournalRunWork work)
     {
         var result = _result;
         var rule = _removalRule;
         DateTimeOffset? lastBackupStart = null;
+
+        if (result.HasBackupPolicy)
+        {
+            _utcNow = _time.GetUtcNow().UtcDateTime;
+            result.CutOff = _cutOff = RepoRunCutOff.Everything;
+
+            return;
+        }
 
         if (rule.Kind is DeletedFileRemovalKind.OnceBackedUp && NeedsCutOff(work))
         {

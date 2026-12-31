@@ -5,7 +5,7 @@ using FulcrumFS.Journal;
 namespace FulcrumFS;
 
 // What a run under a backup policy does with the staged transactions before its cut (the plan's 7.1 and 7.2): the note, the wait for them to finish,
-// and the marks that the cut sets. No run does this yet, so the tests make the three steps themselves, as a run will.
+// and the marks that the cut sets. The tests make the three steps themselves, as a run does (see RepoHousekeepingReportTests for the run).
 //
 // THE RULE that everything here comes to: a transaction that a cut reported as staged is never rolled back directly afterwards, and one that no cut
 // reported never has a B line. A transaction is made to finish at each point around the three steps, by each way in which one can finish.
@@ -108,6 +108,31 @@ public sealed class JournalEngineReportTests
         h.StateOf(transaction).ShouldBe(EndState(ending, isReported));
         h.HasGroup(file).ShouldBe(ending is not Ending.Rollback || isReported);
         transaction.AwaitedBy.ShouldBeNull();
+    }
+
+    [TestMethod]
+    public async Task Add_IsInTheInputOrInTheWatchThatTheCutStarts_AndNeverInBoth()
+    {
+        var h = await JournalEngineTestHarness.StartedAsync(hasManualTimers: true);
+        var transaction = h.Engine.Begin();
+        var note = h.Engine.TryNoteStaged().ShouldNotBeNull();
+        (await h.Engine.WaitForStagedAsync(note)).ShouldBeTrue();
+        var (before, after, afterTheStop) = (JournalEngineTestHarness.NewFile(), JournalEngineTestHarness.NewFile(), JournalEngineTestHarness.NewFile());
+
+        note.AddsSinceCut.ShouldBeNull();
+        (await h.Engine.AddAsync(transaction, before)).ShouldBe(JournalAddResult.Added);
+
+        var input = JournalReaderTestHarness.Read(Cut(h, note).Listing);
+        var watch = note.AddsSinceCut.ShouldNotBeNull();
+        (await h.Engine.AddAsync(transaction, after)).ShouldBe(JournalAddResult.Added);
+
+        input.Lines.Where(l => l.Kind is JournalSegmentLineKind.Add).Select(l => l.FileGuid).ShouldBe([before]);
+        (watch.Contains(before), watch.Contains(after)).ShouldBe((false, true));
+
+        // The run stops it once it is done.
+        h.Engine.StopWatchingAdds(watch);
+        (await h.Engine.AddAsync(transaction, afterTheStop)).ShouldBe(JournalAddResult.Added);
+        watch.Contains(afterTheStop).ShouldBeFalse();
     }
 
     [TestMethod]
