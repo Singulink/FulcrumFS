@@ -5,8 +5,14 @@ namespace FulcrumFS.Backup;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>What can be seen is complete and durable.</b> A key becomes visible only when its content is, so what a reading shows can be relied on, by an attempt
-/// after a power loss too. When it becomes visible is said at <see cref="BackupChainWriter"/>.</para>
+/// <b>What can be seen is complete.</b> A key becomes visible only when its whole content is on the target, and is never seen in part. When it becomes visible is
+/// said at <see cref="BackupChainWriter"/>.</para>
+/// <para>
+/// <b>Whether it is durable depends on who looks.</b> Whatever a writer sees of the ones before it is durable: the opening of the writer has seen to that (see
+/// <see cref="BackupTarget.OpenWriterAsync"/>). So it holds up all that rests on it, what the writer makes durable in the chain and what its caller then writes
+/// or destroys elsewhere. What a writer has put and deleted itself is durable once a flush has returned. A reader without the lease can also see what the
+/// holder has not flushed yet, or what one that has ended has left, and on some targets a power loss still undoes that. So nothing is destroyed on the strength
+/// of a reading without the lease.</para>
 /// <para>
 /// <b>What belongs to a target's own machinery is never shown:</b> what holds the lease, what is being written, the file that marks a chain, the checksum
 /// markers. A text that is not the key of an object of a chain (see <see cref="BackupChainLayout.IsKey"/>) is that of a key that is missing.</para>

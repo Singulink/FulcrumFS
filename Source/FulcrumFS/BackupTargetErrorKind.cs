@@ -7,8 +7,8 @@ namespace FulcrumFS;
 /// <para>
 /// <b>What a kind says about whether the call was carried out.</b> A failure that came before the call had any effect keeps its own kind, and the object that
 /// the call was about is as it was. After a failure at which the effect may have been there already the kind is <see cref="Unreachable"/>, whatever the failure
-/// was. <see cref="LeaseLost"/> leaves it open as well. So after these two the caller finds out by reading, and after every other kind it knows that nothing was
-/// changed.</para>
+/// was. <see cref="LeaseLost"/> leaves it open as well. After these two the call can even still take effect: only the same call made again, or what the next one to
+/// work on the chain finds, settles it. After every other kind nothing was changed.</para>
 /// <para>
 /// <b>A call about several objects</b> that fails as a whole, such as a flush, a deletion of many keys or the removal of a chain, can have been carried out for
 /// some of them, whatever the kind is. Making it again is right in any case.</para>

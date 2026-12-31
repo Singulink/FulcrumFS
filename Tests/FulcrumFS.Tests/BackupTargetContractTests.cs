@@ -122,13 +122,11 @@ public sealed class BackupTargetContractTests
         requests.ShouldBe(2);
         (await writer.TryGetInfoAsync(key, Token)).ShouldNotBeNull();
 
-        await BackupTargetTestGap.RunAsync(
-            "A request that the S3-style target makes again by itself hides that the one before it had no answer. The fix round of that target mends it.",
-            () =>
-            {
-                exception.Kind.ShouldBe(BackupTargetErrorKind.Unreachable);
-                return Task.CompletedTask;
-            });
+        await BackupTargetTestGap.RunAsync(BackupTargetTestGap.S3DeniedAfterLostAnswer, () =>
+        {
+            exception.Kind.ShouldBe(BackupTargetErrorKind.Unreachable);
+            return Task.CompletedTask;
+        });
     }
 
     // What the conformance tests cannot bring about for a file system, where nobody else writes to the files of a chain.

@@ -96,7 +96,7 @@ internal sealed class FakeBackupTargetTestHost(FakeBackupTarget target, ManualTi
         return ability switch
         {
             BackupTargetTestAbility.MoveTheClockOfTheLease when LeasePeriod == TimeSpan.Zero => "it is set up with leases that end with their holders",
-            BackupTargetTestAbility.InterruptRemoval when !RemovesChains => "it is set up to remove its chains by itself",
+            BackupTargetTestAbility.InterruptRemoval or BackupTargetTestAbility.RemoveAndLoseLease when !RemovesChains => "it is set up to remove its chains by itself",
             _ => null,
         };
     }
@@ -150,6 +150,26 @@ internal sealed class FakeBackupTargetTestHost(FakeBackupTarget target, ManualTi
         return Start(new(FakeBackupOperation.DeleteKey, BackupTargetErrorKind.AccessDenied) { Key = key, Times = int.MaxValue });
     }
 
+    public override IDisposable FailLooks(BackupChainAddress chain, string key)
+    {
+        string group = key[..(key.IndexOf('/') + 1)];
+        int before = target.GetObjects(chain).Keys.Count(k => k.StartsWith(group, StringComparison.Ordinal) && BackupKeyOrder.Compare(k, key) < 0);
+        var look = Start(new(FakeBackupOperation.GetInfo, BackupTargetErrorKind.Unreachable) { Key = key, Times = int.MaxValue });
+        var listing = Start(new(FakeBackupOperation.List, BackupTargetErrorKind.Unreachable) { Key = group, After = before, Times = int.MaxValue });
+
+        return new BackupTargetTestScope(() =>
+        {
+            look.Dispose();
+            listing.Dispose();
+        });
+    }
+
+    // Its chains come in any order, so that the one at which the listing fails is not told apart from the others.
+    public override IDisposable FailListingOfChains(BackupChainAddress chain)
+    {
+        return Start(new(FakeBackupOperation.ListChains, BackupTargetErrorKind.Unreachable) { After = 1, Times = int.MaxValue });
+    }
+
     public override IDisposable LoseAnswer(BackupChainAddress chain, BackupTargetTestCall call, string? key, BackupTargetTestOutcome outcome)
     {
         return Start(new(GetOperation(call), BackupTargetErrorKind.Unreachable)
@@ -184,30 +204,42 @@ internal sealed class FakeBackupTargetTestHost(FakeBackupTarget target, ManualTi
     public override async Task<bool> InterruptRemovalAsync(
         BackupChainAddress chain, BackupChainWriter writer, int steps, CancellationToken cancellationToken)
     {
+        return await RemoveAsync(writer, steps, () => InterruptAsync(chain, writer), cancellationToken) is not null;
+    }
+
+    public override Task<Exception?> RemoveAndLoseLeaseAsync(
+        BackupChainAddress chain, BackupChainWriter writer, int steps, CancellationToken cancellationToken)
+    {
+        return RemoveAsync(writer, steps, () => TakeLeaseAwayAsync(chain, writer), cancellationToken);
+    }
+
+    public override void RemoveTarget() => target.IsMissing = true;
+
+    // Removes a chain and has something happen after a number of steps. Returns what the removal has thrown then, or null if it had come to its end before.
+    private async Task<Exception?> RemoveAsync(BackupChainWriter writer, int steps, Func<ValueTask> happen, CancellationToken cancellationToken)
+    {
         int count = 0;
 
         target.Calling = async call =>
         {
             if (call.Operation is FakeBackupOperation.DeleteChainStep && count++ == steps)
-                await InterruptAsync(chain, writer);
+                await happen();
         };
 
         try
         {
             await writer.DeleteChainAsync(cancellationToken);
-            return false;
+            return count <= steps ? null : throw new InvalidOperationException("The removal went on although its writer could not.");
         }
-        catch (FakeBackupCrashException)
+        catch (Exception ex) when (ex is BackupTargetException or FakeBackupCrashException)
         {
-            return true;
+            return ex;
         }
         finally
         {
             target.Calling = null;
         }
     }
-
-    public override void RemoveTarget() => target.IsMissing = true;
 
     private static FakeBackupOperation GetOperation(BackupTargetTestCall call)
     {

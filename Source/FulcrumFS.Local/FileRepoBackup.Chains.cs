@@ -22,12 +22,15 @@ public static partial class FileRepoBackup
     /// that has no description, because it was only half created or its deletion is all but done, is not a chain yet or any more, and is left out.</para>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="target"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">The FulcrumFS packages of the application do not all have the same version.</exception>
     /// <exception cref="BackupTargetException">The target could not list its chains, at the start or after some of them.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     public static IAsyncEnumerable<BackupChainInfo> ListChainsAsync(
         BackupTarget target, Guid? repositoryId = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(target);
+        BackupPackageVersion.ThrowIfDifferent(typeof(FileRepoBackup).Assembly);
+
         return ListChainsCoreAsync(target, repositoryId, cancellationToken);
     }
 
@@ -66,6 +69,7 @@ public static partial class FileRepoBackup
     /// one, the call waits for as long as that takes, about a minute, and tries once more before it fails.</para>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="target"/> or <paramref name="chain"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">The FulcrumFS packages of the application do not all have the same version.</exception>
     /// <exception cref="BackupTargetException">The target has no such chain (<see cref="BackupTargetErrorKind.NotFound"/>), the chain is in use
     /// (<see cref="BackupTargetErrorKind.LeaseHeld"/>), or the target failed in another way.</exception>
     /// <exception cref="InvalidDataException">The description of the chain is damaged, or is that of another chain. Nothing was changed.</exception>
@@ -75,6 +79,7 @@ public static partial class FileRepoBackup
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(chain);
+        BackupPackageVersion.ThrowIfDifferent(typeof(FileRepoBackup).Assembly);
 
         if (!await BackupChainClose.CloseWaitingForLeaseAsync(target, chain.Address, TimeProvider.System, cancellationToken).ConfigureAwait(false))
             throw new BackupTargetException(BackupTargetErrorKind.NotFound, $"The backup target has no chain '{chain.Address}'.");

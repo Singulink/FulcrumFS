@@ -54,6 +54,13 @@ internal sealed class FakeBackupTarget(int seed, TimeProvider? timeProvider = nu
     //   nothing. Any other is refused.
     // - A manifest is committed only with MustNotExist, so one that is there is a Conflict. No client deletes one.
     // - No client removes a chain.
+    // - A client commits a chain.info only with the run trimmed through and the deletion mark as they are there, and with the record of the runs that were sealed
+    //   before a time as it is there or without it. To take that record away only puts off that something expires. Content that is no chain.info is not looked at.
+    //
+    // In two points this is stricter than what the plan says so far, so that a caller that rests on either is found. The service has to refuse the put of a name
+    // that is no entry of a group, and not only its deletion. And it has to refuse the commit of a manifest under any condition but MustNotExist, also if the
+    // same content is there. The sentences that 10.10 needs: "A client puts nothing in a group but main files, data files, aliases and delete markers." and "A
+    // manifest is committed with MustNotExist only. One that is there is a Conflict, whatever it holds, and the client reads it to see whether it is its own."
     //
     // The service itself does all of it, in its trims and when it removes a chain (see AsService).
     public bool IsWriteOnce { get; init; }
@@ -537,8 +544,25 @@ internal sealed class FakeBackupTarget(int seed, TimeProvider? timeProvider = nu
     {
         chain.LateCommits.Remove(commit);
 
-        if (Holds(commit.Condition, chain.Objects.GetValueOrDefault(commit.Key)))
+        var existing = chain.Objects.GetValueOrDefault(commit.Key);
+
+        if (Holds(commit.Condition, existing) &&
+            !(commit.IsOfClient && commit.Key is BackupChainLayout.ChainInfoFileKey && ChangesWhatIsOfTheService(existing, commit.Stored)))
+        {
             chain.Objects[commit.Key] = commit.Stored;
+        }
+    }
+
+    // Whether a commit changes what only the service writes in chain.info.
+    private static bool ChangesWhatIsOfTheService(StoredObject? existing, StoredObject stored)
+    {
+        if (BackupChainInfoFile.Parse(stored.Content).File is not { } after)
+            return false;
+
+        var before = existing is null ? null : BackupChainInfoFile.Parse(existing.Content).File;
+
+        return after.TrimmedThrough != before?.TrimmedThrough || after.IsBeingDeleted != (before?.IsBeingDeleted ?? false) ||
+            (after.SealedBefore is not null && after.SealedBefore != before?.SealedBefore);
     }
 
     private static bool Holds(BackupCondition condition, StoredObject? existing)
@@ -637,7 +661,7 @@ internal sealed class FakeBackupTarget(int seed, TimeProvider? timeProvider = nu
     }
 
     // A commit whose request is still on its way.
-    private sealed record LateCommit(string Key, StoredObject Stored, BackupCondition Condition);
+    private sealed record LateCommit(string Key, StoredObject Stored, BackupCondition Condition, bool IsOfClient);
 
     private sealed class Chain
     {
@@ -861,10 +885,14 @@ internal sealed class FakeBackupTarget(int seed, TimeProvider? timeProvider = nu
                 _user.ThrowIfNotUsable();
                 ThrowIfChainRemoved();
 
+                var existing = _chain.Objects.GetValueOrDefault(key);
+
                 if (failure is { IsLate: true })
-                    _chain.LateCommits.Add(new(key, stored, condition));
-                else if (!Holds(condition, _chain.Objects.GetValueOrDefault(key)))
+                    _chain.LateCommits.Add(new(key, stored, condition, _isClient));
+                else if (!Holds(condition, existing))
                     exception = new(BackupTargetErrorKind.Conflict, $"The condition of the commit of '{key}' did not hold.");
+                else if (_isClient && key is BackupChainLayout.ChainInfoFileKey && ChangesWhatIsOfTheService(existing, stored))
+                    exception = _target.Refuse(FakeBackupOperation.Commit, _user.Address, key);
                 else
                     _chain.Objects[key] = stored;
             }

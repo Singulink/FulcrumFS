@@ -490,7 +490,8 @@ public sealed class FileRepoOptions
     /// and calls them in the background as well. A read-only instance does not use them.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="targetProvider"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException">The options are in use by a repository.</exception>
+    /// <exception cref="InvalidOperationException">The options are in use by a repository, or the package <c>Singulink.FulcrumFS.Local</c> has another version
+    /// than <c>Singulink.FulcrumFS</c>: all FulcrumFS packages of an application must have the same version.</exception>
     public void UseBackupServices(IBackupTargetProvider targetProvider, IReferenceTimeSource? timeSource = null)
     {
         ArgumentNullException.ThrowIfNull(targetProvider);

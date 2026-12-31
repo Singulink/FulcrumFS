@@ -38,9 +38,8 @@ internal abstract class BackupTargetTestHost : IAsyncDisposable
     // Returns why the tests cannot do something with this kind of target, or null if they can.
     public abstract string? GetObstacle(BackupTargetTestAbility ability);
 
-    // Returns what this kind of target does not keep of the contract yet, and who mends it, for the test of that name; or null. The test is inconclusive for as
-    // long as it fails, and fails once it passes, so that nobody forgets to take the entry away.
-    public virtual string? GetKnownGap(string testName) => null;
+    // Returns the mark for what this kind of target does not keep of the contract yet, for the test of that name; or null.
+    public virtual BackupTargetTestGap? GetKnownGap(string testName) => null;
 
     // Ends a writer in the way that the end of its process would, whatever it is doing: nothing is flushed and its lease is not given up. A test makes no other
     // call through it afterwards than to dispose it, which does nothing then.
@@ -66,6 +65,13 @@ internal abstract class BackupTargetTestHost : IAsyncDisposable
 
     // Has the deletion of one key fail, whatever else is deleted with it, until the result is disposed. The key stays.
     public virtual IDisposable FailDeletionOfKey(BackupChainAddress chain, string key) => throw new NotSupportedException();
+
+    // Has every look at one object fail that does not open it, and every listing fail that comes to it, until the result is disposed. A listing has given the
+    // objects before it by then, if there are some.
+    public virtual IDisposable FailLooks(BackupChainAddress chain, string key) => throw new NotSupportedException();
+
+    // Has every listing of chains fail that comes to a chain, until the result is disposed. It has given the chains before it by then, if there are some.
+    public virtual IDisposable FailListingOfChains(BackupChainAddress chain) => throw new NotSupportedException();
 
     // Has nothing be heard of such a call for a key, however often the target makes it again, until the result is disposed. A flush has no key.
     public virtual IDisposable LoseAnswer(BackupChainAddress chain, BackupTargetTestCall call, string? key, BackupTargetTestOutcome outcome)
@@ -96,6 +102,13 @@ internal abstract class BackupTargetTestHost : IAsyncDisposable
         throw new NotSupportedException();
     }
 
+    // Removes the chain through its writer and has the lease be lost after a number of steps. Returns what the removal has thrown, or null if it had come to its
+    // end before that many steps.
+    public virtual Task<Exception?> RemoveAndLoseLeaseAsync(BackupChainAddress chain, BackupChainWriter writer, int steps, CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException();
+    }
+
     // Has the target itself be away: the volume of its directory, or its bucket. No writer is open.
     public virtual void RemoveTarget() => throw new NotSupportedException();
 
@@ -112,10 +125,13 @@ internal enum BackupTargetTestAbility
     Fail,
 
     FailDeletionOfKey,
+    FailLooks,
+    FailListingOfChains,
     LoseAnswer,
     HoldAnswer,
     OpenBreaking,
     InterruptRemoval,
+    RemoveAndLoseLease,
     RemoveTarget,
 }
 
@@ -143,29 +159,4 @@ internal enum BackupTargetTestOutcome
 internal sealed class BackupTargetTestScope(Action end) : IDisposable
 {
     public void Dispose() => end();
-}
-
-// What a kind of target does not keep yet.
-internal static class BackupTargetTestGap
-{
-    // Runs a test or a part of one. With a gap it is inconclusive for as long as it fails, and fails once it passes, so that the mark goes with the gap.
-    public static async Task RunAsync(string? gap, Func<Task> test)
-    {
-        if (gap is null)
-        {
-            await test();
-            return;
-        }
-
-        try
-        {
-            await test();
-        }
-        catch (Exception ex) when (ex is not (AssertInconclusiveException or OperationCanceledException))
-        {
-            throw new AssertInconclusiveException($"A gap that is known: {gap} {ex.Message}", ex);
-        }
-
-        throw new ShouldAssertException($"This passes now, so take the mark of the gap away that this test has: {gap}");
-    }
 }

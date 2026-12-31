@@ -3,15 +3,23 @@ using System.Reflection;
 namespace FulcrumFS.Backup;
 
 /// <summary>
-/// Makes sure that a kind of target was built with this version of the package. The packages use internal members of each other, so those of different versions
-/// do not fit together, and NuGet lets an application have them all the same if it references one of the packages with a version of its own (NU1608).
+/// Makes sure that another FulcrumFS package has the version of this one. The packages use internal members of each other, so those of different versions do not
+/// fit together, and NuGet lets an application have them all the same if it references one of the packages with a version of its own (NU1608).
 /// </summary>
+/// <remarks>
+/// <para>
+/// It is asked for the package of each target, by the constructor of <see cref="BackupTarget"/>, and for the package that works on the targets, where that
+/// begins: when it is given the backup services of a repository, or a target for a call about chains.</para>
+/// <para>
+/// It cannot say anything where the runtime fails first. If a version has added an abstract member to the contract, the type of a target of an older package does
+/// not load, and the application gets a <see cref="TypeLoadException"/> before any constructor runs.</para>
+/// </remarks>
 internal static class BackupPackageVersion
 {
     /// <summary>
     /// Throws if an assembly has another version than this one.
     /// </summary>
-    /// <param name="assembly">The assembly of the concrete type of a target.</param>
+    /// <param name="assembly">The assembly of the concrete type of a target, or that of the caller.</param>
     /// <exception cref="InvalidOperationException">The versions differ.</exception>
     public static void ThrowIfDifferent(Assembly assembly)
     {
@@ -20,7 +28,7 @@ internal static class BackupPackageVersion
     }
 
     /// <summary>
-    /// Throws if the version of the assembly of a target is not that of the shared one.
+    /// Throws if the version of an assembly is not that of the shared one.
     /// </summary>
     /// <exception cref="InvalidOperationException">The versions differ.</exception>
     public static void ThrowIfDifferent(string? name, string version, string? sharedName, string sharedVersion)
@@ -32,7 +40,7 @@ internal static class BackupPackageVersion
             return;
 
         throw new InvalidOperationException(
-            $"The assembly '{name}' of the backup target has the version {version}, and '{sharedName}' has the version {sharedVersion}. All FulcrumFS packages " +
+            $"The assembly '{name}' has the version {version}, and '{sharedName}' has the version {sharedVersion}. All FulcrumFS packages " +
             "of an application must have the same version: reference the same version of each of them.");
     }
 

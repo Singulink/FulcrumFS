@@ -87,17 +87,15 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
         };
     }
 
-    public override string? GetKnownGap(string testName)
+    public override BackupTargetTestGap? GetKnownGap(string testName)
     {
         return testName switch
         {
-            nameof(BackupTargetConformanceTests.Target_ThatIsMissing_IsUnreachable_AndNeverLooksLikeOneThatHoldsNothing) =>
-                "A bucket that is missing is taken for a chain or an object that is missing. The fix round of the S3-style target mends it, with " +
-                "S3Bucket_ThatIsMissing_IsNoMissingChain of BackupTargetContractTests.",
+            nameof(BackupTargetConformanceTests.Target_ThatIsMissing_IsUnreachable_AndNeverLooksLikeOneThatHoldsNothing) => BackupTargetTestGap.S3MissingBucket,
 
             // The service in memory has no such limit.
             nameof(BackupTargetConformanceTests.Key_WhoseNameIsLong_IsKept_OrIsUnsupportedAtTheFlushAtTheLatest) when IsRealService =>
-                "A key that is too long for the service (KeyTooLongError) is Refused and not Unsupported. The fix round of the S3-style target mends it.",
+                BackupTargetTestGap.S3LongKey,
             _ => null,
         };
     }
@@ -163,6 +161,31 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
         return new BackupTargetTestScope(() => _service.DeleteError = null);
     }
 
+    // The first page of a listing is given, and the others are not.
+    public override IDisposable FailLooks(BackupChainAddress chain, string key)
+    {
+        string objectKey = GetObjectKey(chain, key);
+
+        _service!.Fault = r => IsToFail(r) ? FakeS3Fault.Answer(503, "SlowDown") : null;
+        return new BackupTargetTestScope(() => _service.Fault = null);
+
+        bool IsToFail(FakeS3Request request)
+        {
+            return request.Operation is FakeS3Operation.List
+                ? request.Query.ContainsKey("continuation-token")
+                : request.Operation is FakeS3Operation.Head && request.Key == objectKey;
+        }
+    }
+
+    // Each chain that the service names is looked at by itself.
+    public override IDisposable FailListingOfChains(BackupChainAddress chain)
+    {
+        string objectKey = GetObjectKey(chain, BackupChainLayout.ChainInfoFileKey);
+        _service!.Fault = r => r.Operation is FakeS3Operation.Head && r.Key == objectKey ? FakeS3Fault.Answer(503, "SlowDown") : null;
+
+        return new BackupTargetTestScope(() => _service.Fault = null);
+    }
+
     public override IDisposable LoseAnswer(BackupChainAddress chain, BackupTargetTestCall call, string? key, BackupTargetTestOutcome outcome)
     {
         return Start(chain, call, key!, new(outcome switch
@@ -206,9 +229,26 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
             return await reader.OpenReadAsync(key, 0, cancellationToken);
     }
 
-    // A step is a request that deletes, which hangs when it is the one at which the writer ends.
     public override async Task<bool> InterruptRemovalAsync(
         BackupChainAddress chain, BackupChainWriter writer, int steps, CancellationToken cancellationToken)
+    {
+        return await RemoveAsync(writer, steps, () => InterruptAsync(chain, writer), cancellationToken) switch
+        {
+            null => false,
+            ObjectDisposedException => true,
+            var ex => throw new InvalidOperationException("The removal failed in another way than by the end of its writer.", ex),
+        };
+    }
+
+    public override Task<Exception?> RemoveAndLoseLeaseAsync(
+        BackupChainAddress chain, BackupChainWriter writer, int steps, CancellationToken cancellationToken)
+    {
+        return RemoveAsync(writer, steps, () => TakeLeaseAwayAsync(chain, writer), cancellationToken);
+    }
+
+    // Removes a chain and has something happen after a number of steps. Returns what the removal has thrown then, or null if it had come to its end before. A step
+    // is a request that deletes, and the one at which it happens hangs.
+    private async Task<Exception?> RemoveAsync(BackupChainWriter writer, int steps, Func<ValueTask> happen, CancellationToken cancellationToken)
     {
         int count = 0;
         var isReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -228,14 +268,25 @@ internal sealed class S3BackupTargetTestHost : BackupTargetTestHost
         if (!isReached.Task.IsCompleted)
         {
             await removal;
-            return false;
+            return null;
         }
 
-        await InterruptAsync(chain, writer);
-        await Should.ThrowAsync<ObjectDisposedException>(() => removal);
-        _service.Fault = null;
+        await happen();
 
-        return true;
+        try
+        {
+            // One that goes on in spite of it comes to its end or waits for the request for ever.
+            await removal.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            throw new InvalidOperationException("The removal went on although its writer could not.");
+        }
+        catch (Exception ex) when (ex is BackupTargetException or ObjectDisposedException)
+        {
+            return ex;
+        }
+        finally
+        {
+            _service.Fault = null;
+        }
     }
 
     public override void RemoveTarget() => _service!.Fault = _ => FakeS3Fault.Answer(404, "NoSuchBucket");

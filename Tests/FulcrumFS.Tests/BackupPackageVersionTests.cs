@@ -2,7 +2,8 @@ using FulcrumFS.Backup;
 
 namespace FulcrumFS;
 
-// The check that the package of a target has the version of the shared one, which the constructor of BackupTarget makes.
+// The check that a package has the version of the shared one, which the constructor of BackupTarget makes for the package of the target, and which
+// FileRepoBackupServices and FileRepoBackup make for the package that works on the targets.
 [PrefixTestClass]
 public sealed class BackupPackageVersionTests
 {
@@ -26,7 +27,7 @@ public sealed class BackupPackageVersionTests
         string message = Should.Throw<InvalidOperationException>(
             () => BackupPackageVersion.ThrowIfDifferent("FulcrumFS.S3", version, "FulcrumFS", sharedVersion)).Message;
 
-        message.ShouldContain($"'FulcrumFS.S3' of the backup target has the version {version.Split('+')[0]},");
+        message.ShouldContain($"'FulcrumFS.S3' has the version {version.Split('+')[0]},");
         message.ShouldContain($"'FulcrumFS' has the version {sharedVersion.Split('+')[0]}.");
         message.ShouldContain("All FulcrumFS packages of an application must have the same version");
     }

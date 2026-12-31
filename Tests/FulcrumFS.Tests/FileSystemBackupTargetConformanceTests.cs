@@ -54,6 +54,7 @@ internal sealed class FileSystemBackupTargetTestHost : BackupTargetTestHost
                 "a file system answers every call (see BackupTargetContractTests and FileSystemBackupTargetDurabilityTests for a failure after the effect)",
             BackupTargetTestAbility.HoldAnswer => "nothing but a cancellation before the effect stops a call (once the object can be seen the call goes on)",
             BackupTargetTestAbility.OpenBreaking => "the file of an object only gets shorter if somebody else writes to it (see BackupTargetContractTests)",
+            BackupTargetTestAbility.RemoveAndLoseLease => "nothing tells the host when the removal has made a step",
             BackupTargetTestAbility.InterruptRemoval =>
                 "its steps are seen in FileSystemBackupTargetDurabilityTests (DeleteChain_KeepsChainInfoUntilTheRestIsDurablyGone_AndTheMarkForLongerThanThat)",
             _ => null,
@@ -69,6 +70,13 @@ internal sealed class FileSystemBackupTargetTestHost : BackupTargetTestHost
     public override IDisposable Fail(BackupChainAddress chain, BackupTargetTestCall call, string key, BackupTargetErrorKind kind)
     {
         return JournalTestSupport.DenyAccess(GetFile(chain, key).ParentDirectory);
+    }
+
+    public override IDisposable FailLooks(BackupChainAddress chain, string key) => JournalTestSupport.DenyAccess(GetFile(chain, key).ParentDirectory);
+
+    public override IDisposable FailListingOfChains(BackupChainAddress chain)
+    {
+        return JournalTestSupport.DenyAccess(GetFile(chain, BackupChainLayout.ChainInfoFileKey).ParentDirectory);
     }
 
     // The file is held open by somebody who does not let it be deleted.

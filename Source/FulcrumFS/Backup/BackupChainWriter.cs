@@ -6,9 +6,10 @@ namespace FulcrumFS.Backup;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>When something becomes visible.</b> A put may become visible at any moment between its start and the end of the next flush, and so may a deletion.
-/// Whatever is visible is complete and durable by then. So an object that nobody has flushed can be there or not after a crash, but never in part, and one that
-/// was deleted can be back.</para>
+/// <b>When something becomes visible, and when it is durable.</b> A put may become visible at any moment between its start and the end of the next flush, and so
+/// may a deletion. What is visible is complete, and it is durable once a flush that covers it has returned, or once the next writer of the chain is open. So an
+/// object that nobody has flushed can be there or not after a crash, but never in part, and one that was deleted can be back. Whatever the next writer then
+/// finds stays as it is (see <see cref="BackupTarget.OpenWriterAsync"/>).</para>
 /// <para>
 /// <b>Order is guaranteed only across a flush.</b> Of two puts, two deletions or a put and a deletion with no flush between them either can reach the target
 /// first, also if they are for the same key. A flush covers what this writer has put and deleted, and nothing else on the target.</para>
@@ -23,18 +24,28 @@ namespace FulcrumFS.Backup;
 /// own kind is.</para>
 /// <para>
 /// <b>Every call can be made again,</b> which settles an outcome that is not known. A put replaces, a deletion of a missing key succeeds, a flush has no further
-/// effect, and a commit is settled by reading back. A target repeats a call that failed with <see cref="BackupTargetErrorKind.Unreachable"/> by itself where that
+/// effect, and a commit under a condition is a <see cref="BackupTargetErrorKind.Conflict"/> if it was carried out before, after which the object that is there
+/// shows whose it is. A target repeats a call that failed with <see cref="BackupTargetErrorKind.Unreachable"/> by itself where that
 /// can help, before it gives up.</para>
 /// <para>
-/// <b>What was sent before a flush has no effect after it.</b> A call whose outcome is not known can still take effect until a flush that began after it has
-/// returned, that of a commit included, or until the next writer of the chain is open. So whoever reads an object back and does not find it knows that nothing
-/// stands in the way, and only a flush, or the commit made again, settles that nothing comes any more.</para>
+/// <b>What was sent before a flush has no effect after it, as far as the target can see to that.</b> A call whose outcome is not known can still take effect
+/// until a flush that began after it has returned, that of a commit included, or until the next writer of the chain is open. So whoever reads an object back and
+/// does not find it knows only that nothing stands in the way now. A flush, or the commit made again, settles that nothing comes any more.</para>
+/// <para>
+/// <b>What remains of that.</b> A target that sends requests to a service which goes on with them after their connection is gone cannot know when the last one
+/// is over. It waits for longer than any is known to take, and one can still come later, also under the next writer. A commit then finds that its condition
+/// does not hold, if somebody has written the object since. A put or a deletion has no condition: a main file gets the same bytes again, or comes back after a
+/// trim has deleted it, which costs space and loses nothing, and the file, the alias or the marker of a variant can be replaced by an older one or removed.
+/// Whoever rests on a chain that it does not write to, such as a restore, reads <c>chain.info</c> once more before it finishes, and makes sure that it still
+/// allows what was done. That finds a trim or a removal that came late, and not a variant's file that did. A trim commits <c>chain.info</c> before it deletes
+/// what that commit expires, under the tag that it has read, and so is not misled by the commit of an old holder that comes late.</para>
 /// <para>
 /// <b>Once the lease is gone,</b> <see cref="LeaseLost"/> is signalled and every later call but <see cref="BackupChainReader.DisposeAsync"/> fails with
-/// <see cref="BackupTargetErrorKind.LeaseLost"/>, those of the reader included. A call that runs meanwhile fails with it too or comes to its end.</para>
+/// <see cref="BackupTargetErrorKind.LeaseLost"/>, those of the reader included. A call that runs meanwhile fails with it too or comes to its end. Either way
+/// what it has sent can take effect until the next writer of the chain is open, and after that only as said above.</para>
 /// <para>
 /// <b>A call that runs when the writer is disposed</b> ends with an <see cref="ObjectDisposedException"/>, unless it has come to its end by then, and nobody can
-/// flush what it did. Nothing of it becomes visible once the next writer of the chain is open.</para>
+/// flush what it did. Nothing of it becomes visible once the next writer of the chain is open, as far as the target can see to that, as above.</para>
 /// <para>
 /// A key of no form that a chain has (see <see cref="BackupChainLayout.IsKey"/>) is refused with an <see cref="ArgumentException"/> by every call that writes.
 /// </para>
@@ -62,13 +73,15 @@ internal abstract class BackupChainWriter : BackupChainReader
     public abstract ValueTask PutAsync(string key, BackupContent content, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Makes every put and every deletion that this writer has completed visible and durable. Nothing that the writer sent before takes effect after it.
+    /// Makes every put and every deletion that this writer has completed visible and durable. Nothing that the writer sent before takes effect after it, as far as
+    /// the target can see to that (see the remarks of <see cref="BackupChainWriter"/>).
     /// </summary>
     /// <remarks>
-    /// <b>After a flush that failed,</b> with any kind, nothing that it was to cover counts as durable, and any of it may be visible, as before the flush. The
-    /// caller may flush again: either that flush covers the same puts and deletions, or the writer has ended with the failure, and every later call but
-    /// <see cref="BackupChainReader.DisposeAsync"/> fails with the same kind. A target ends the writer where another flush could succeed without having made
-    /// anything durable. The next writer then begins with what is there.
+    /// <b>After a flush that failed,</b> with any kind, nothing that it was to cover counts as durable for this writer, although any of it may be visible. So its
+    /// caller relies on none of it, whatever it reads. It may flush again: either that flush covers the same puts and deletions, or the writer has ended with the
+    /// failure, and every later call but <see cref="BackupChainReader.DisposeAsync"/> fails with the same kind. A target ends the writer where another flush could
+    /// succeed without having made anything durable. The next writer then begins with what is there, all of which its opening has made durable (see
+    /// <see cref="BackupTarget.OpenWriterAsync"/>).
     /// </remarks>
     /// <exception cref="BackupTargetException">The call failed. With <see cref="BackupTargetErrorKind.Unsupported"/> the target cannot keep one of the objects,
     /// such as one whose name is too long for it, and no later flush of this writer succeeds.</exception>
@@ -81,10 +94,12 @@ internal abstract class BackupChainWriter : BackupChainReader
     /// <returns>The tag of the object.</returns>
     /// <remarks>
     /// After a <see cref="BackupTargetErrorKind.Conflict"/> the caller reads the object that is there. It can be its own, from an attempt whose answer was
-    /// lost. If there is none, nothing stands in the way and the commit is made again. After <see cref="BackupTargetErrorKind.Unreachable"/> the same reading, or
-    /// the same commit made again, says whether it was carried out. After <see cref="BackupTargetErrorKind.LeaseLost"/> the next writer reads it. After any other
-    /// kind the object is as it was, so a failure that comes once the object can be seen is never one of them. A target that lets a manifest be written only once
-    /// refuses the commit of one with any condition but <see cref="BackupCondition.MustNotExist"/> (<see cref="BackupTargetErrorKind.Refused"/>).
+    /// lost. If there is none, nothing stands in the way and the commit is made again. After <see cref="BackupTargetErrorKind.Unreachable"/> the same commit made
+    /// again settles whether it was carried out, since it flushes first: it succeeds, or it is a conflict with the caller's own object. A reading alone settles it
+    /// only if it finds that object. One that does not find it says nothing, because the commit can still arrive until a flush has returned. After
+    /// <see cref="BackupTargetErrorKind.LeaseLost"/> the next writer reads what is there. After any other kind the object is as it was, so a failure
+    /// that comes once the object can be seen is never one of them. A target that lets a manifest be written only once refuses the commit of one with any
+    /// condition but <see cref="BackupCondition.MustNotExist"/> (<see cref="BackupTargetErrorKind.Refused"/>).
     /// </remarks>
     /// <exception cref="BackupTargetException">The condition did not hold (<see cref="BackupTargetErrorKind.Conflict"/>), or the call failed in another way.
     /// For <see cref="BackupCondition.MustMatch"/> and a key that is missing a target may say <see cref="BackupTargetErrorKind.Unreachable"/>
