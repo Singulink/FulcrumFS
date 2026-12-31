@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Limits a test run to two workers, for machines that several runs share (a build server, a PC with other work on it). Without it, a test project that has
+  [assembly: Parallelize] uses one worker for each logical processor. Pass it to a run with: dotnet test ... -settings Tests/two-workers.runsettings
+  (two dashes before "settings").
+-->
+<RunSettings>
+  <MSTest>
+    <Parallelize>
+      <Workers>2</Workers>
+      <Scope>ClassLevel</Scope>
+    </Parallelize>
+  </MSTest>
+</RunSettings>
