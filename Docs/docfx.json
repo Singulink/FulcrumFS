@@ -13,6 +13,7 @@
             "FulcrumFS.Images/FulcrumFS.Images.csproj",
             "FulcrumFS.Local/FulcrumFS.Local.csproj",
             "FulcrumFS.Pdf/FulcrumFS.Pdf.csproj",
+            "FulcrumFS.S3/FulcrumFS.S3.csproj",
             "FulcrumFS.Videos/FulcrumFS.Videos.csproj"
           ],
           "src": "../Source"

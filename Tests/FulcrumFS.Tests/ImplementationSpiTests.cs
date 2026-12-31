@@ -30,15 +30,18 @@ public sealed class ImplementationSpiTests
         // The assemblies are strong-named, so each friend declaration carries the public key after the name.
         var friends = typeof(IFileRepo).Assembly.GetCustomAttributes<InternalsVisibleToAttribute>()
             .Select(a => a.AssemblyName.Split(',', 2)[0].Trim());
-        friends.ShouldBe(["FulcrumFS.Local", "FulcrumFS.Tests"], ignoreOrder: true);
+        friends.ShouldBe(["FulcrumFS.Local", "FulcrumFS.S3", "FulcrumFS.Tests"], ignoreOrder: true);
     }
 
     [TestMethod]
-    public void LocalPackage_UsesNoInternalsOfTheSharedPackageButThoseOfBackupTargets()
+    [DataRow(typeof(FileRepo), 10)]
+    [DataRow(typeof(S3BackupTarget), 2)]
+    public void Friends_UseNoInternalsOfTheSharedPackageButThoseOfBackupTargets(Type typeOfFriend, int minPublicTypes)
     {
-        // The local implementation must build against the public surface alone, like any other implementation of IFileRepo. The members of a constructed
-        // generic type are not looked at.
-        using var file = File.OpenRead(typeof(FileRepo).Assembly.Location);
+        // The local implementation must build against the public surface alone, like any other implementation of IFileRepo, and a kind of target uses no more
+        // than the contract of one. The members of a constructed generic type are not looked at.
+        string friend = typeOfFriend.Assembly.GetName().Name!;
+        using var file = File.OpenRead(typeOfFriend.Assembly.Location);
         using var peReader = new PEReader(file);
         var metadata = peReader.GetMetadataReader();
         var shared = typeof(IFileRepo).Assembly;
@@ -55,11 +58,11 @@ public sealed class ImplementationSpiTests
             else if (type.IsVisible)
                 publicTypes++;
             else
-                throw new ShouldAssertException($"FulcrumFS.Local uses the internal type {type}.");
+                throw new ShouldAssertException($"{friend} uses the internal type {type}.");
         }
 
         // The test looks at something.
-        publicTypes.ShouldBeGreaterThan(10);
+        publicTypes.ShouldBeGreaterThan(minPublicTypes);
         backupTypes.ShouldBeGreaterThan(0);
 
         foreach (var handle in metadata.MemberReferences)
@@ -81,7 +84,7 @@ public sealed class ImplementationSpiTests
                 MethodBase method => method.IsPublic || method.IsFamily || method.IsFamilyOrAssembly,
                 FieldInfo field => field.IsPublic || field.IsFamily || field.IsFamilyOrAssembly,
                 _ => false,
-            }).ShouldBeTrue($"FulcrumFS.Local uses the internal member {type}.{name}.");
+            }).ShouldBeTrue($"{friend} uses the internal member {type}.{name}.");
         }
 
         // Null for a type of another assembly.

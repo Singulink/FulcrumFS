@@ -17,6 +17,7 @@
   </ItemGroup>
 
   <ItemGroup Label="Third-Party">
+    <PackageVersion Include="AWSSDK.S3" Version="4.1.100.3" />
     <PackageVersion Include="Nito.AsyncEx.Coordination" Version="5.1.2" />
     <PackageVersion Include="PDFtoImage" Version="5.4.0" />
     <PackageVersion Include="SixLabors.ImageSharp" Version="4.1.4" />

@@ -74,7 +74,7 @@ public sealed class ChangeSetTests
     {
         byte[] content = Write(_header, []);
 
-        Encoding.ASCII.GetString(content).ShouldBe(HeaderText + $"END 0 {Utilities.Crc32C.Compute(Encoding.ASCII.GetBytes(HeaderText)):x8}\n");
+        Encoding.ASCII.GetString(content).ShouldBe(HeaderText + $"END 0 {Crc32C.Compute(Encoding.ASCII.GetBytes(HeaderText)):x8}\n");
         Read(content).Lines.ShouldBeEmpty();
     }
 
@@ -291,7 +291,7 @@ public sealed class ChangeSetTests
     {
         // A checksum with a letter in it, so that its upper case is not the same.
         string content = HeaderText + "T 00000009-0001-7000-8000-000000000000\n";
-        string crc = Utilities.Crc32C.Compute(Encoding.ASCII.GetBytes(content)).ToString("x8");
+        string crc = Crc32C.Compute(Encoding.ASCII.GetBytes(content)).ToString("x8");
         crc.ShouldNotBe(crc.ToUpperInvariant());
 
         Read(Encoding.ASCII.GetBytes(content + $"END 1 {crc}\n")).Lines.Count.ShouldBe(1);

@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Source\FulcrumFS.Local\FulcrumFS.Local.csproj" />
+    <ProjectReference Include="..\..\Source\FulcrumFS.S3\FulcrumFS.S3.csproj" />
   </ItemGroup>
 
   <ItemGroup>

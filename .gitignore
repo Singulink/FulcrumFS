@@ -250,6 +250,7 @@ _UpgradeReport_Files/
 Backup*/
 !/Source/FulcrumFS.Local/Backup/
 !/Source/FulcrumFS/Backup/
+!/Source/FulcrumFS.S3/Backup/
 UpgradeLog*.XML
 UpgradeLog*.htm
 ServiceFabricBackup/

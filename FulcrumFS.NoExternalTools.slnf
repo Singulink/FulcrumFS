@@ -7,6 +7,7 @@
       "Source\\FulcrumFS.Images\\FulcrumFS.Images.csproj",
       "Source\\FulcrumFS.Local\\FulcrumFS.Local.csproj",
       "Source\\FulcrumFS.Pdf\\FulcrumFS.Pdf.csproj",
+      "Source\\FulcrumFS.S3\\FulcrumFS.S3.csproj",
       "Source\\FulcrumFS\\FulcrumFS.csproj",
       "Tests\\FulcrumFS.Tests\\FulcrumFS.Tests.csproj",
       "Tests\\FulcrumFS.Images.Tests\\FulcrumFS.Images.Tests.csproj",

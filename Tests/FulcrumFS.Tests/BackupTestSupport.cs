@@ -36,7 +36,7 @@ internal static class BackupTestSupport
     public static byte[] WithTrailer(string content, long count)
     {
         byte[] bytes = Encoding.Latin1.GetBytes(content);
-        return [.. bytes, .. Encoding.ASCII.GetBytes($"END {count} {Utilities.Crc32C.Compute(bytes):x8}\n")];
+        return [.. bytes, .. Encoding.ASCII.GetBytes($"END {count} {Crc32C.Compute(bytes):x8}\n")];
     }
 
     // A stream that gives what it holds in pieces of at most a number of bytes and cannot seek, as one from a network does.

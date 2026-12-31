@@ -351,6 +351,30 @@ public abstract class BackupTargetConformanceTests
     }
 
     [TestMethod]
+    public async Task Commit_OfSeveralParts_GoesByItsConditionToo()
+    {
+        await using var host = await CreateHostAsync();
+        var chain = NewChain();
+        string key = BackupChainLayout.GetPlanKey(1);
+        byte[][] contents = [.. Enumerable.Range(0, 3).Select(_ => RandomContent((2 * host.PartLength) + 1))];
+
+        await using var writer = await CreateChainAsync(host.GetTarget(), chain);
+        string firstTag = await writer.CommitAsync(key, Content(contents[0]), BackupCondition.MustNotExist, Token);
+
+        await ShouldFailAsync(
+            BackupTargetErrorKind.Conflict, async () => await writer.CommitAsync(key, Content(contents[1]), BackupCondition.MustNotExist, Token));
+        (await ReadAsync(writer, key)).AsSpan().SequenceEqual(contents[0]).ShouldBeTrue();
+
+        string secondTag = await writer.CommitAsync(key, Content(contents[1]), BackupCondition.MustMatch(firstTag), Token);
+        secondTag.ShouldNotBe(firstTag);
+
+        await ShouldFailAsync(
+            BackupTargetErrorKind.Conflict, async () => await writer.CommitAsync(key, Content(contents[2]), BackupCondition.MustMatch(firstTag), Token));
+        (await ReadAsync(writer, key)).AsSpan().SequenceEqual(contents[1]).ShouldBeTrue();
+        (await writer.TryGetInfoAsync(key, Token)).ShouldNotBeNull().Tag.ShouldBe(secondTag);
+    }
+
+    [TestMethod]
     public async Task Commit_WithNoCondition_PutsAndReplaces()
     {
         await using var host = await CreateHostAsync();
