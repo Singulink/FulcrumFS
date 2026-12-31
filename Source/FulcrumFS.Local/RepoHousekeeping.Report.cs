@@ -188,22 +188,37 @@ internal sealed partial class RepoHousekeeping
 
     // Where the group of a file is. It throws if it cannot tell, which ends the run with nothing sealed and nothing consumed (see FindGroupToReport).
     //
-    // Read without the file's lock, on the assumption that only this run moves the groups of the files that are asked about. Whatever else comes to move or
-    // destroy a group while a run is inside its steps breaks it: the files directory is looked at first and the retained directory after it, so a group that
-    // is destroyed in between, as the reclaim does it, is found in neither, and its deletion gets no line. For the reclaim that is harmless as long as it only
-    // destroys the group of a deletion that a change set has reported and every target holds. A group that goes while it is being listed is worse: the listing
-    // fails, and the run ends with nothing sealed. So the reclaim must not move a group out of the retained directory while a run looks for groups, or this has
-    // to learn to tell a group that has gone from one that cannot be listed.
+    // Read without the file's lock. The run alone moves the group of a file that it is to report, but for one in the retained directory whose deletion an earlier
+    // run has reported, which comes up again if that run could not delete what it had consumed, for example. Once every target has the change set, a reclaim
+    // moves the group out by one rename, and deletes it. A group that has gone before it is looked for is found in neither directory. One that goes while it is
+    // listed can fail the listing, which must not keep the run from sealing: so a listing that fails is made once more, and finds that the group has gone. It
+    // goes once and for all, so what fails twice cannot be listed. A deletion of which nothing is left gets no line, which is harmless: every target has it.
     private RepoReportGroup FindReportedGroup(Guid fileGuid)
     {
-        _reportedGroup.Clear();
+        RepoGroupPlace place;
 
-        return RepoGroups.ListWhereverItIs(_owner.Layout, fileGuid, _reportedGroup) switch
+        try
+        {
+            place = ListReportedGroup(fileGuid);
+        }
+        catch (Exception ex) when (IsFileSystemFailure(ex))
+        {
+            StepHook?.Invoke(RepoHousekeepingStep.ReportedGroupNotListed, fileGuid.ToString());
+            place = ListReportedGroup(fileGuid);
+        }
+
+        return place switch
         {
             RepoGroupPlace.None => RepoReportGroup.NotFound,
             RepoGroupPlace.Retained => RepoReportGroup.Retained,
             _ => _reportedGroup.Exists(static file => IsMainFile(file.Name)) ? RepoReportGroup.InFiles : RepoReportGroup.InFilesWithoutMainFile,
         };
+    }
+
+    private RepoGroupPlace ListReportedGroup(Guid fileGuid)
+    {
+        _reportedGroup.Clear();
+        return RepoGroups.ListWhereverItIs(_owner.Layout, fileGuid, _reportedGroup);
     }
 
     private void EndReport()

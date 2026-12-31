@@ -302,7 +302,10 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
         _referenceTime = options.ReferenceTime ??
             (ReferenceEquals(timeProvider, TimeProvider.System) ? ReferenceTimeValidation.Shared : new ReferenceTimeValidation(timeProvider));
         BackupTargets = new RepoBackupTargets(
-            this, timeProvider, options.BackupTargetWork ?? (options.BackupServices is null ? null : new BackupTargetWork(this, timeProvider)));
+            this,
+            timeProvider,
+            options.BackupTargetWork ?? (options.BackupServices is null ? null : new BackupTargetWork(this, timeProvider)),
+            options.BackupChainCheck ?? new BackupChainCheck());
     }
 
     /// <summary>
@@ -389,7 +392,7 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     /// <item>the gate of the backup targets (see <see cref="BackupTargetPass"/>), which both of them close and wait to be empty before they ask for this lock,
     /// a session start for every target and a call that sets the policy for the targets that it takes away;</item>
     /// <item>this lock: in write mode for those two, in read mode for a commit that removes, which holds nothing else when it enters;</item>
-    /// <item>the lock of a file (<see cref="FileLocks"/>), which only a commit takes in here, and which it only tries;</item>
+    /// <item>the lock of a file (<see cref="FileLocks"/>), which a commit takes in here, and a reclaim inside the gate, and which both only try;</item>
     /// <item>the short locks of the owner's state and of the journal, inside which nothing is waited for, and last the short lock of the backup targets, which
     /// is taken inside the one of the owner's state.</item>
     /// </list>

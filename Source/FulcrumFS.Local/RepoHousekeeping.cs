@@ -149,6 +149,11 @@ internal enum RepoHousekeepingStep
     DeletionsCarriedOut,
 
     /// <summary>
+    /// Under a backup policy, the group of a file could not be listed for the report, and is about to be looked at once more. Raised with the GUID of the file.
+    /// </summary>
+    ReportedGroupNotListed,
+
+    /// <summary>
     /// Under a backup policy, the report has everything that it is made from and can be read, and nothing has taken it yet.
     /// </summary>
     ReportCompleted,

@@ -7,8 +7,9 @@ namespace FulcrumFS;
 // yet, so the test writes what a run leaves: the change sets, the groups in the files directory and the retained directory, and the cursor.
 //
 // The base is what the groups were at the run 1, and the change sets follow it. The chain and what the repository knows of it can be put back to the base, so
-// that one history is applied again and again, with something going wrong in another place each time. The tests of the base itself have the work make it (see
-// SealBase and ClearBase).
+// that one history is applied again and again, with something going wrong in another place each time. For that reason nothing is reclaimed of the repository,
+// unless a test asks for it: a reclaim would take the change sets and the deleted groups away once they were applied. The tests of the base itself have the
+// work make it (see SealBase and ClearBase).
 internal sealed class BackupApplyTestHarness : IAsyncDisposable
 {
     public const string TargetId = "local";
@@ -54,6 +55,9 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
 
     // Whether the work does not get to know that its pass was cancelled, as in the moment before the token says so.
     public bool HasLateToken { get; set; }
+
+    // Whether the owners that are opened from here on destroy what the target has, as an application has it.
+    public bool IsReclaimed { get; set; }
 
     // On a fake target, or on one in a directory of its own.
     public static async Task<BackupApplyTestHarness> CreateAsync(bool isFileSystem = false)
@@ -342,7 +346,9 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
 
         var work = new LateWork { HasLateToken = HasLateToken };
         var services = new FileRepoBackupServices(BackupTargetProvider.Create((_, _) => new(Target)), null);
-        _owner = Repo.NewOwner(accessWait: AccessWait, backupServices: services, backupTargetWork: withDefaultWork ? null : work);
+        _owner = Repo.NewOwner(
+            accessWait: AccessWait, backupServices: services, backupTargetWork: withDefaultWork ? null : work,
+            backupChainCheck: IsReclaimed ? null : new BusyChains());
         work.Work = new BackupTargetWork(_owner, Repo.Time) { MaxBatchGroups = MaxBatchGroups, MaxBatchBytes = MaxBatchBytes };
 
         (await _owner.TryEnsureLockAsync(RepoOwnerTestHarness.Timeout)).Status.ShouldBe(RepoLockStatus.Held);
@@ -352,6 +358,7 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
     public void CompleteRun(long run, bool startsBase = false)
     {
         BackupKeyFile.Write(Layout.Backup.SequenceFile, new BackupSequenceFile(Reference(run)).GetContent());
+        Owner.BackupTargets.NoteSequenceFile(run);
         Owner.BackupTargets.NoteSealed(Reference(run));
 
         Owner.TryEnterRun(out var entry).ShouldBe(RepoRunEntry.Entered);
@@ -425,6 +432,15 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
 
         if (_host is not null)
             await _host.DisposeAsync();
+    }
+
+    // Has every reclaim end before it destroys anything, as one does that finds a chain in use.
+    public sealed class BusyChains : IBackupChainCheck
+    {
+        public Task CheckAsync(BackupTarget target, BackupTargetRequest request, BackupChainPosition expected, CancellationToken cancellationToken)
+        {
+            throw new BackupTargetException(BackupTargetErrorKind.LeaseHeld, "Another writer holds the chain.");
+        }
     }
 
     // The work needs the owner that it is given to.

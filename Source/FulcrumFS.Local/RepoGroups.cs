@@ -58,6 +58,27 @@ internal enum RepoGroupMove
 }
 
 /// <summary>
+/// What the move of a group out of the retained directory found (see <see cref="RepoGroups.MoveRetainedOut"/>).
+/// </summary>
+internal enum RepoRetainedMove
+{
+    /// <summary>
+    /// The group is out of the retained directory, whole, at the destination.
+    /// </summary>
+    Moved,
+
+    /// <summary>
+    /// There is no group for the file in the retained directory, and the retained directory itself is there.
+    /// </summary>
+    NotFound,
+
+    /// <summary>
+    /// The group is in the retained directory, as whole as it was, or nothing could be found out. It must not be taken for a group that is gone.
+    /// </summary>
+    NotMoved,
+}
+
+/// <summary>
 /// Where the listing for a copy found the group of a file (see <see cref="RepoGroups.ListForCopyLocked"/>).
 /// </summary>
 internal enum RepoGroupPlace
@@ -94,7 +115,8 @@ internal readonly record struct RepoGroupFile(string Name, long Length, DateTime
 
 /// <summary>
 /// The groups in the files directory of a format version 3 repository: how a reader finds one, what the whole-file delete marker does to it, and how a group
-/// leaves the files directory: when the journal rolls its transaction back, and when a run carries out its deletion.
+/// leaves the files directory: when the journal rolls its transaction back, and when a run carries out its deletion. And how a deleted group leaves the
+/// retained directory under a backup policy, once every target has it.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -111,8 +133,9 @@ internal readonly record struct RepoGroupFile(string Name, long Length, DateTime
 /// The marker is not flushed. Whoever writes it keeps the line that lists the file, and the removal is tried again at each run: after a power loss that
 /// drops the marker, the next run writes it again. Nothing is ever decided from a marker that is absent.</para>
 /// <para>
-/// This type takes no lock. <see cref="Remove"/>, <see cref="MoveOut"/> and <see cref="TryWriteDeletedMarker(Guid)"/> are called with the in-process lock of
-/// the file held, which is what orders them against an add and a variant operation on the same file. The readers take none.</para>
+/// This type takes no lock. <see cref="Remove"/>, <see cref="MoveOut"/>, <see cref="MoveRetainedOut"/> and <see cref="TryWriteDeletedMarker(Guid)"/> are called
+/// with the in-process lock of the file held, which is what orders them against an add, a variant operation and the listing for a backup of the same file. The
+/// readers take none.</para>
 /// </remarks>
 internal sealed class RepoGroups
 {
@@ -151,6 +174,12 @@ internal sealed class RepoGroups
     /// <see langword="null"/> in all production use.
     /// </summary>
     internal Action<Guid>? MovingHook { get; set; }
+
+    /// <summary>
+    /// Gets or sets the test hook that is called with the file's GUID before each attempt to move a group out of the retained directory into the working
+    /// directory, as <see cref="MovingHook"/> is for the files directory. <see langword="null"/> in all production use.
+    /// </summary>
+    internal Action<Guid>? MovingRetainedHook { get; set; }
 
     /// <summary>
     /// Returns what is there for a file, with two looks at the file system and no listing.
@@ -259,8 +288,9 @@ internal sealed class RepoGroups
     /// <param name="files">The list that every file of the group is added to with its length. Directories are left out, and so is the marker.</param>
     /// <remarks>
     /// Without the lock a variant operation can change the group while it is listed, so the caller goes by what no such operation changes: the place of the
-    /// group and its main file. The report of a run asks for those two, and only the run itself moves the group of a file that no transaction is adding
-    /// while a backup policy is attached.
+    /// group and its main file. The report of a run asks for those two. While a backup policy is attached, only the run itself moves the group of a file that no
+    /// transaction is adding out of the files directory; one that a reclaim takes out of the retained directory meanwhile was reported before and is with every
+    /// target, so it does not matter which of the two the run finds.
     /// </remarks>
     /// <exception cref="IOException">The group is there and could not be listed, or it was not found and the files directory or the retained directory is not
     /// there either, as when the volume has stopped answering: nothing is known of the group then, and it must not be taken for one that is gone.</exception>
@@ -348,15 +378,7 @@ internal sealed class RepoGroups
             if (!deleteMoved)
                 return JournalGroupRemoval.Removed;
 
-            try
-            {
-                destination.Path.Delete(recursive: true);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // What is left of it has no reservation once this returns, so the next clearing of the working directory removes it.
-            }
-
+            DeleteMoved(destination.Path);
             return JournalGroupRemoval.Removed;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -467,6 +489,77 @@ internal sealed class RepoGroups
         {
             // The group could not be looked at, or the files directory could not.
             return RepoGroupMove.Unreachable;
+        }
+    }
+
+    /// <summary>
+    /// MUST BE CALLED WITH THE FILE'S LOCK HELD. Moves the group of a deleted file out of the retained directory to a destination in the working directory by one
+    /// rename, and says what the rename found. So a group in the retained directory is always whole: a copy that a backup makes of it later never takes one of
+    /// which a part was destroyed for what the file was (the plan's 7.3).
+    /// </summary>
+    /// <param name="fileGuid">The <see cref="FileId.Guid"/> of the file.</param>
+    /// <param name="destination">The path that the group gets, which is reserved in the working directory. That directory is created if it is missing.</param>
+    /// <remarks>
+    /// The results are read as those of <see cref="MoveOut"/> are, but that no marker is written: no reader looks for a file here. It never throws for the file
+    /// system. Without a backup policy a run destroys a group where it is instead (see <see cref="RepoDeletions"/>).
+    /// </remarks>
+    public RepoRetainedMove MoveRetainedOut(Guid fileGuid, IAbsoluteDirectoryPath destination)
+    {
+        var group = _layout.GetRetainedGroupDirectory(fileGuid);
+
+        try
+        {
+            try
+            {
+                MovingRetainedHook?.Invoke(fileGuid);
+                var status = group.TryMoveToExclusive(destination).Status;
+
+                if (status is DirectoryMoveStatus.DestinationParentNotFound)
+                {
+                    destination.ParentDirectory!.Create();
+                    status = group.TryMoveToExclusive(destination).Status;
+                }
+
+                return status switch
+                {
+                    DirectoryMoveStatus.Moved => RepoRetainedMove.Moved,
+                    DirectoryMoveStatus.SourceNotFound => RepoRetainedMove.NotFound,
+                    DirectoryMoveStatus.SourceParentNotFound => NotFoundIfRetainedDirectoryIsThere(),
+                    _ => RepoRetainedMove.NotMoved,
+                };
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Not an outcome of a move, such as access that is denied. The look tells "not there" from "could not be looked at", which throws.
+                return group.State switch
+                {
+                    EntryState.ParentExists => RepoRetainedMove.NotFound,
+                    EntryState.ParentDoesNotExist => NotFoundIfRetainedDirectoryIsThere(),
+                    _ => RepoRetainedMove.NotMoved,
+                };
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return RepoRetainedMove.NotMoved;
+        }
+
+        // As for the files directory, below.
+        RepoRetainedMove NotFoundIfRetainedDirectoryIsThere() => _layout.RetainedDirectory.Exists ? RepoRetainedMove.NotFound : RepoRetainedMove.NotMoved;
+    }
+
+    /// <summary>
+    /// Deletes a group that was moved into the working directory, as far as it can be. What is left of it goes with the next clearing of that directory, which a
+    /// session start and every run make, once its name is not reserved any more.
+    /// </summary>
+    public static void DeleteMoved(IAbsoluteDirectoryPath moved)
+    {
+        try
+        {
+            moved.Delete(recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
         }
     }
 

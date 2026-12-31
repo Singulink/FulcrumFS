@@ -74,8 +74,14 @@ internal static class BackupPolicyTestSupport
         private readonly Lock _sync = new();
         private readonly List<(string TargetId, Guid RepositoryId)> _requests = [];
 
+        // What was backed up to a target is there when it is asked for again.
+        private readonly Dictionary<string, FakeBackupTarget> _targets = _known.ToDictionary(id => id, _ => new FakeBackupTarget(0));
+
         // What the provider does before it answers.
         public Func<string, CancellationToken, Task>? Inside { get; set; }
+
+        // A target that it does not know at the moment.
+        public Func<string, bool>? IsUnknown { get; set; }
 
         public List<(string TargetId, Guid RepositoryId)> Requests
         {
@@ -97,7 +103,7 @@ internal static class BackupPolicyTestSupport
             if (Inside is { } inside)
                 await inside(request.TargetId, cancellationToken);
 
-            return _known.Contains(request.TargetId) ? new FakeBackupTarget(0) : null;
+            return IsUnknown?.Invoke(request.TargetId) is not true ? _targets.GetValueOrDefault(request.TargetId) : null;
         }
     }
 }

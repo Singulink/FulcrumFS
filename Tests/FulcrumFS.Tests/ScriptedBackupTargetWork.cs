@@ -3,13 +3,15 @@ using FulcrumFS.Backup;
 namespace FulcrumFS;
 
 // The work on the backup targets as a test scripts it, for the tests of the workers: a pass that nothing was scripted for brings its target to the last change
-// set of the pass and does nothing on the target itself. It records every pass, and whether two were ever made for one target at the same time.
-internal sealed class ScriptedBackupTargetWork : IBackupTargetWork
+// set of the pass and does nothing on the target itself. It records every pass, and whether two were ever made for one target at the same time. For a reclaim
+// each chain is what its cursor says, unless the test says otherwise.
+internal sealed class ScriptedBackupTargetWork : IBackupTargetWork, IBackupChainCheck
 {
     private readonly Lock _sync = new();
     private readonly List<BackupTargetPass> _passes = [];
     private readonly List<(string TargetId, Guid ChainId)> _closings = [];
-    private readonly HashSet<string> _running = [];
+    private readonly List<string> _checks = [];
+    private HashSet<string> _running = [];
     private readonly Dictionary<string, Func<BackupTargetPass, Task>> _scripts = [];
     private readonly Dictionary<string, Queue<HeldPass>> _held = [];
 
@@ -19,7 +21,19 @@ internal sealed class ScriptedBackupTargetWork : IBackupTargetWork
     // What the closing of a chain does.
     public Func<string, CancellationToken, Task> Closing { get; set; } = (_, _) => Task.CompletedTask;
 
+    // What a reclaim finds when it looks at the chain of a target: a chain that does not match throws.
+    public Func<string, BackupChainPosition, CancellationToken, Task> ChainCheck { get; set; } = (_, _, _) => Task.CompletedTask;
+
     public bool HasOverlapped { get; private set; }
+
+    // The targets whose chain a reclaim has looked at, in order.
+    public List<string> Checks
+    {
+        get {
+            lock (_sync)
+                return [.. _checks];
+        }
+    }
 
     public List<(string TargetId, Guid ChainId)> Closings
     {
@@ -35,6 +49,14 @@ internal sealed class ScriptedBackupTargetWork : IBackupTargetWork
             lock (_sync)
                 return [.. _passes];
         }
+    }
+
+    // Notes that another instance has the repository from here on. What the one before it has begun may still return, and is not at the same time as anything of this
+    // one: its passes were cancelled, and get nothing done any more.
+    public void NoteNewInstance()
+    {
+        lock (_sync)
+            _running = [];
     }
 
     public List<BackupTargetPass> PassesOf(string targetId) => Passes.FindAll(p => p.TargetId == targetId);
@@ -59,6 +81,12 @@ internal sealed class ScriptedBackupTargetWork : IBackupTargetWork
             else
                 _scripts[targetId] = script;
         }
+    }
+
+    // Has no reclaim destroy anything, for a test that looks at the change sets which the targets have. Every reclaim finds a chain in use.
+    public void KeepEverything()
+    {
+        ChainCheck = (_, _, _) => throw new BackupTargetException(BackupTargetErrorKind.LeaseHeld, "Another writer holds the chain.");
     }
 
     // Has the next pass of the target that none is waiting for yet block until it is released.
@@ -104,12 +132,14 @@ internal sealed class ScriptedBackupTargetWork : IBackupTargetWork
     {
         HeldPass? held = null;
         Func<BackupTargetPass, Task>? script;
+        HashSet<string> running;
 
         lock (_sync)
         {
             _passes.Add(pass);
+            running = _running;
 
-            if (!_running.Add(pass.TargetId))
+            if (!running.Add(pass.TargetId))
                 HasOverlapped = true;
 
             if (_held.TryGetValue(pass.TargetId, out var queue))
@@ -128,13 +158,38 @@ internal sealed class ScriptedBackupTargetWork : IBackupTargetWork
         finally
         {
             lock (_sync)
-                _running.Remove(pass.TargetId);
+                running.Remove(pass.TargetId);
         }
     }
 
     public Task<long> GetHighestRunAsync(BackupTarget target, BackupTargetRequest request, CancellationToken cancellationToken)
     {
         return HighestRun(request.TargetId, cancellationToken);
+    }
+
+    // A check holds the writer of the chain, as a pass does.
+    public async Task CheckAsync(BackupTarget target, BackupTargetRequest request, BackupChainPosition expected, CancellationToken cancellationToken)
+    {
+        HashSet<string> running;
+
+        lock (_sync)
+        {
+            _checks.Add(request.TargetId);
+            running = _running;
+
+            if (!running.Add(request.TargetId))
+                HasOverlapped = true;
+        }
+
+        try
+        {
+            await ChainCheck(request.TargetId, expected, cancellationToken);
+        }
+        finally
+        {
+            lock (_sync)
+                running.Remove(request.TargetId);
+        }
     }
 
     public Task CloseChainAsync(BackupTarget target, BackupTargetRequest request, Guid chainId, CancellationToken cancellationToken)

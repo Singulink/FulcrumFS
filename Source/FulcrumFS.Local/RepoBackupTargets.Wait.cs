@@ -29,8 +29,8 @@ internal sealed partial class RepoBackupTargets
     /// <b>A wait never waits for a run,</b> only for passes. For each target that is behind it goes by one pass that reaches the run: the one that is under way,
     /// or one that it starts, and however that pass ends is the answer. A pass that does not reach the run is waited for and does not count, and neither does one
     /// that was cancelled. A target for which no pass can reach the run is not waited for: no run that high has completed its steps in this session, the target
-    /// has no chain yet, or there is nothing that provides it. Nor is one whose cancelled pass has not returned within the access wait: no pass can start
-    /// before it does, and its call to the target may hang for ever.</para>
+    /// has no chain yet, or there is nothing that provides it. Nor is one whose cancelled pass has not returned within the access wait, or the look of a reclaim
+    /// at its chain: no pass can start before that call to the target does, and it may hang for ever.</para>
     /// <para>
     /// <b>A pass can wait for a run,</b> which one that makes a base does. So the call must not be made from inside a callback of a run (see
     /// <see cref="RepoOwner.WaitForTargetsAsync"/>).</para>
@@ -94,13 +94,13 @@ internal sealed partial class RepoBackupTargets
             }
             catch (TimeoutException)
             {
-                // A cancelled pass has not returned in time: looked at again.
+                // A call has not returned in time: looked at again.
             }
         }
     }
 
     // Whether a wait goes on for a target. Starts the pass that it needs, if there is none and one can start. The longest time after which to look again is
-    // shortened to what is left for a cancelled pass to return.
+    // shortened to what is left for a call to return.
     private bool HasToWaitLocked(Worker worker, long through, Dictionary<Worker, BackupTargetPass> passes, ref TimeSpan longest)
     {
         if (worker.IsUpTo(through))
@@ -118,11 +118,14 @@ internal sealed partial class RepoBackupTargets
             if (!CanWorkLocked || _completed is not { } completed || completed.Run < through || (pass is null && worker.Position.HasNoChain))
                 return false;
 
-            if (!worker.CanStart)
+            if (!CanStartLocked(worker))
             {
-                if (worker.Slot.Pass is { IsRevoked: true } cancelled)
+                // The call that has to return first: that of a pass which was cancelled, or the look of a reclaim at the chain.
+                long? since = worker.Slot.Pass is { IsRevoked: true } cancelled ? cancelled.RevokedTimestamp : worker.Slot.Check?.BeganTimestamp;
+
+                if (since is { } timestamp)
                 {
-                    var left = AccessWait - _time.GetElapsedTime(cancelled.RevokedTimestamp);
+                    var left = AccessWait - _time.GetElapsedTime(timestamp);
 
                     if (left <= TimeSpan.Zero)
                         return false;
@@ -158,12 +161,15 @@ internal sealed partial class RepoBackupTargets
         };
     }
 
-    // What the last work failed with, unless a run has found since that nothing can be started for the target, because a call that was cancelled has not
-    // returned. A stop is said before that: it holds the gate, whatever becomes of the call.
+    // What the last work failed with, unless a run has found since that nothing can be started for the target, because a call that was cancelled, or
+    // the look of a reclaim at the chain, has not returned. A stop is said before that: it holds the gate, whatever becomes of the call.
     private Exception? GetFailureLocked(Worker worker)
     {
         if (worker.IsStopped || worker.IsHeld || _completed is null)
             return worker.Failure;
+
+        if (IsCheckOverdue(worker.Slot))
+            return CreateNotReturned(worker, worker.Failure);
 
         bool isBlocked = worker.Slot.Pass is { IsRevoked: true } ||
             (worker.Position.HasNoChain && worker.Slot.Question is { IsOver: true });
@@ -179,7 +185,11 @@ internal sealed partial class RepoBackupTargets
 
     private BackupTargetState GetStateLocked(Worker worker)
     {
-        if (worker.Slot.Pass is { IsRevoked: false })
+        // A pass that waits for a reclaim to look at the chain has been asked for and starts by itself, unless that look does not come to an end.
+        bool isWaiting = worker is { IsPassPending: true, Slot.Pass: null } && (worker.Slot.Check is not null || IsCheckWantedLocked(worker)) &&
+            !IsCheckOverdue(worker.Slot);
+
+        if (isWaiting || worker.Slot.Pass is { IsRevoked: false })
             return worker.Position.Cursor is null && worker.Position.Problem is null ? BackupTargetState.BaseRunning : BackupTargetState.ApplyRunning;
 
         switch (worker.LastEnd)

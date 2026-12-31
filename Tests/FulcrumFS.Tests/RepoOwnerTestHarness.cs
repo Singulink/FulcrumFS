@@ -66,11 +66,14 @@ internal sealed class RepoOwnerTestHarness
     //
     // A repository of format version 1 or 2 is upgraded only by an owner that the test allows to. With manual timers, what the owner waits for by its clock
     // runs out when the test moves the clock, and only then.
+    //
+    // Work on the targets that a test scripts also says what a reclaim finds of their chains, if it can.
     public RepoOwner NewOwner(
         IAbsoluteDirectoryPath? baseDirectory = null, TimeSpan? accessWait = null, TimeSpan? sessionStartCleanupWait = null,
         TimeSpan? takeRetryDelay = null, long minimumFreeSpace = 0, JournalEngineOptions? journal = null, DeletedFileRemoval? removalRule = null,
         IIndeterminateFileResolver? resolver = null, HousekeepingSchedule? schedule = null, bool allowUpgrade = false,
-        FileRepoBackupServices? backupServices = null, IBackupTargetWork? backupTargetWork = null, bool hasManualTimers = false)
+        FileRepoBackupServices? backupServices = null, IBackupTargetWork? backupTargetWork = null, bool hasManualTimers = false,
+        IBackupChainCheck? backupChainCheck = null)
     {
         var options = new RepoOwnerOptions
         {
@@ -88,6 +91,7 @@ internal sealed class RepoOwnerTestHarness
             BackupServices = backupServices,
             BackupTargetWork = backupTargetWork,
             ReferenceTime = ReferenceTime,
+            BackupChainCheck = backupChainCheck ?? backupTargetWork as IBackupChainCheck,
         };
 
         return new RepoOwner(baseDirectory ?? BaseDirectory, hasManualTimers ? Time.ManualTimers : Time, options);

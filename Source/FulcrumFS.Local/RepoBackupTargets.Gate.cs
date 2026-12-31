@@ -100,7 +100,10 @@ internal sealed partial class RepoBackupTargets
             worker.Position = move(worker.Position);
 
             if (isCursor)
+            {
                 worker.LastAppliedAt = _time.GetUtcNow();
+                _isReclaimDue = true;
+            }
         }
     }
 
@@ -130,7 +133,7 @@ internal sealed partial class RepoBackupTargets
     // The worker of the target that a pass is made for, or null if the policy has dropped the target since.
     private Worker? FindLocked(BackupTargetPass pass) => _workers.Find(w => ReferenceEquals(w.Slot.Pass, pass) && w.Target == pass.Target);
 
-    // Waits until no pass that was cancelled or has ended is inside the gate. One that goes on is not waited for.
+    // Waits until no pass that was cancelled or has ended is inside the gate, and no cancelled reclaim. One that goes on is not waited for.
     private async Task WaitUntilOutsideAsync(Func<BackupTargetPass, bool> isWaitedFor, CancellationToken cancellationToken)
     {
         while (true)
@@ -139,8 +142,10 @@ internal sealed partial class RepoBackupTargets
 
             lock (_sync)
             {
-                if (!_passesInside.Any(p => p.IsRevoked && isWaitedFor(p)))
+                if (!_passesInside.Any(p => p.IsRevoked && isWaitedFor(p)) && _reclaim is not { IsRevoked: true, EntriesHeld: > 0 })
+                {
                     return;
+                }
 
                 changed = GetChangedLocked();
             }

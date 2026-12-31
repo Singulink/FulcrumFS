@@ -131,6 +131,7 @@ public sealed class RepoHousekeepingCrashTests
         RepoHousekeepingStep.LostFileTesting or
         RepoHousekeepingStep.LostFilesTested or
         RepoHousekeepingStep.StagedAwaited or
+        RepoHousekeepingStep.ReportedGroupNotListed or
         RepoHousekeepingStep.ReportCompleted or
         RepoHousekeepingStep.ChangeSetWriting or
         RepoHousekeepingStep.ChangeSetWritten or

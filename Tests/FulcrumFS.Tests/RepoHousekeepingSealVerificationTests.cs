@@ -235,6 +235,7 @@ public sealed class RepoHousekeepingSealVerificationTests
     {
         RepoOwnerTestHarness.RequireWindows("A reader keeps a file from being replaced");
         await using var h = await BackupTargetWorkTestHarness.OpenAsync("local");
+        h.Work.KeepEverything();
         var run = Over(h.Repo, h.Owner, _shortWait);
         var changeSets = new SealedChangeSets(h.Repo.Layout);
         await run.Run.RunAsync();

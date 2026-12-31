@@ -447,9 +447,13 @@ public sealed class RepoReportFailureTests
             if (hasPolicy)
                 owners.AttachPolicyOnDisk(BackupPolicyTestSupport.NewPolicy("local"));
 
+            // The tests look at the change sets, which a reclaim would take away once the target has them.
+            var work = new ScriptedBackupTargetWork();
+            work.KeepEverything();
+
             var owner = owners.NewOwner(
                 schedule: HousekeepingSchedule.Every(Interval), backupServices: new BackupPolicyTestSupport.RecordingProvider().ToServices(),
-                backupTargetWork: new ScriptedBackupTargetWork());
+                backupTargetWork: work);
 
             var options = new RepoHousekeepingOptions
             {

@@ -390,6 +390,8 @@ internal sealed partial class RepoHousekeeping
                 if (reportedRun is 0)
                     return;
 
+                // Its change set may be gone, and then nothing but this line leads a reclaim to the group.
+                _reportedRetained.Add(new ReportedDeletion(fileGuid, reportedRun));
                 break;
 
             case RepoDeletionOutcome.Busy:

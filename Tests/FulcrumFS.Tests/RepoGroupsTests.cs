@@ -759,6 +759,74 @@ public sealed class RepoGroupsTests
         }
     }
 
+    // Out of the retained directory
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void MoveRetainedOut_TakesTheGroupAwayWhole_AndLeavesTheFilesDirectoryAlone(bool isTempMissing)
+    {
+        var (h, groups) = Create();
+        var temp = new RepoTempDirectory(h.Layout.TempDirectory);
+        var file = Retain(h);
+        RepoOwnerTestHarness.CreateGroup(h.Layout, file);
+
+        if (isTempMissing)
+            h.Layout.TempDirectory.Delete(recursive: true);
+
+        using var destination = temp.Reserve(file);
+        groups.MoveRetainedOut(file, destination.Path).ShouldBe(RepoRetainedMove.Moved);
+        h.Layout.GetRetainedGroupDirectory(file).Exists.ShouldBeFalse();
+        destination.Path.CombineFile("$main.txt").Exists.ShouldBeTrue();
+        (h.HasGroup(file), RepoLayout.GetDeletedMarker(h.Layout.GetGroupDirectory(file)).Exists).ShouldBe((true, false));
+
+        // A second time there is nothing.
+        using var other = temp.Reserve(file);
+        groups.MoveRetainedOut(file, other.Path).ShouldBe(RepoRetainedMove.NotFound);
+
+        RepoGroups.DeleteMoved(destination.Path);
+        destination.Path.Exists.ShouldBeFalse();
+        RepoGroups.DeleteMoved(destination.Path);
+    }
+
+    [TestMethod]
+    public void MoveRetainedOut_WhereNothingCanBeSaidOfTheGroup_DoesNotTakeItForGone()
+    {
+        var (h, groups) = Create();
+        var temp = new RepoTempDirectory(h.Layout.TempDirectory);
+        var file = Retain(h);
+        var never = FileId.CreateSequential().Guid;
+        using var destination = temp.Reserve(file);
+        groups.MoveRetainedOut(never, destination.Path).ShouldBe(RepoRetainedMove.NotFound);
+
+        // A volume that has stopped answering reports every directory as missing.
+        var away = h.Root.CombineDirectory("away", PathOptions.None);
+        h.Layout.RetainedDirectory.MoveTo(away);
+        groups.MoveRetainedOut(file, destination.Path).ShouldBe(RepoRetainedMove.NotMoved);
+        groups.MoveRetainedOut(never, destination.Path).ShouldBe(RepoRetainedMove.NotMoved);
+        away.MoveTo(h.Layout.RetainedDirectory);
+
+        using (JournalTestSupport.DenyAccess(h.Layout.GetRetainedGroupDirectory(file).ParentDirectory!))
+            groups.MoveRetainedOut(file, destination.Path).ShouldBe(RepoRetainedMove.NotMoved);
+
+        groups.MovingRetainedHook = _ => throw new IOException("Something holds a file of the group open.");
+        groups.MoveRetainedOut(file, destination.Path).ShouldBe(RepoRetainedMove.NotMoved);
+        groups.MoveRetainedOut(never, destination.Path).ShouldBe(RepoRetainedMove.NotFound);
+
+        groups.MovingRetainedHook = null;
+        groups.MoveRetainedOut(file, destination.Path).ShouldBe(RepoRetainedMove.Moved);
+    }
+
+    private static Guid Retain(RepoOwnerTestHarness h)
+    {
+        var file = h.CreateExistingFile();
+        var retained = h.Layout.GetRetainedGroupDirectory(file);
+        retained.ParentDirectory!.Create();
+        h.Layout.GetGroupDirectory(file).MoveTo(retained);
+
+        return file;
+    }
+
     private static (RepoOwnerTestHarness Harness, RepoGroups Groups) Create()
     {
         var h = new RepoOwnerTestHarness();

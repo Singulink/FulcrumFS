@@ -49,6 +49,7 @@ public sealed class ReviewBaseModelTests
         totals.Spans.ShouldBeGreaterThan(made);
         totals.MovesWithoutSeal.ShouldBeGreaterThan(made / 2);
         totals.ChainsBeforeTheCursor.ShouldBeGreaterThan(made / 4);
+        totals.Reclaimed.ShouldBeGreaterThan(made);
     }
 
     private sealed record Totals
@@ -83,13 +84,15 @@ public sealed class ReviewBaseModelTests
 
         public long Orphans { get; set; }
 
+        public int Reclaimed { get; set; }
+
         public override string ToString()
         {
             return $"{Operations} operations, {DuringAPass} of them inside a pass; {Runs} runs, {FailedRuns} of them failed at a step, and " +
                 $"{MovesWithoutSeal} after a move and before the seal; {Faults} faults of the target; " +
                 $"{SessionEnds} sessions ended inside a call and {Restarts} between passes; {Bases} chains; {Checks} states checked, " +
                 $"{ChainsBeforeTheCursor} of them with a complete chain and no cursor; {Spans} spans and {Files} files in them, " +
-                $"{TotalsOfABase} byte totals of a base; {Orphans} files restored as " +
+                $"{TotalsOfABase} byte totals of a base; {Reclaimed} deleted groups reclaimed; {Orphans} files restored as " +
                 "settled that nothing references (the plan's exception).";
         }
     }
@@ -148,6 +151,7 @@ public sealed class ReviewBaseModelTests
         private readonly List<Tx> _transactions = [];
         private readonly SortedDictionary<long, (long Note, long Cut)> _runs = [];
         private readonly HashSet<BackupChainAddress> _chains = [];
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _wronglyReclaimed = new();
 
         private RepoHousekeepingTestHarness _housekeeping = null!;
         private RepoVariants _variants = null!;
@@ -249,6 +253,19 @@ public sealed class ReviewBaseModelTests
             _housekeeping = RepoHousekeepingTestHarness.Over(_owners, owner);
             _variants = new RepoVariants(owner);
 
+            // The deleted groups that the target has are destroyed, as in an application, and none while a base is still to be completed, which can need it. That no
+            // file is missing for it is what the restores say.
+            owner.BackupTargets.ReclaimHook = (step, file) =>
+            {
+                if (step is not BackupReclaimStep.GroupMoved)
+                    return;
+
+                totals.Reclaimed++;
+
+                if (!HasCursor)
+                    _wronglyReclaimed.Enqueue($"{file} was destroyed while the target had no cursor");
+            };
+
             owner.Journal.StepHook = (step, _) =>
             {
                 if (step is JournalStep.StagedNoted)
@@ -332,14 +349,19 @@ public sealed class ReviewBaseModelTests
             await Owner.EnsureLockAsync();
         }
 
-        // A pass that was cancelled is over to the status at once, while the call that ended its session may still be starting the next one.
+        // A pass that was cancelled is over to the status at once, while the call that ended its session may still be starting the next one. A reclaim is waited for as
+        // well. The next pass waits for its look at the chain, and where the clock of the model jumps meanwhile, that look seems to have lasted for as long, so
+        // the target is said to be behind and not to be at work.
         private async Task WaitForPassAsync()
         {
-            await RepoOwnerTestHarness.WaitUntilAsync(
-                () => !_isBusy && Status.State is not (BackupTargetState.BaseRunning or BackupTargetState.ApplyRunning), RepoOwnerTestHarness.LongTimeout);
+            await RepoOwnerTestHarness.WaitUntilAsync(() => IsQuiet() && !Owner.BackupTargets.IsReclaiming && IsQuiet(), RepoOwnerTestHarness.LongTimeout);
+            _wronglyReclaimed.ShouldBeEmpty();
 
             // Nothing here comes from another history, so nothing may stop the target.
             Status.State.ShouldNotBe(BackupTargetState.Stopped, $"{Status.Failure}");
+
+            bool IsQuiet() => !_isBusy && !Owner.BackupTargets.IsCheckingChain &&
+                Status.State is not (BackupTargetState.BaseRunning or BackupTargetState.ApplyRunning);
         }
 
         private bool IsReferenced(Guid file) => _rows.TryGetValue(file, out var row) && row is { From: not null, Until: null };
@@ -571,6 +593,10 @@ public sealed class ReviewBaseModelTests
 
         private async Task CallAsync(FakeBackupCall call)
         {
+            // The look of a reclaim at the chain, which comes in a flow of its own, beside that of the test.
+            if (Owner.BackupTargets.IsCheckingChain)
+                return;
+
             if (Address is { } address)
                 _chains.Add(address);
 

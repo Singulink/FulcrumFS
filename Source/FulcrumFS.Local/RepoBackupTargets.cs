@@ -3,7 +3,7 @@ namespace FulcrumFS;
 /// <summary>
 /// The workers of the targets of the backup policy (the plan's 7.1 step 8, 7.8 and 9.3): what each target is asked to do and when, how far each one is, the gate
 /// through which their work changes the repository, their status, and the waits for them. The owner has one (see <see cref="RepoOwner.BackupTargets"/>), and
-/// <see cref="IBackupTargetWork"/> does what is done on a target.
+/// <see cref="IBackupTargetWork"/> does what is done on a target. It also destroys what every target has (see <c>MakeReclaimAsync</c>).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -27,6 +27,10 @@ namespace FulcrumFS;
 /// <b>Calls of the host.</b> The provider and the targets are called with no lock held, inside no run and outside the gate. A wait for the targets that is made from
 /// inside such a call would wait for itself, and is refused (<see cref="IsInsideTargetCall"/>). A dispose, an operation, a run and a change of the policy that are
 /// made from there are not: none of them waits for a pass.</para>
+/// <para>
+/// <b>The reclaim</b> is made beside the passes. It looks at the chain of each target between two passes for that target, so the next one waits for that look to
+/// return, as for a pass that was cancelled. The end of a session and a change of the policy cancel it, and wait for no more than what it has inside the gate.
+/// </para>
 /// <para>
 /// <b>The lock</b> of this class is a leaf like the short locks of the owner, one of which may be held when it is taken. It is held for a few instructions, never
 /// across I/O, a wait or a call out. <see cref="RepoOwner.PolicyLock"/> states the order of the locks, the gate among them.</para>
@@ -71,11 +75,13 @@ internal sealed partial class RepoBackupTargets
     /// <param name="timeProvider">The clock of the instance.</param>
     /// <param name="work">What does the work on the targets, or <see langword="null"/> if there is nothing that does: no pass is made then, and no target is
     /// asked for anything.</param>
-    public RepoBackupTargets(RepoOwner owner, TimeProvider timeProvider, IBackupTargetWork? work)
+    /// <param name="chainCheck">What looks at the chains before anything is destroyed.</param>
+    public RepoBackupTargets(RepoOwner owner, TimeProvider timeProvider, IBackupTargetWork? work, IBackupChainCheck chainCheck)
     {
         _owner = owner;
         _time = timeProvider;
         _work = work;
+        _chainCheck = chainCheck;
     }
 
     /// <summary>
@@ -91,8 +97,9 @@ internal sealed partial class RepoBackupTargets
 
     /// <summary>
     /// Gets a value indicating whether a run should make its step 8 although it has consumed nothing: a target is behind, its base is under way, its last pass
-    /// did not succeed, it may lack the values of the policy, or a chain is left to be closed, which stays a reason for as long as it cannot be. A target that
-    /// has no chain is not a reason: a run that starts its base seals (see <see cref="AskHighestRunsAsync"/>).
+    /// did not succeed, it may lack the values of the policy, or a chain is left to be closed, which stays a reason for as long as it cannot be; or every target
+    /// has something that is still to be reclaimed. A target that has no chain is not a reason: a run that starts its base seals (see
+    /// <see cref="AskHighestRunsAsync"/>).
     /// </summary>
     public bool IsWorkDue
     {
@@ -105,13 +112,17 @@ internal sealed partial class RepoBackupTargets
     /// <summary>
     /// Gets a value indicating whether a scheduled run should follow within an interval on account of the targets: there is work that a run starts (see
     /// <see cref="IsWorkDue"/>), or a target has no chain yet, because it did not answer or because the pass that starts its base has not got that far. One
-    /// that was refused for the number that it holds is no reason: it is asked again by the runs that are made for something else.
+    /// that was refused for the number that it holds is no reason: it is asked again by the runs that are made for something else. A reclaim that is under way is
+    /// one as well: the run that has started it does not learn how it ends, and it can leave what the next run is to try again.
     /// </summary>
     public bool IsRunDue
     {
         get {
             lock (_sync)
-                return IsWorkDueLocked || (CanWorkLocked && _workers.Any(w => w.Position.HasNoChain && !w.IsNumberRefused));
+            {
+                return IsWorkDueLocked || _reclaim is { IsRevoked: false } ||
+                    (CanWorkLocked && _workers.Any(w => w.Position.HasNoChain && !w.IsNumberRefused));
+            }
         }
     }
 
@@ -125,7 +136,8 @@ internal sealed partial class RepoBackupTargets
 
     private bool CanWorkLocked => _session is not null && _work is not null && _owner.BackupServices is not null;
 
-    private bool IsWorkDueLocked => CanWorkLocked && (_chainsToClose.Count > 0 || _workers.Exists(w => w.IsWorkDue(_newestSealed)));
+    private bool IsWorkDueLocked => CanWorkLocked &&
+        (_chainsToClose.Count > 0 || IsReclaimDueLocked || _workers.Exists(w => w.IsWorkDue(_newestSealed)));
 
     // The life of a session
 
@@ -167,7 +179,7 @@ internal sealed partial class RepoBackupTargets
     }
 
     /// <summary>
-    /// Returns once no pass of a session that has ended is inside the gate. A session start waits with this without a bound, as it waits for a run, and a dispose for
+    /// Returns once no pass and no reclaim of a session that has ended is inside the gate. A session start waits with this without a bound, as it waits for a run, and a dispose for
     /// no longer than the access wait.
     /// </summary>
     public Task WaitUntilGateIsEmptyAsync(CancellationToken cancellationToken) => WaitUntilOutsideAsync(_ => true, cancellationToken);
@@ -177,6 +189,7 @@ internal sealed partial class RepoBackupTargets
         _session?.Cancel();
         _session = null;
         _completed = null;
+        RevokeReclaimLocked();
 
         foreach (var slot in _slots.Values)
         {
@@ -251,6 +264,16 @@ internal sealed partial class RepoBackupTargets
             _policy = policy;
             _workers = [];
 
+            // The gate may be another one now, whose chains no reclaim has looked at. What a session start loads was left by whoever had the repository before.
+            RevokeReclaimLocked();
+            _isReclaimDue = true;
+
+            if (policy is null)
+            {
+                _changeSetsSeen.Clear();
+                (_reportedRetained, _reclaimFailure, _chainInUseSince) = ([], null, null);
+            }
+
             foreach (var target in policy?.Targets ?? [])
             {
                 var worker = before.Find(w => w.Target == target);
@@ -273,7 +296,13 @@ internal sealed partial class RepoBackupTargets
             }
 
             if (loaded is not null)
+            {
                 _newestSealed = loaded.NewestSealedRun;
+
+                // Of a session that has ended. The first run of this one reads the carry, and notes the reported deletions again.
+                _changeSetsSeen.Clear();
+                _reportedRetained = [];
+            }
 
             NotifyLocked();
         }
@@ -303,6 +332,7 @@ internal sealed partial class RepoBackupTargets
         lock (_sync)
         {
             workers.AddRange(_workers.Where(w => targetIds.Contains(w.Target.Id)));
+            RevokeReclaimLocked();
 
             foreach (var worker in workers)
             {
@@ -343,6 +373,7 @@ internal sealed partial class RepoBackupTargets
                 StartPendingLocked(worker);
             }
 
+            TryStartReclaimLocked();
             NotifyLocked();
         }
     }
@@ -361,12 +392,16 @@ internal sealed partial class RepoBackupTargets
     public void NoteSealed(ChangeSetReference changeSet)
     {
         lock (_sync)
+        {
             _newestSealed = Math.Max(_newestSealed, changeSet.Run);
+            _changeSetsSeen.Add(changeSet.Run);
+        }
     }
 
     /// <summary>
-    /// Makes step 8 of a run: starts a pass for every target that has something to do or whose base the run starts, unless one is under way, and tries to close
-    /// the chains that are still to be closed. It waits for nothing. <see cref="RepoOwner.StartTargetWork"/> says how a run calls it.
+    /// Makes step 8 of a run: starts a pass for every target that has something to do or whose base the run starts, unless one is under way, tries to close the
+    /// chains that are still to be closed, and starts a reclaim if one is due and no pass is started, whose end would do that. It waits for nothing.
+    /// <see cref="RepoOwner.StartTargetWork"/> says how a run calls it.
     /// </summary>
     /// <param name="newest">The newest change set that is sealed, which is the run's own if it sealed one.</param>
     /// <param name="basesStarted">The targets whose base the run starts, for each of which it knew the highest number (see <see cref="AskHighestRunsAsync"/>).
@@ -379,7 +414,10 @@ internal sealed partial class RepoBackupTargets
                 return;
 
             _completed = newest;
+            _workStarts++;
             _newestSealed = Math.Max(_newestSealed, newest.Run);
+
+            bool startsPass = false;
 
             foreach (var worker in _workers)
             {
@@ -388,12 +426,21 @@ internal sealed partial class RepoBackupTargets
                 // Each target by itself: what one lacks, or a chain that cannot be closed, costs no other a request.
                 if (startsBase || worker.IsWorkDue(_newestSealed))
                 {
-                    if (worker.CanStart)
+                    if (CanStartLocked(worker))
+                    {
                         StartLocked(worker, startsBase);
-                    else if (worker.IsHeld || worker.Slot.Pass is { IsRevoked: true })
+                        startsPass = true;
+                    }
+                    else if (worker.IsHeld || worker.Slot.Pass is null or { IsRevoked: true })
+                    {
                         worker.IsPassPending = true;
+                    }
                 }
             }
+
+            // A pass that ends starts the reclaim, which then goes by what the pass has brought. Where no target has anything to do, no pass does.
+            if (!startsPass)
+                TryStartReclaimLocked();
 
             if (_chainsToClose.Exists(c => c.Attempt is null))
             {
@@ -405,7 +452,7 @@ internal sealed partial class RepoBackupTargets
         }
     }
 
-    // MUST BE CALLED WITHIN THE LOCK, where the worker can start (see Worker.CanStart) and a run has completed its steps.
+    // MUST BE CALLED WITHIN THE LOCK, where the worker can start (see CanStartLocked) and a run has completed its steps.
     private void StartLocked(Worker worker, bool startsBase)
     {
         var pass = new BackupTargetPass(this, worker.Target, _policy!, _completed!.Value, startsBase, worker.Position.Cursor is not null);
@@ -418,7 +465,7 @@ internal sealed partial class RepoBackupTargets
 
     private void StartPendingLocked(Worker worker)
     {
-        if (worker.IsPassPending && CanWorkLocked && _completed is not null && worker.CanStart && !worker.Position.HasNoChain && _workers.Contains(worker))
+        if (worker.IsPassPending && CanWorkLocked && _completed is not null && CanStartLocked(worker) && !worker.Position.HasNoChain && _workers.Contains(worker))
             StartLocked(worker, startsBase: false);
     }
 
@@ -454,9 +501,6 @@ internal sealed partial class RepoBackupTargets
                 .ConfigureAwait(false);
 
             end = isProvided ? PassEnd.Completed : PassEnd.NotProvided;
-
-            // SEAM (the plan's 9.3, slice P8): the reclaim, here, once the work on the target has given its writer up. It reads ReadGate and destroys inside
-            // entries of the gate of this pass.
         }
         catch (BackupTargetStoppedException ex)
         {
@@ -501,12 +545,17 @@ internal sealed partial class RepoBackupTargets
                 }
             }
 
+            // A pass that has completed has found the chain in order. After any other, a reclaim that has looked at the chain before looks again.
+            if (pass.IsRevoked || end is not PassEnd.Completed)
+                _reclaim?.CheckedAt.Remove(worker);
+
             pass.End();
 
             // The target may have another worker by now, which waited for this pass to return.
             if (_workers.Find(w => w.Slot == slot) is { } current)
                 StartPendingLocked(current);
 
+            TryStartReclaimLocked();
             NotifyLocked();
         }
     }
@@ -651,7 +700,13 @@ internal sealed partial class RepoBackupTargets
         public BackupTargetPass? Pass { get; set; }
 
         public Question? Question { get; set; }
+
+        // The look of a reclaim at the chain of the target, which holds the writer of the chain until that call has returned; or null.
+        public ChainCheck? Check { get; set; }
     }
+
+    // One look at a chain, and when it began by the monotonic clock.
+    internal sealed record ChainCheck(long BeganTimestamp);
 
     // One target of the policy.
     internal sealed class Worker(BackupPolicyTarget target, Slot slot)
@@ -702,7 +757,7 @@ internal sealed partial class RepoBackupTargets
         // was under way may have looked at the chain before.
         public bool IsStopped => LastEnd is PassEnd.Stopped;
 
-        public bool CanStart => !IsHeld && Slot.Pass is null;
+        public bool CanStart => !IsHeld && Slot.Check is null && Slot.Pass is null;
 
         public bool NeedsBase => Position.HasNoChain && CanStart;
 

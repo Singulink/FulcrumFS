@@ -41,6 +41,11 @@ public sealed class FileRepoBackupBaseTests
         await WaitAsync(repo, 2);
         await ShouldRestoreAsync(repo, host.GetTarget(), kept, changed, added);
 
+        // The repository has kept the deleted file for the target alone.
+        await WaitForTheReclaimAsync(repo);
+        repo.Owner.Layout.GetRetainedGroupDirectory(deletedAfter.Guid).Exists.ShouldBeFalse();
+        repo.Owner.Layout.GetRetainedGroupDirectory(deletedBefore.Guid).Exists.ShouldBeFalse();
+
         // The chain as a repository of its own has the files with their content, and the deleted one as well, which a restore to an earlier point can want.
         var chain = (await FileRepoBackup.ListChainsAsync(host.GetTarget(), cancellationToken: Token).ToListAsync(Token)).ShouldHaveSingleItem();
         (chain.AsOfRun, chain.FirstRestorableRun).ShouldBe((2, 2));
@@ -88,12 +93,15 @@ public sealed class FileRepoBackupBaseTests
 
         // The first target holds the gate: it has no copy of the deleted file yet.
         repo.Owner.BackupTargets.ReadGate().DestroyableThrough.ShouldBeNull();
+        repo.Owner.BackupTargets.IsReclaiming.ShouldBeFalse();
         repo.Owner.Layout.GetRetainedGroupDirectory(deleted.Guid).Exists.ShouldBeTrue();
 
         goesOn.SetResult();
         await WaitAsync(repo, 2);
         await ShouldRestoreAsync(repo, slow, first);
         repo.Owner.BackupTargets.ReadGate().DestroyableThrough.ShouldNotBeNull().Run.ShouldBe(2);
+        await WaitForTheReclaimAsync(repo);
+        repo.Owner.Layout.GetRetainedGroupDirectory(deleted.Guid).Exists.ShouldBeFalse();
     }
 
     // A target that answers and on which no base can be made costs one change set, and not one for each run: what fails, fails after the base file was written.
@@ -140,7 +148,9 @@ public sealed class FileRepoBackupBaseTests
         (await repo.RunHousekeepingAsync(Token)).SealedRun.ShouldBeNull();
         await WaitAsync(repo, 1);
         await ShouldRestoreAsync(repo, target, file);
-        changeSets.All.Count.ShouldBe(1);
+        changeSets.InSequenceFile.ShouldNotBeNull().Run.ShouldBe(1);
+        await WaitForTheReclaimAsync(repo);
+        changeSets.All.ShouldBeEmpty();
     }
 
     private static FileRepo NewRepo(RepoOwnerTestHarness owners, Func<BackupTargetRequest, CancellationToken, BackupTarget> getTarget)
@@ -169,6 +179,15 @@ public sealed class FileRepoBackupBaseTests
     {
         foreach (var status in await repo.WaitForTargetsAsync(run, targetId, Token))
             status.AppliedThroughRun.ShouldBe(run, $"{status.TargetId}: {status.State} {status.Failure}");
+    }
+
+    // The end of the last pass starts it, which can be a moment after the target has the run.
+    private static Task WaitForTheReclaimAsync(FileRepo repo)
+    {
+        var targets = repo.Owner.BackupTargets;
+
+        return RepoOwnerTestHarness.WaitUntilAsync(
+            () => targets.GetStatuses().All(s => s.State is BackupTargetState.UpToDate) && !targets.IsReclaiming && !targets.IsCheckingChain);
     }
 
     // A restore to now gives back the files and nothing else.

@@ -390,6 +390,7 @@ internal sealed partial class RepoHousekeeping
         result.HasBackupPolicy = result.Steps is { HasBackupPolicy: true } || _owner.HasBackupPolicy;
 
         result.Targets = _owner.BackupTargets.GetStatuses();
+        (result.FilesReclaimed, result.ReclaimFailure) = _owner.BackupTargets.TakeReclaimed();
 
         result.ConsecutiveFailures = result.Outcome switch
         {

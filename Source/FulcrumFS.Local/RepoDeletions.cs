@@ -76,7 +76,12 @@ internal enum RepoDeletionOutcome
 /// <para>
 /// A group leaves the files directory by one rename of its directory into the retained directory, never by deleting its files in place, so it is never
 /// half removed. Without a backup policy a moved group is destroyed straight away, and a deletion is done only once its group is gone. With one, the
-/// group stays in the retained directory until every target holds it.</para>
+/// group stays in the retained directory until every target holds it, and then leaves it by a rename of its own (see
+/// <see cref="RepoGroups.MoveRetainedOut"/>).</para>
+/// <para>
+/// <b>Without a policy the group is destroyed where it is,</b> in the retained directory. A second rename for each file would buy nothing: nothing copies what
+/// is there, and what cannot be destroyed is found again by its line in the carry. Once a policy is attached, such a remainder is a deletion like any other,
+/// and is destroyed without having been copied, as everything is that was deleted before the first base (the plan's decision 185).</para>
 /// <para>
 /// <b>The rename itself says what was found, and nothing is looked at before it.</b> What each of its results means is decided in one place, for the
 /// removal of a group that nothing references and for this one alike: <see cref="RepoGroups.MoveOut"/>. A group that is there and was not moved gets

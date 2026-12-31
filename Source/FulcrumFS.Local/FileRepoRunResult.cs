@@ -159,7 +159,8 @@ public sealed class FileRepoRunResult
     /// </summary>
     /// <remarks>
     /// While the repository has a backup policy a run removes none. It takes a deleted file away from readers and keeps it in the repository's storage for the
-    /// backup targets.
+    /// backup targets. <see cref="FilesReclaimed"/> counts those that were removed once every target had the changes of the run that
+    /// reported their deletion.
     /// </remarks>
     public long FilesRemoved => Steps?.FilesRemoved ?? 0;
 
@@ -370,6 +371,34 @@ public sealed class FileRepoRunResult
     /// <see cref="FileRepo.WaitForTargetsAsync"/> waits for them.
     /// </remarks>
     public IReadOnlyList<BackupTargetStatus> Targets { get; internal set; } = [];
+
+    /// <summary>
+    /// Gets the number of deleted files that were removed from the repository's storage since the previous result of the instance was made, because every
+    /// target of the backup policy had applied the changes of the run that reported their deletion, or had begun its backups after that run; zero if none was.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The backups hold such a file from then on, if it was in the repository while they were made. The exception is a file that no backup can hold, because its
+    /// extension cannot be written there: it was left out of every backup and reported as <see cref="RepoCorruptionKind.FileNotBackedUp"/>, and once it is
+    /// deleted its only copy is removed like that of any other.</para>
+    /// <para>
+    /// The work on the targets removes them, which a run only starts and which goes on after it. So the files that a run made it possible to remove are counted
+    /// by the result of a later run as a rule.</para>
+    /// </remarks>
+    public long FilesReclaimed { get; internal set; }
+
+    /// <summary>
+    /// Gets what kept the last attempt to remove such files (see <see cref="FilesReclaimed"/>) from removing them all, or <see langword="null"/> if it removed
+    /// them or there was none: a file that something holds open, a target that could not be asked whether it still has its backups or does not answer within
+    /// <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/>, targets that were at work for so long that their backups could not be checked together, backups that
+    /// something else has had in use for the third run in a row, or a file of the repository's <c>backup/changes/</c> that is damaged, of another history or
+    /// lost, whose deleted files are kept, or two targets whose backups are of different histories. A later run tries again.
+    /// </summary>
+    /// <remarks>
+    /// While a target lacks the changes of a run, or is <see cref="BackupTargetState.Stopped"/> or without a complete first backup, nothing is removed on its
+    /// account and nothing is reported here: its status in <see cref="Targets"/> says so.
+    /// </remarks>
+    public Exception? ReclaimFailure { get; internal set; }
 
     // Handlers.
 

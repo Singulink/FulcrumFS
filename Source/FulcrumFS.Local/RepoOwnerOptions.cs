@@ -138,6 +138,12 @@ internal sealed class RepoOwnerOptions
     public ReferenceTimeValidation? ReferenceTime { get; init; }
 
     /// <summary>
+    /// Gets what looks at the chains of the targets before something is destroyed that they are to have, in place of
+    /// <see cref="FulcrumFS.BackupChainCheck"/>, or <see langword="null"/> in all production use.
+    /// </summary>
+    public IBackupChainCheck? BackupChainCheck { get; init; }
+
+    /// <summary>
     /// The floor of free space when none is set: 256 MB.
     /// </summary>
     public const long DefaultMinimumFreeSpace = 256L * 1024 * 1024;

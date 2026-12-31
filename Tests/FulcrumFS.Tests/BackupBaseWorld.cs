@@ -11,7 +11,8 @@ namespace FulcrumFS;
 // by when, so it can say at any moment what a restore from the chain has to give back.
 //
 // Everything that happens to the repository happens in one flow, one thing after another: that of the test, or that of a call to the target, which the pass waits
-// for. So the order of the events is known, which is all that Clock counts.
+// for. So the order of the events is known, which is all that Clock counts. For that reason, and because the chain is compared in the end with the groups that the
+// repository has of the deleted files, nothing is reclaimed: each reclaim finds the chain in use. ReviewBaseModelTests has the two together.
 internal sealed class BackupBaseWorld : IAsyncDisposable
 {
     private readonly RepoOwnerTestHarness _owners = new();
@@ -97,7 +98,7 @@ internal sealed class BackupBaseWorld : IAsyncDisposable
 
         var work = new LateWork();
         var services = new FileRepoBackupServices(BackupTargetProvider.Create((_, _) => new(Target)), null);
-        var owner = _owners.NewOwner(resolver: _resolver, backupServices: services, backupTargetWork: work);
+        var owner = _owners.NewOwner(resolver: _resolver, backupServices: services, backupTargetWork: work, backupChainCheck: new BusyChains());
         work.Work = new BackupTargetWork(owner, _owners.Time) { MaxBatchGroups = MaxBatchGroups };
         await owner.OpenAsync(create: false);
 

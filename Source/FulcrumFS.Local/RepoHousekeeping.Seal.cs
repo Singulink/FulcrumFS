@@ -65,6 +65,9 @@ internal sealed partial class RepoHousekeeping
     private readonly HashSet<Guid> _stuckUnreported = [];
     private readonly List<Guid> _stuckReported = [];
 
+    // Under a policy, the deletions of the Q lines whose group is in the retained directory.
+    private readonly List<ReportedDeletion> _reportedRetained = [];
+
     private TimeSpan SealFileWait => _options.SealFileWait ?? _owner.AccessWait;
 
     // Whether a run under a policy has something to report that is not in the journal: a touch that names a variant, or a target whose base it starts.
@@ -571,6 +574,10 @@ internal sealed partial class RepoHousekeeping
     // the backups stand still, and the run says so although it had nothing to report. Returns how the run ends.
     private async ValueTask<RepoRunStepsOutcome> StartTargetWorkAsync()
     {
+        // A run that made no cut has not read the carry, which is the one that the run before it wrote.
+        if (_result.HasCut)
+            _owner.BackupTargets.NoteReportedRetained([.. _reportedRetained]);
+
         if (_result.Sealed is null)
         {
             if (!_owner.BackupTargets.IsWorkDue)
@@ -594,5 +601,6 @@ internal sealed partial class RepoHousekeeping
 
         _stuckUnreported.ClearAndTrim();
         _stuckReported.ClearAndTrim();
+        _reportedRetained.ClearAndTrim();
     }
 }

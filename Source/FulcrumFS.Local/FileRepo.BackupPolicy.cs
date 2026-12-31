@@ -182,6 +182,9 @@ public sealed partial class FileRepo
     /// <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/> since, is not waited for: nothing can be started for the target until it returns, and the status
     /// says so (see <see cref="BackupTargetStatus.Failure"/>).</para>
     /// <para>
+    /// A target that works can be waited for longer than its own work takes, for up to an hour: before deleted files are removed from the repository, the backups of
+    /// all targets are checked together once in a while, and new work on each of them is held back until the work that is under way on the others has ended.</para>
+    /// <para>
     /// <b>The call cannot be made from inside a callback of a housekeeping run,</b> such as the resolver: the run waits for the callback, and the first full backup
     /// of a target can wait for the run.</para>
     /// </remarks>

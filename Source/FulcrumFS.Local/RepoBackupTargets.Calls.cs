@@ -10,8 +10,8 @@ internal sealed partial class RepoBackupTargets
     private readonly AsyncLocal<TargetCall?> _call = new();
 
     /// <summary>
-    /// Gets a value indicating whether the caller is inside a call that a worker, a question or the closing of a chain makes to the provider or to a target. A
-    /// wait for the targets from there could wait for itself. It follows the flow of execution as <see cref="RepoOwner.IsInsideRunCallback"/> does.
+    /// Gets a value indicating whether the caller is inside a call that a worker, a question, a reclaim or the closing of a chain makes to the provider or to a
+    /// target. A wait for the targets from there could wait for itself. It follows the flow of execution as <see cref="RepoOwner.IsInsideRunCallback"/> does.
     /// </summary>
     public bool IsInsideTargetCall => _call.Value is { IsRunning: true };
 
@@ -342,6 +342,7 @@ internal sealed partial class RepoBackupTargets
         Pass,
         Question,
         Closing,
+        Check,
     }
 
     // One call of the host's code, which the flow of execution of that code carries. What it started and that goes on is no longer inside it.

@@ -239,29 +239,46 @@ public sealed class FileRepoBackupPolicyTests
         BackupEntries(owners.Layout).ShouldBe(["changes/", "changes/0000000001.changes", "changes/0000000002.changes", "policy", "seq", "targets/"]);
     }
 
-    // The first run starts the base of a target that answers, and seals a change set for it although it has nothing to report. After that no run does.
+    // The first run starts the base of a target that answers, and seals a change set for it although it has nothing to report. After that no run does. The change
+    // set goes once the target has it.
     [TestMethod]
     public async Task Run_UnderAPolicy_WhoseTargetAnswers_SealsForItsBase_WithNothingToReport_AndOnlyOnce()
     {
         var owners = new RepoOwnerTestHarness();
-        await using var repo = NewRepo(owners);
+        var isRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int requests = 0;
+
+        var provider = new RecordingProvider();
+        await using var repo = NewRepo(owners, provider: provider);
         var changeSets = new SealedChangeSets(owners.Layout);
 
         await repo.EnsureCreatedAsync(TestContext.CancellationToken);
         await repo.SetBackupPolicyAsync(NewPolicy("local"), cancellationToken: TestContext.CancellationToken);
 
+        // The first request from here on is for the question of the run. The base waits until the test has read the change set.
+        provider.Inside = (_, token) => Interlocked.Increment(ref requests) is 1 ? Task.CompletedTask : isRead.Task.WaitAsync(token);
+
         for (int run = 1; run <= 2; run++)
         {
             var result = await repo.RunHousekeepingAsync(TestContext.CancellationToken);
             (result.Outcome, result.SealedRun).ShouldBe((FileRepoRunOutcome.Completed, run is 1 ? 1 : null));
-            changeSets.Last.ShouldBeEmpty();
+
+            if (run is 1)
+            {
+                changeSets.All.ShouldHaveSingleItem().Lines.ShouldBeEmpty();
+                changeSets.ShouldMakeOneRow();
+                isRead.SetResult();
+            }
 
             // The wait returns once the target has the run, which is a moment before the work on it ends.
             (await repo.WaitForTargetsAsync(cancellationToken: TestContext.CancellationToken)).ShouldHaveSingleItem().AppliedThroughRun.ShouldBe(1);
-            await RepoOwnerTestHarness.WaitUntilAsync(() => repo.Owner.BackupTargets.GetStatuses().Single().State is BackupTargetState.UpToDate);
+            await RepoOwnerTestHarness.WaitUntilAsync(
+                () => repo.Owner.BackupTargets.GetStatuses().Single().State is BackupTargetState.UpToDate && !repo.Owner.BackupTargets.IsReclaiming);
+
+            changeSets.All.ShouldBeEmpty();
+            changeSets.InSequenceFile.ShouldNotBeNull().Run.ShouldBe(1);
         }
 
-        changeSets.ShouldMakeOneRow();
         BackupEntries(owners.Layout).ShouldContain("targets/local");
         BackupEntries(owners.Layout).ShouldNotContain("targets/local.base");
     }

@@ -16,6 +16,7 @@ public sealed class RepoHousekeepingTargetsTests
     public async Task Run_ThatSeals_WakesTheWorkers_AndIsOverBeforeTheyAre_AndTheWaitReturnsOnceTheTargetsHaveTheRun()
     {
         await using var h = await BackupTargetWorkTestHarness.OpenAsync("local", "offsite");
+        h.Work.KeepEverything();
         var run = Over(h);
         var changeSets = new SealedChangeSets(h.Repo.Layout);
 
@@ -80,6 +81,7 @@ public sealed class RepoHousekeepingTargetsTests
     public async Task Run_WithNothingToReport_InANewSession_StartsWorkUpToTheLastChangeSetOnDisk()
     {
         await using var h = await BackupTargetWorkTestHarness.OpenAsync("local");
+        h.Work.KeepEverything();
         var run = Over(h);
 
         await CallAsync(run);
@@ -125,6 +127,7 @@ public sealed class RepoHousekeepingTargetsTests
     {
         // The repository was restored from a copy that is older than what its targets hold.
         await using var h = await BackupTargetWorkTestHarness.OpenAsync("local", "offsite");
+        h.Work.KeepEverything();
         var run = Over(h);
         var changeSets = new SealedChangeSets(h.Repo.Layout);
 
@@ -281,6 +284,7 @@ public sealed class RepoHousekeepingTargetsTests
     public async Task Targets_KnowOfAChangeSet_AsSoonAsItIsInItsPlace(string failsAt)
     {
         await using var h = await BackupTargetWorkTestHarness.OpenWithChainsAsync("local");
+        h.Work.KeepEverything();
         var run = Over(h);
         await run.CommittedAsync(adds: 1);
 
@@ -301,6 +305,7 @@ public sealed class RepoHousekeepingTargetsTests
     public async Task ChangeSet_ThatWasNotFlushedIntoItsDirectory_AndIsGoneAfterAPowerLoss_IsKnownToNothing()
     {
         await using var h = await BackupTargetWorkTestHarness.OpenAsync("local");
+        h.Work.KeepEverything();
         var run = Over(h);
         await run.Run.RunAsync();
         await h.WaitAsync(1);

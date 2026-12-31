@@ -317,6 +317,10 @@ public sealed class FileRepoOptions
     /// An upgrade from an earlier format version is waited for past this time. A commit whose database commit returned after the repository lost its lock
     /// waits for the lock for at most this time; if it cannot write the commit then, the transaction is left to
     /// <see cref="IndeterminateFileResolver"/>.</para>
+    /// <para>
+    /// Under a backup policy it is also the longest time that a target may take to say whether its backups are in order, which each is asked before deleted files are
+    /// removed from the repository. A target that always takes longer keeps every deleted file from being removed, on the account of the other targets as well, and
+    /// <see cref="FileRepoRunResult.ReclaimFailure"/> says so: set a higher value then.</para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The value is less than 1 second or greater than 1 minute.</exception>
     public TimeSpan MaxAccessWaitOrRetryTime {

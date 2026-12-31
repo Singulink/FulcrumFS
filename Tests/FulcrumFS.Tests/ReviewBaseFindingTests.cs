@@ -90,7 +90,8 @@ public sealed class ReviewBaseFindingTests
     [TestMethod]
     public async Task Finding_FileWhoseDeletionTheRunOfTheBaseReported_IsNotCopied_WhenItsWaitingFileCouldNotBeDeleted()
     {
-        await using var s = await Repository.CreateAsync();
+        // The deleted group has to be there for the second chain to copy it by mistake, as it is while another target still lacks the deletion.
+        await using var s = await Repository.CreateAsync(isReclaimed: false);
         var kept = await s.H.CommittedAsync(adds: 1);
         var deleted = await s.H.CommittedAsync(adds: 1);
         await s.H.LostAsync(0, deleted.File);
@@ -125,7 +126,8 @@ public sealed class ReviewBaseFindingTests
     [TestMethod]
     public async Task Finding_FileWhoseDeletionTheRunOfTheBaseReported_IsNotCopied_WhenTheLostFileOfItsLateCommitCouldNotBeDeleted()
     {
-        await using var s = await Repository.CreateAsync();
+        // The deleted group has to be there for the second chain to copy it by mistake, as it is while another target still lacks the deletion.
+        await using var s = await Repository.CreateAsync(isReclaimed: false);
         var kept = await s.H.CommittedAsync(adds: 1);
         var deleted = await s.H.CommittedAsync(adds: 1);
         var lost = await s.H.LostAsync(0, deleted.File);
@@ -649,9 +651,12 @@ public sealed class ReviewBaseFindingTests
 
         public bool HasCursor => H.Layout.Backup.GetCursorFile(TargetId).Exists;
 
-        public static async Task<Repository> CreateAsync()
+        private bool IsReclaimed { get; init; }
+
+        // Unless a test says otherwise, the deleted groups that the target has are destroyed, as in an application.
+        public static async Task<Repository> CreateAsync(bool isReclaimed = true)
         {
-            var s = new Repository();
+            var s = new Repository { IsReclaimed = isReclaimed };
             await s.Owners.CreateRepositoryAsync();
             s.Owners.AttachPolicyOnDisk(Policy);
             await s.OpenAsync();
@@ -662,7 +667,7 @@ public sealed class ReviewBaseFindingTests
         private async Task OpenAsync()
         {
             var services = new FileRepoBackupServices(BackupTargetProvider.Create((_, _) => new(Target)), null);
-            H = RepoHousekeepingTestHarness.Over(Owners, Owners.NewOwner(resolver: Resolver, backupServices: services));
+            H = RepoHousekeepingTestHarness.Over(Owners, Owners.NewOwner(resolver: Resolver, backupServices: services, backupChainCheck: IsReclaimed ? null : new BusyChains()));
             await H.Owner.OpenAsync(create: false);
 
             H.Journal.StepHook = (step, _) =>
@@ -686,13 +691,16 @@ public sealed class ReviewBaseFindingTests
         public async Task<BackupTargetStatus> RunAndWaitAsync(bool expectUpToDate = false)
         {
             await H.Run.RunAsync();
-            await RepoOwnerTestHarness.WaitUntilAsync(
-                () => Status.State is not (BackupTargetState.BaseRunning or BackupTargetState.ApplyRunning), RepoOwnerTestHarness.LongTimeout);
+
+            // What a pass has brought can start a reclaim, whose look at the chain calls the target as well, and can start the next pass.
+            await RepoOwnerTestHarness.WaitUntilAsync(() => IsQuiet() && !H.Owner.BackupTargets.IsReclaiming && IsQuiet(), RepoOwnerTestHarness.LongTimeout);
 
             if (expectUpToDate)
                 Status.State.ShouldBe(BackupTargetState.UpToDate, $"{Status.Failure}");
 
             return Status;
+
+            bool IsQuiet() => Status.State is not (BackupTargetState.BaseRunning or BackupTargetState.ApplyRunning);
         }
 
         private BackupTargetStatus Status => H.Owner.BackupTargets.GetStatuses().Single();
