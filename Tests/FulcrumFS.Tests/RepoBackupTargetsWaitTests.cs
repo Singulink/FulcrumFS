@@ -368,6 +368,7 @@ public sealed class RepoBackupTargetsWaitTests
         await using var h = await OpenAsync(_shortWait, "local");
         var answer = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
         int asked = 0;
+        int expected = 1;
 
         h.Work.HighestRun = (_, _) =>
         {
@@ -375,18 +376,28 @@ public sealed class RepoBackupTargetsWaitTests
             return answer.Task;
         };
 
+        // The short wait is for the target that hangs, and not for the thread pool to get to the question.
+        h.Owner.StepHook = step => WaitForCall(step, () => Volatile.Read(ref asked) >= expected);
+
         (await h.Targets.AskHighestRunsAsync(TestContext.CancellationToken).WaitAsync(_timeout, TestContext.CancellationToken)).ShouldBeEmpty();
         (h.StatusOf("local").State, h.StatusOf("local").Failure).ShouldBe(
             (BackupTargetState.Failed, h.StatusOf("local").Failure.ShouldBeOfType<TimeoutException>()));
 
-        (await h.Targets.AskHighestRunsAsync(TestContext.CancellationToken)).ShouldBeEmpty();
+        (await h.Targets.AskHighestRunsAsync(TestContext.CancellationToken).WaitAsync(_timeout, TestContext.CancellationToken)).ShouldBeEmpty();
         asked.ShouldBe(1);
 
         // An answer that comes too late is not used.
+        expected = 2;
+        h.Work.HighestRun = (_, _) =>
+        {
+            Interlocked.Increment(ref asked);
+            return Task.FromResult(5L);
+        };
+
         answer.SetResult(3);
-        h.Work.HighestRun = (_, _) => Task.FromResult(5L);
         IReadOnlyList<BackupTargetHighestRun> answers = [];
-        await RepoOwnerTestHarness.WaitUntilAsync(() => (answers = h.Targets.AskHighestRunsAsync(CancellationToken.None).GetAwaiter().GetResult()).Count > 0);
+        await RepoOwnerTestHarness.WaitUntilAsync(
+            () => (answers = h.Targets.AskHighestRunsAsync(CancellationToken.None).WaitAsync(_timeout).GetAwaiter().GetResult()).Count > 0);
         answers.ShouldBe([new BackupTargetHighestRun("local", 5)]);
     }
 
@@ -540,6 +551,9 @@ public sealed class RepoBackupTargetsWaitTests
             };
         };
 
+        // The short wait is for the closing that hangs, and not for the thread pool to get to it.
+        h.Owner.StepHook = step => WaitForCall(step, () => h.Work.Closings.Count is 1);
+
         var result = await h.Owner.SetBackupPolicyAsync(NewPolicy("local", "offsite"), BackupPolicyChanges.None, TestContext.CancellationToken)
             .WaitAsync(_timeout, TestContext.CancellationToken);
 
@@ -582,5 +596,12 @@ public sealed class RepoBackupTargetsWaitTests
         var result = await h.Owner.SetBackupPolicyAsync(NewPolicy("local"), BackupPolicyChanges.None, TestContext.CancellationToken);
         result.ChainsLeftOpen.Select(c => (c.TargetId, c.ChainId)).ShouldBe([("local", chain)]);
         (h.Work.Closings.Count, TargetFiles(h.Repo.Layout).Count).ShouldBe((0, 0));
+    }
+
+    // Holds the wait for the backup targets up until the call that the test is about has been made.
+    private static void WaitForCall(RepoOwnerStep step, Func<bool> isMade)
+    {
+        if (step is RepoOwnerStep.BackupTargetsCalled)
+            SpinWait.SpinUntil(isMade, _timeout).ShouldBeTrue();
     }
 }

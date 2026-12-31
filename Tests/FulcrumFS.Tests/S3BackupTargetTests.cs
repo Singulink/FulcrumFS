@@ -130,13 +130,28 @@ public sealed class S3BackupTargetTests : S3BackupTargetTestHarness
     [DataRow(true)]
     public async Task NoAnswer_IsUnreachable(bool hangs)
     {
-        Host.Settings = Host.Settings with { RequestTimeout = TimeSpan.FromMilliseconds(50) };
+        // Short only where it has to run out.
+        var requestTimeout = hangs ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromMinutes(1);
+        Host.Settings = Host.Settings with { RequestTimeout = requestTimeout };
         string key = NewKey();
         await using var reader = await Host.GetTarget().OpenReaderAsync(Chain, Token);
         Service.Fault = _ => new(hangs ? FakeS3FaultKind.Hangs : FakeS3FaultKind.LostBefore);
 
+        long start = Stopwatch.GetTimestamp();
         await ShouldFailAsync(BackupTargetErrorKind.Unreachable, async () => await reader.TryGetInfoAsync(key, Token));
-        GetRequests(FakeS3Operation.Head, key).Length.ShouldBe(MaxAttempts);
+
+        if (hangs)
+        {
+            // This row shows that requests without an answer are given up, not sooner than their time allows, and that no more than the limit are made. It does not
+            // show that as many are made, which the other row does: on a slow machine the time of a request can be over before it has reached the service, and
+            // the delays around fewer requests can take as long.
+            Stopwatch.GetElapsedTime(start).ShouldBeGreaterThan(requestTimeout * (MaxAttempts - 0.5));
+            GetRequests(FakeS3Operation.Head, key).Length.ShouldBeLessThanOrEqualTo(MaxAttempts);
+        }
+        else
+        {
+            GetRequests(FakeS3Operation.Head, key).Length.ShouldBe(MaxAttempts);
+        }
 
         // Whoever cancels gets what they asked for.
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
@@ -147,7 +162,7 @@ public sealed class S3BackupTargetTests : S3BackupTargetTestHarness
         {
             var reading = patientReader.TryGetInfoAsync(key, cancellation.Token).AsTask();
             await cancellation.CancelAsync();
-            await Should.ThrowAsync<OperationCanceledException>(() => reading);
+            await Should.ThrowAsync<OperationCanceledException>(() => reading.WaitAsync(RepoOwnerTestHarness.Timeout));
         }
     }
 
@@ -183,7 +198,7 @@ public sealed class S3BackupTargetTests : S3BackupTargetTestHarness
                 });
 
                 // A request without an answer holds up what has to come after it.
-                await RunClockAsync(work);
+                await RunClockAsync(writer, work);
                 Service.Keys.ShouldBeEmpty($"{operation}, {fault}");
                 Service.UploadCount.ShouldBe(operation is FakeS3Operation.StartUpload && fault.Kind is FakeS3FaultKind.LostAfter ? 1 : 0);
                 Service.Fault = null;
@@ -293,15 +308,13 @@ public sealed class S3BackupTargetTests : S3BackupTargetTestHarness
 
         if (cancel)
         {
-            while (GetRequests(FakeS3Operation.UploadPart, key).Length < 2)
-                await Task.Delay(1, Token);
-
+            await RepoOwnerTestHarness.WaitUntilAsync(() => GetRequests(FakeS3Operation.UploadPart, key).Length >= 2);
             await cancellation.CancelAsync();
-            await Should.ThrowAsync<OperationCanceledException>(() => put);
+            await Should.ThrowAsync<OperationCanceledException>(() => put.WaitAsync(RepoOwnerTestHarness.Timeout));
         }
         else
         {
-            await ShouldFailAsync(BackupTargetErrorKind.Mismatch, () => put);
+            await ShouldFailAsync(BackupTargetErrorKind.Mismatch, () => put.WaitAsync(RepoOwnerTestHarness.Timeout));
         }
 
         GetRequests(FakeS3Operation.UploadPart, key).Length.ShouldBe(2);
@@ -465,36 +478,71 @@ public sealed class S3BackupTargetTests : S3BackupTargetTestHarness
 
     // --- Pacing ---
 
+    // Each write is measured from right before the call that made the one before it, which cannot have begun earlier. So nothing but one call that takes as long
+    // as the interval could hide that a write was not paced, and nothing makes one that was paced look as if it was not.
     [TestMethod]
-    public async Task Commits_OfOneKey_ArePaced_AcrossWriters_AndNothingElseIs()
+    public async Task WritesOfOneKey_ArePaced_AcrossWriters()
     {
-        var interval = TimeSpan.FromMilliseconds(300);
+        var interval = TimeSpan.FromSeconds(3);
         await (await CreateChainAsync()).DisposeAsync();
         Host.Settings = Host.Settings with { WriteInterval = interval };
 
+        var commitCalls = new List<long>();
+        var leaseCalls = new List<long>();
+
         for (int i = 0; i < 2; i++)
         {
-            await using var writer = await OpenAsync();
-            await writer.CommitAsync(BackupChainLayout.ChainInfoFileKey, Content(1), BackupCondition.None, Token);
-            await writer.CommitAsync(BackupChainLayout.ChainInfoFileKey, Content(2), BackupCondition.None, Token);
+            leaseCalls.Add(Stopwatch.GetTimestamp());
+            var writer = await OpenAsync();
+
+            for (byte content = 1; content <= 2; content++)
+            {
+                commitCalls.Add(Stopwatch.GetTimestamp());
+                await writer.CommitAsync(BackupChainLayout.ChainInfoFileKey, Content(content), BackupCondition.None, Token);
+            }
+
+            // The end of the writer writes the lease too.
+            leaseCalls.Add(Stopwatch.GetTimestamp());
+            await writer.DisposeAsync();
         }
 
-        // The first is that of before. The lease is written as often.
-        foreach (string key in (string[])[BackupChainLayout.ChainInfoFileKey, S3ChainObjects.LeaseKey])
+        ShouldBePaced(BackupChainLayout.ChainInfoFileKey, commitCalls);
+        ShouldBePaced(S3ChainObjects.LeaseKey, leaseCalls);
+
+        void ShouldBePaced(string key, List<long> calls)
         {
-            long[] times = GetRequests(FakeS3Operation.Put, key)[^4..].Select(r => r.Timestamp).ToArray();
+            long[] times = [.. GetRequests(FakeS3Operation.Put, key)[^calls.Count..].Select(r => r.Timestamp)];
 
             for (int i = 1; i < times.Length; i++)
-                Stopwatch.GetElapsedTime(times[i - 1], times[i]).ShouldBeGreaterThan(interval - TimeSpan.FromMilliseconds(100), key);
+                Stopwatch.GetElapsedTime(calls[i - 1], times[i]).ShouldBeGreaterThan(interval - TimeSpan.FromMilliseconds(100), $"{key}, {i}");
         }
+    }
 
-        // One key does not wait for another.
-        await using var lastWriter = await OpenAsync();
-        long start = Stopwatch.GetTimestamp();
+    // With an interval that is longer than the test may take, a single wait for it shows.
+    [TestMethod]
+    public async Task WritesOfOtherKeys_AreNotPaced_AndNeitherArePuts()
+    {
+        await (await CreateChainAsync()).DisposeAsync();
+        Host.Settings = Host.Settings with { WriteInterval = 2 * RepoOwnerTestHarness.Timeout };
+        var writer = await OpenAsync();
 
-        for (int run = 1; run <= 20; run++)
-            await lastWriter.CommitAsync(BackupChainLayout.GetManifestKey(run), Content(1), BackupCondition.MustNotExist, Token);
+        await WriteAsync().WaitAsync(RepoOwnerTestHarness.Timeout, Token);
 
-        Stopwatch.GetElapsedTime(start).ShouldBeLessThan(interval * 15);
+        // The giving up of the lease would be paced.
+        await Host.InterruptAsync(Chain, writer);
+
+        async Task WriteAsync()
+        {
+            for (int run = 1; run <= 20; run++)
+                await writer.CommitAsync(BackupChainLayout.GetManifestKey(run), Content(1), BackupCondition.MustNotExist, Token);
+
+            string key = NewKey();
+
+            for (byte content = 1; content <= 2; content++)
+            {
+                await writer.PutAsync(key, Content(content), Token);
+                await writer.FlushAsync(Token);
+            }
+        }
     }
 }

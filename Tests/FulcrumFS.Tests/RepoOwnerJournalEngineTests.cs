@@ -402,7 +402,9 @@ public sealed class RepoOwnerJournalEngineTests
         var h = new RepoOwnerTestHarness();
         await using var x = h.NewOwner(accessWait: TimeSpan.FromMilliseconds(300));
         await using var y = h.NewOwner();
-        await x.OpenAsync(create: true);
+
+        // One take with the usual bound of the tests: the access wait is short for the late commit below, and an open is bounded by it.
+        await x.TakeOnceAsync(create: true).WaitAsync(RepoOwnerTestHarness.Timeout);
 
         // The rows of the plan's table of what an instance that loses the lock can still do, in the order that the real lock allows: X finds out
         // at the check of its operation, gives the lock up, and Y takes it and reads what X left.

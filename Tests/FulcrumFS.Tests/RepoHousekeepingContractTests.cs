@@ -71,8 +71,10 @@ public sealed class RepoHousekeepingContractTests
 
         (second.Outcome, second.ConsecutiveFailures).ShouldBe((FileRepoRunOutcome.Unavailable, 2));
 
-        // Once the lock is free the call takes it, and a run that completes starts the count again.
+        // Once the lock can be had, a run that completes starts the count again. The short access wait is for the takes that fail. This one succeeds, and on
+        // a loaded machine it can take longer than that, so it is made first with the usual wait. A call that takes the lock itself is tested below.
         await h.Owner.DisposeAsync();
+        (await other.TryEnsureLockAsync(Timeout)).Status.ShouldBe(RepoLockStatus.Held);
 
         var third = await run.RunAsync(RepoRunCutOff.None).WaitAsync(Timeout);
 

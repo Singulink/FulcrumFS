@@ -7,18 +7,30 @@ namespace FulcrumFS;
 // session of the instance, make its takes fail, and look at a transaction in the journal. The repository is one of FileRepoTestHarness.
 internal static class FileRepoTransactionTestHarness
 {
-    // The shortest access wait that the options take, for the tests in which the lock cannot be had.
+    // The shortest access wait that the options take, for the tests in which the lock cannot be had. Where it can be had, a take can be slower than that on a
+    // loaded machine, so a test makes it first with a wait of its own (see TakeLockAsync).
     public static readonly TimeSpan ShortAccessWait = TimeSpan.FromSeconds(1);
 
     // An instance with the shortest access wait, which has created the repository and holds its lock.
-    public static Task<FileRepo> CreateWithShortWaitAsync(
+    public static async Task<FileRepo> CreateWithShortWaitAsync(
         RepoOwnerTestHarness owners, DeletedFileRemoval? removalRule = null, Action<FileRepoOptions>? configure = null)
     {
-        return FileRepoTestHarness.CreateAsync(owners, removalRule, o =>
+        var repo = FileRepoTestHarness.NewRepo(owners, removalRule, o =>
         {
             o.MaxAccessWaitOrRetryTime = ShortAccessWait;
             configure?.Invoke(o);
         });
+
+        // One take with the usual bound of the tests: an open is bounded by the access wait.
+        await repo.Owner.TakeOnceAsync(create: true).WaitAsync(RepoOwnerTestHarness.Timeout);
+
+        return repo;
+    }
+
+    // Has an instance with a short access wait take the lock, however long that takes. Nothing after it waits for the lock while the session goes on.
+    public static async Task TakeLockAsync(FileRepo repo)
+    {
+        (await repo.Owner.TryEnsureLockAsync(RepoOwnerTestHarness.Timeout)).Status.ShouldBe(RepoLockStatus.Held);
     }
 
     // Adds a file with the content through the interface, and returns its ID.

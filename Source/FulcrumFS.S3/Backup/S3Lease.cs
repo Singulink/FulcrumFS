@@ -39,8 +39,16 @@ internal sealed class S3Lease
     /// </summary>
     public static readonly TimeSpan Validity = TimeSpan.FromSeconds(40);
 
-    // How soon a renewal that failed is made again.
-    private static readonly TimeSpan _renewalRetryDelay = TimeSpan.FromSeconds(2);
+    /// <summary>
+    /// How long the holder waits for one renewal. It is half of the time in which the lease can be renewed, so that one request which is never answered, as on
+    /// a connection that has gone without a word, leaves the time for another.
+    /// </summary>
+    public static readonly TimeSpan RenewalTimeout = (Validity - RenewalInterval) / 2;
+
+    /// <summary>
+    /// How soon a renewal that failed is made again.
+    /// </summary>
+    public static readonly TimeSpan RenewalRetryDelay = TimeSpan.FromSeconds(2);
 
     // How long the giving up of a lease may take. If it fails, the lease ends as an abandoned one does.
     private static readonly TimeSpan _giveUpTimeout = TimeSpan.FromSeconds(10);
@@ -58,6 +66,10 @@ internal sealed class S3Lease
     private string _tag = NoTag;
 
     private Task _renewal = Task.CompletedTask;
+
+    // The timestamp at which the renewal goes on: one that has passed while it is under way, and the last one there is once nothing renews the lease any more.
+    private long _renewalDueAt;
+
     private volatile RenewalTime _renewedAt;
     private volatile bool _isLost;
     private bool _isRemoved;
@@ -76,6 +88,15 @@ internal sealed class S3Lease
     /// Gets a token that is signalled when the lease is gone without having been given up.
     /// </summary>
     public CancellationToken Lost => _lost.Token;
+
+    /// <summary>
+    /// Gets a value indicating whether the renewal waits for a time that has not come yet, or has ended.
+    /// </summary>
+    /// <remarks>
+    /// A seam for the tests, which nothing in the library uses. They move the clock, and must not move it past the end of the lease while a renewal is under
+    /// way. What it costs is a reading of the clock and a write of a field for each wait of the renewal, and one more write at its end.
+    /// </remarks>
+    internal bool IsRenewalAtRest => _timeProvider.GetTimestamp() < Volatile.Read(ref _renewalDueAt);
 
     /// <summary>
     /// Takes the lease of a chain. It does not wait for one that is held. The lease is not renewed before <see cref="StartRenewing"/>.
@@ -224,11 +245,14 @@ internal sealed class S3Lease
         {
             while (true)
             {
-                await Task.Delay(delay, _timeProvider, _stopped.Token).ConfigureAwait(false);
+                // The timer is set before the time is told, so that whoever moves the clock then reaches it.
+                var wait = Task.Delay(delay, _timeProvider, _stopped.Token);
+                Volatile.Write(ref _renewalDueAt, _timeProvider.GetTimestamp() + (long)(delay.TotalSeconds * _timeProvider.TimestampFrequency));
+                await wait.ConfigureAwait(false);
 
                 if (GetRemainingValidity() is var remaining && remaining > TimeSpan.Zero)
                 {
-                    using var timeoutSource = new CancellationTokenSource(remaining, _timeProvider);
+                    using var timeoutSource = new CancellationTokenSource(remaining < RenewalTimeout ? remaining : RenewalTimeout, _timeProvider);
                     using var linkedSource = CancellationTokenSource.CreateLinkedTokenSource(timeoutSource.Token, _stopped.Token);
 
                     try
@@ -244,7 +268,7 @@ internal sealed class S3Lease
                     catch (Exception ex) when (ex is BackupTargetException || (ex is OperationCanceledException && !_stopped.IsCancellationRequested))
                     {
                         // Whatever it is, it may be over soon.
-                        delay = _renewalRetryDelay;
+                        delay = RenewalRetryDelay;
                     }
                 }
 
@@ -262,6 +286,10 @@ internal sealed class S3Lease
         }
         catch (OperationCanceledException) when (_stopped.IsCancellationRequested)
         {
+        }
+        finally
+        {
+            Volatile.Write(ref _renewalDueAt, long.MaxValue);
         }
     }
 

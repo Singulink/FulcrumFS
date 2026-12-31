@@ -868,21 +868,55 @@ public sealed class RepoUpgradeTests
     }
 
     [TestMethod]
-    public async Task Open_UpgradeThatTakesLongerThanTheAccessWait_IsWaitedFor()
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Open_UpgradeThatTakesLongerThanTheAccessWait_IsWaitedFor(bool isUpgradingBefore)
     {
         var h = new RepoUpgradeTestHarness();
         h.WriteIndeterminateMarker(out _);
 
-        // The take is upgrading long before the wait runs out, and goes on for longer than the wait.
-        await using var owner = h.NewOwner(accessWait: TimeSpan.FromSeconds(2));
+        // The upgrade begins before the open or while the open waits, and goes on until the wait has run out. In the second case it has to begin before that:
+        // the take is held right before the upgrade, and what is left has all of a long wait.
+        var accessWait = isUpgradingBefore ? TimeSpan.FromMilliseconds(200) : TimeSpan.FromSeconds(5);
+        await using var owner = h.NewOwner(accessWait: accessWait);
+        var takeGate = new RepoOwnerTestHarness.Gate();
+        var gate = new RepoOwnerTestHarness.Gate();
+
+        owner.StepHook = step =>
+        {
+            if (step is RepoOwnerStep.LockOpened)
+                takeGate.Enter();
+        };
 
         owner.UpgradeStepHook = (step, _) =>
         {
             if (step is RepoUpgradeStep.EntryRead)
-                Thread.Sleep(3000);
+                gate.Enter();
         };
 
-        await owner.OpenAsync(create: false);
+        Task open;
+
+        if (isUpgradingBefore)
+        {
+            takeGate.Open();
+            (await owner.TryEnsureLockAsync(TimeSpan.Zero)).Status.ShouldBe(RepoLockStatus.TimedOut);
+            gate.WaitUntilReached();
+            open = owner.OpenAsync(create: false);
+        }
+        else
+        {
+            // The open waits for the take once the call has returned.
+            open = owner.OpenAsync(create: false);
+            takeGate.WaitUntilReached();
+            takeGate.Open();
+            gate.WaitUntilReached();
+        }
+
+        await Task.Delay(accessWait + TimeSpan.FromSeconds(1));
+        open.IsCompleted.ShouldBeFalse();
+
+        gate.Open();
+        await open.WaitAsync(RepoOwnerTestHarness.Timeout);
 
         owner.IsLockHeld.ShouldBeTrue();
         RepoUpgradeTestHarness.TakeSessionStart(owner).Start.Upgrade.ShouldNotBeNull().IsComplete.ShouldBeTrue();
@@ -914,8 +948,8 @@ public sealed class RepoUpgradeTests
         var dispose = owner.DisposeAsync().AsTask();
         gate.Open();
 
-        await dispose;
-        await Should.ThrowAsync<ObjectDisposedException>(open);
+        await dispose.WaitAsync(RepoOwnerTestHarness.Timeout);
+        await Should.ThrowAsync<ObjectDisposedException>(open.WaitAsync(RepoOwnerTestHarness.Timeout));
 
         h.ReadInfo().IsUpgrading.ShouldBeTrue();
         h.CleanupEntries().ShouldNotBeNull().ShouldNotBeEmpty();

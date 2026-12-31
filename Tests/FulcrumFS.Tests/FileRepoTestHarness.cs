@@ -4,7 +4,8 @@ namespace FulcrumFS;
 
 // A FileRepo on the base directory and the clock of a RepoOwnerTestHarness, for the tests of the public class. The schedule is the manual one and
 // the floor of free space is off unless a test configures them, so that no run is made that a test did not ask for and no test depends on how full
-// the volume of the machine is. The removal rule is Manual unless a test gives one.
+// the volume of the machine is. The removal rule is Manual unless a test gives one. The access wait is the usual wait of the tests, which no take that
+// succeeds uses up, however loaded the machine is.
 internal static class FileRepoTestHarness
 {
     public static FileRepoOptions NewOptions(RepoOwnerTestHarness owners, DeletedFileRemoval? removalRule = null)
@@ -12,6 +13,7 @@ internal static class FileRepoTestHarness
         return new FileRepoOptions(owners.BaseDirectory, RepoFormatVersion.Version3, removalRule ?? DeletedFileRemoval.Manual)
         {
             Housekeeping = HousekeepingSchedule.Manual,
+            MaxAccessWaitOrRetryTime = RepoOwnerTestHarness.Timeout,
             MinimumFreeSpace = 0,
         };
     }

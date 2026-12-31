@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using FulcrumFS.Backup;
 
 namespace FulcrumFS;
@@ -57,29 +58,43 @@ public abstract class S3BackupTargetTestHarness
         return writer;
     }
 
-    // Has the clock of the lease run until the task has ended, slowly enough for the lease to be renewed. Returns how much of its time has gone by.
-    private protected async Task<TimeSpan> RunClockAsync(Task task)
+    // Has the clock of the lease run until the task has ended. It stands still during each renewal of the writer's lease: how long one takes in real time
+    // depends on the machine, and a clock that ran on would come to the end of a lease that is being renewed.
+    private protected async Task RunClockAsync(BackupChainWriter writer, Task task)
     {
-        long start = Host.Time.GetTimestamp();
+        var stopwatch = Stopwatch.StartNew();
 
         while (!task.IsCompleted)
         {
-            Host.Time.Advance(TimeSpan.FromSeconds(1));
+            stopwatch.Elapsed.ShouldBeLessThan(RepoOwnerTestHarness.Timeout, "the task never ended, however far the clock ran");
+            await AdvanceAsync(writer, TimeSpan.FromSeconds(1));
             await Task.Delay(1, Token);
         }
 
         await task;
-        return Host.Time.GetElapsedTime(start);
     }
 
-    // Has the clock of the lease run for a time.
-    private protected async Task RunClockAsync(TimeSpan time)
+    // Has the clock of the lease run for a time, standing still during each renewal of the writer's lease. None is under way when it returns.
+    private protected async Task RunClockAsync(BackupChainWriter writer, TimeSpan time)
     {
         for (var elapsed = TimeSpan.Zero; elapsed < time; elapsed += TimeSpan.FromSeconds(1))
-        {
-            Host.Time.Advance(TimeSpan.FromSeconds(1));
-            await Task.Delay(1, Token);
-        }
+            await AdvanceAsync(writer, TimeSpan.FromSeconds(1));
+    }
+
+    private async Task AdvanceAsync(BackupChainWriter writer, TimeSpan time)
+    {
+        await WaitForRenewalAsync(writer);
+        Host.Time.Advance(time);
+        await WaitForRenewalAsync(writer);
+    }
+
+    // Returns once no renewal of the writer's lease is under way. One whose request hangs is until its time is over.
+    private static async Task WaitForRenewalAsync(BackupChainWriter writer)
+    {
+        var s3Writer = writer.ShouldBeOfType<S3BackupChainWriter>();
+
+        if (!s3Writer.IsLeaseRenewalAtRest)
+            await RepoOwnerTestHarness.WaitUntilAsync(() => s3Writer.IsLeaseRenewalAtRest);
     }
 
     // Has the first requests of an operation fail, for one object or for any. The others go through.

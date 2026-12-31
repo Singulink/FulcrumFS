@@ -62,6 +62,11 @@ internal sealed class S3BackupChainWriter : BackupChainWriter
     /// <inheritdoc/>
     public override CancellationToken LeaseLost => _lease.Lost;
 
+    /// <summary>
+    /// Gets a value indicating whether no renewal of the lease is under way, for the tests (see <see cref="S3Lease.IsRenewalAtRest"/>).
+    /// </summary>
+    internal bool IsLeaseRenewalAtRest => _lease.IsRenewalAtRest;
+
     /// <inheritdoc/>
     public override async ValueTask<BackupObjectInfo?> TryGetInfoAsync(string key, CancellationToken cancellationToken)
     {

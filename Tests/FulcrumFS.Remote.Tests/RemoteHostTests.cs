@@ -156,7 +156,10 @@ public sealed class RemoteHostTests
         // Nothing is written to a directory before there is a chain.
         Directory.EnumerateFileSystemEntries(host.DirectoryOfA).ShouldBeEmpty();
 
-        // The operator sees them in the log.
+        // The operator sees them in the log. The host starts the work of a background service on another thread and does not wait for it.
+        var service = host.App.Services.GetServices<IHostedService>().OfType<BackupAreaService>().Single();
+        await service.ExecuteTask.ShouldNotBeNull().WaitAsync(TimeSpan.FromSeconds(30));
+
         var logged = host.Logs.Entries.Where(e => e.Category == typeof(BackupAreaService).FullName).ToList();
         logged.Count.ShouldBe(2);
         logged.ShouldAllBe(e => e.Level == LogLevel.Information);
@@ -347,14 +350,14 @@ public sealed class RemoteHostTests
         var response = host.Client.GetStringAsync("/test-slow");
 
         // A request that fails never gets to the endpoint.
-        await await Task.WhenAny(started.Task, response);
+        await await Task.WhenAny(started.Task, response).WaitAsync(TimeSpan.FromSeconds(30));
 
         var stop = host.App.StopAsync();
         host.App.Lifetime.ApplicationStopping.IsCancellationRequested.ShouldBeTrue();
         stop.IsCompleted.ShouldBeFalse();
 
         finish.SetResult();
-        (await response).ShouldBe("done");
-        await stop;
+        (await response.WaitAsync(TimeSpan.FromSeconds(30))).ShouldBe("done");
+        await stop.WaitAsync(TimeSpan.FromSeconds(30));
     }
 }

@@ -118,6 +118,7 @@ public sealed class FileRepoTransactionInterfaceTests
             });
 
             away!.Dispose();
+            await TakeLockAsync(repo);
         }
     }
 }

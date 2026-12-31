@@ -391,7 +391,7 @@ public sealed class RepoOwnerPolicyTests
         var disposed = SetAsync(owner, NewPolicy("local"));
         (await asked.WaitAsync(_timeout, TestContext.CancellationToken)).ShouldBeTrue();
         await owner.DisposeAsync().AsTask().WaitAsync(_timeout, TestContext.CancellationToken);
-        await Should.ThrowAsync<ObjectDisposedException>(() => disposed);
+        await Should.ThrowAsync<ObjectDisposedException>(() => disposed.WaitAsync(_timeout));
 
         PolicyOnDisk(h.Layout).ShouldBeNull();
     }
@@ -1072,12 +1072,20 @@ public sealed class RepoOwnerPolicyTests
         };
 
         if (endsInTime)
-            (await SetAsync(owner, NewPolicy(2 * Month, "local"))).Changed.ShouldBeTrue();
+        {
+            (await SetAsync(owner, NewPolicy(2 * Month, "local")).WaitAsync(_timeout)).Changed.ShouldBeTrue();
+            reads.ShouldBeGreaterThanOrEqualTo(3);
+        }
         else
-            await Should.ThrowAsync<UnauthorizedIOAccessException>(() => SetAsync(owner, NewPolicy(2 * Month, "local")));
+        {
+            // This shows only that the call does not give up before its wait is over. It is no test of the retries, which the other row is: how many fit in
+            // the wait is up to the machine, and a call that only waited would pass.
+            var watch = Stopwatch.StartNew();
+            await Should.ThrowAsync<UnauthorizedIOAccessException>(() => SetAsync(owner, NewPolicy(2 * Month, "local")).WaitAsync(_timeout));
+            watch.Elapsed.ShouldBeGreaterThanOrEqualTo(_shortWait - TimeSpan.FromMilliseconds(50));
+        }
 
         owner.StepHook = null;
-        reads.ShouldBeGreaterThanOrEqualTo(3);
         PolicyOnDisk(h.Layout).ShouldBe(NewPolicy(endsInTime ? 2 * Month : Month, "local"));
         TargetFiles(h.Layout).ShouldBe(["local", "local.base"]);
     }

@@ -379,6 +379,7 @@ public sealed class FileRepoTransactionCommitTests
 
         // The transaction is free for its next batch, which commits once the volume is back. The lost one keeps its file.
         away!.Dispose();
+        await TakeLockAsync(repo);
         var next = await AddAsync(transaction);
         await transaction.CommitWithoutDatabaseAsync();
 
@@ -412,6 +413,7 @@ public sealed class FileRepoTransactionCommitTests
         // The commit stands as a late commit that failed: the transaction is free for its next batch, and the file is kept.
         away!.Dispose();
         (transaction.Transaction.Journal, transaction.Transaction.EndReason).ShouldBe((null, null));
+        await TakeLockAsync(repo);
 
         var next = await AddAsync(transaction);
         await transaction.CommitWithoutDatabaseAsync();
@@ -627,10 +629,10 @@ public sealed class FileRepoTransactionCommitTests
         var rollback = transaction.RollbackAsync(cancellation.Token);
         cancellation.Cancel();
 
-        await Should.ThrowAsync<OperationCanceledException>(() => rollback);
+        await Should.ThrowAsync<OperationCanceledException>(() => rollback.WaitAsync(RepoOwnerTestHarness.Timeout));
 
         processor.Release();
-        var group = await add;
+        var group = await add.WaitAsync(RepoOwnerTestHarness.Timeout, TestContext.CancellationToken);
 
         transaction.Transaction.EndReason.ShouldBeNull();
         FileRepoTestHarness.HasGroup(repo, group.FileId).ShouldBeTrue();

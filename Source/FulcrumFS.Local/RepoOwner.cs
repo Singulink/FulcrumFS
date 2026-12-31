@@ -129,6 +129,12 @@ internal enum RepoOwnerStep
     TargetFileReading,
 
     /// <summary>
+    /// Calls of backup targets, with a question or to close a chain, have been queued to the thread pool, which may not have begun with any of them, and the
+    /// wait for them, which is no longer than the access wait, is about to begin.
+    /// </summary>
+    BackupTargetsCalled,
+
+    /// <summary>
     /// A dispose has marked the instance as disposed and has not cancelled the instance's lifetime yet.
     /// </summary>
     DisposeMarked,

@@ -428,6 +428,17 @@ public sealed class RepoBackupTargetsStopTests
             LoopAsync(async () =>
             {
                 await Task.Delay(Next(20), CancellationToken.None);
+
+                // Every other session on average ends only once it has got some passes, or can get no more. How far one gets in a few milliseconds is up to the
+                // machine, and a slow one would otherwise need more of them than there is time for.
+                if (Next(2) is 0)
+                {
+                    int passes = h.Work.Passes.Count + 4;
+
+                    await RepoOwnerTestHarness.WaitUntilAsync(() => h.Work.Passes.Count >= passes || stop.IsCancellationRequested
+                        || h.Targets.GetStatuses().All(s => s.State is BackupTargetState.Stopped));
+                }
+
                 h.Owner.TryEnterRun(out var entered);
 
                 // As a housekeeping run is inside its steps when an ownership check fails.

@@ -259,6 +259,10 @@ public sealed class FileRepoUpgradeTests
         raised.ShouldBeEmpty();
 
         gate.Open();
+
+        // The short access wait is for the operation that gives up. The rest of the take can be slower than that on a loaded machine.
+        (await repo.Owner.TryEnsureLockAsync(RepoOwnerTestHarness.Timeout, TestContext.CancellationToken)).Status.ShouldBe(RepoLockStatus.Held);
+        raised.ShouldBeEmpty();
         await repo.EnsureInitializedAsync(TestContext.CancellationToken);
 
         raised.ShouldHaveSingleItem().IsComplete.ShouldBeTrue();
@@ -412,6 +416,8 @@ public sealed class FileRepoUpgradeTests
             h.ShouldOpenWithTheEarlierFormat();
         }
 
+        // The short access wait is for the open that fails. This take succeeds, and can be slower than that on a loaded machine.
+        await repo.Owner.TakeOnceAsync(cancellationToken: TestContext.CancellationToken).WaitAsync(RepoOwnerTestHarness.Timeout);
         await repo.EnsureInitializedAsync(TestContext.CancellationToken);
         h.ReadInfo().Versions.Format.ShouldBe(3);
     }

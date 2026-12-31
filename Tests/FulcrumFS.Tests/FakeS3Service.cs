@@ -28,9 +28,23 @@ internal sealed class FakeS3Service : HttpMessageHandler
     private readonly Dictionary<string, Upload> _uploads = [];
     private readonly List<FakeS3Request> _requests = [];
     private readonly List<Func<Answer>> _lateRequests = [];
+    private readonly List<(Task Delay, CancellationToken CancellationToken)> _heldUp = [];
 
     // Asked for every request before it is carried out. Null lets it through.
     public Func<FakeS3Request, FakeS3Fault?>? Fault { get; set; }
+
+    // Asked for every request before Fault. The request is carried out once the task has ended, whether or not the client still waits for the answer. Null
+    // lets it through.
+    public Func<FakeS3Request, Task?>? CarryOutAfter { get; set; }
+
+    // Whether a request waits for its task of CarryOutAfter, and the client still waits for the answer. It is false from the moment on that either ends.
+    public bool IsHoldingUp
+    {
+        get {
+            lock (_sync)
+                return _heldUp.Exists(h => !h.Delay.IsCompleted && !h.CancellationToken.IsCancellationRequested);
+        }
+    }
 
     // Asked for every key of a deletion. A code is the error that the key fails with.
     public Func<string, string?>? DeleteError { get; set; }
@@ -126,6 +140,14 @@ internal sealed class FakeS3Service : HttpMessageHandler
         lock (_sync)
             _requests.Add(call);
 
+        if (CarryOutAfter?.Invoke(call) is { } delay)
+        {
+            lock (_sync)
+                _heldUp.Add((delay, cancellationToken));
+
+            return CreateResponse(request, call, await CarryOutLaterAsync().WaitAsync(cancellationToken));
+        }
+
         var fault = Fault?.Invoke(call);
         Answer answer;
 
@@ -173,6 +195,14 @@ internal sealed class FakeS3Service : HttpMessageHandler
             answer = answer with { Content = new TruncatedContent(answer.Body) };
 
         return CreateResponse(request, call, answer);
+
+        async Task<Answer> CarryOutLaterAsync()
+        {
+            await delay;
+
+            lock (_sync)
+                return CarryOut(call);
+        }
     }
 
     private static int CompareKeys(string? x, string? y) => Encoding.UTF8.GetBytes(x!).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(y!));

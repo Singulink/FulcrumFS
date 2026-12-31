@@ -104,10 +104,13 @@ public sealed class RepoHousekeepingDeletionTests
 
         var due = h.Due;
 
-        // Something holds the file's lock: an add, or a variant operation at its move-in.
+        // Something holds the file's lock: an add, or a variant operation at its move-in. The run asks for it right after it has read its input.
+        using var inputRead = new ManualResetEventSlim();
+        h.At(RepoHousekeepingStep.InputRead, inputRead.Set);
         var held = await h.Owner.FileLocks.LockAsync(file);
         var run = Task.Run(() => h.RunAsync(due));
 
+        inputRead.Wait(RepoOwnerTestHarness.Timeout).ShouldBeTrue();
         await Task.Delay(300);
         run.IsCompleted.ShouldBeFalse();
 
@@ -147,9 +150,13 @@ public sealed class RepoHousekeepingDeletionTests
 
         h.Run.StepHook = (step, _) => insideDeletions = step is RepoHousekeepingStep.InputRead || (insideDeletions && step is not RepoHousekeepingStep.DeletionsCarriedOut);
 
+        // The run asks for the file's lock right after it has read its input.
+        using var inputRead = new ManualResetEventSlim();
+        h.At(RepoHousekeepingStep.InputRead, inputRead.Set);
         var held = await h.Owner.FileLocks.LockAsync(file);
         var run = Task.Run(() => h.RunAsync(due));
 
+        inputRead.Wait(RepoOwnerTestHarness.Timeout).ShouldBeTrue();
         await Task.Delay(300);
         run.IsCompleted.ShouldBeFalse();
 

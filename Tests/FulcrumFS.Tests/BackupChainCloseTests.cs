@@ -264,20 +264,17 @@ public sealed class BackupChainCloseTests
         await writer.CommitAsync(BackupChainLayout.ChainInfoFileKey, NewContent(), BackupCondition.MustNotExist, Token);
         await host.InterruptAsync(_chain, writer);
 
-        // What the timers that are set are for is not told apart: the clock is moved until the call has ended, and never by as much as a period at once.
-        var start = time.GetUtcNow();
         var close = BackupChainClose.CloseWaitingForLeaseAsync(target, _chain, time.ManualTimers, Token);
 
-        while (!close.IsCompleted)
-        {
-            if (time.ManualTimersSet > 0)
-                time.Advance(TimeSpan.FromSeconds(1));
+        // The one timer is that of the wait, since the writer that ended renews nothing any more.
+        await RepoOwnerTestHarness.WaitUntilAsync(() => time.ManualTimersSet is 1);
+        time.Advance(TimeSpan.FromMinutes(1));
+        close.IsCompleted.ShouldBeFalse();
+        time.ManualTimersSet.ShouldBe(1);
 
-            await Task.Delay(1, Token);
-        }
-
-        (await close).ShouldBeTrue();
-        (time.GetUtcNow() - start).ShouldBeGreaterThanOrEqualTo(TimeSpan.FromMinutes(1));
+        // The margin that is added to the period. The clock then stands still, so that the lease of the writer that closes the chain does not end meanwhile.
+        time.Advance(TimeSpan.FromSeconds(1));
+        (await close.WaitAsync(RepoOwnerTestHarness.Timeout, Token)).ShouldBeTrue();
 
         await using var reader = await target.OpenReaderAsync(_chain, Token);
         (await BackupChainInfoReader.TryReadAsync(reader, _chain, Token)).ShouldNotBeNull().File.Closing.ShouldNotBeNull();
@@ -292,14 +289,12 @@ public sealed class BackupChainCloseTests
 
         var close = BackupChainClose.CloseWaitingForLeaseAsync(target, _chain, _time.ManualTimers, Token);
 
-        while (_time.ManualTimersSet is 0)
-            await Task.Delay(1, Token);
-
+        await RepoOwnerTestHarness.WaitUntilAsync(() => _time.ManualTimersSet > 0);
         close.IsCompleted.ShouldBeFalse();
         getOpens().ShouldBe(1);
         _time.Advance(TimeSpan.FromMinutes(2));
 
-        await ShouldFailAsync(BackupTargetErrorKind.LeaseHeld, () => close);
+        await ShouldFailAsync(BackupTargetErrorKind.LeaseHeld, () => close.WaitAsync(RepoOwnerTestHarness.Timeout));
         getOpens().ShouldBe(2);
         GetInfo(target).Closing.ShouldBeNull();
     }
@@ -327,11 +322,9 @@ public sealed class BackupChainCloseTests
 
         var close = BackupChainClose.CloseWaitingForLeaseAsync(target, _chain, _time.ManualTimers, cancellation.Token);
 
-        while (_time.ManualTimersSet is 0)
-            await Task.Delay(1, Token);
-
+        await RepoOwnerTestHarness.WaitUntilAsync(() => _time.ManualTimersSet > 0);
         await cancellation.CancelAsync();
-        await Should.ThrowAsync<OperationCanceledException>(() => close);
+        await Should.ThrowAsync<OperationCanceledException>(() => close.WaitAsync(RepoOwnerTestHarness.Timeout));
         GetInfo(target).Closing.ShouldBeNull();
     }
 

@@ -931,9 +931,10 @@ public sealed class RepoOwnerTakeTests
         result.Error.ShouldBeAssignableTo<OperationCanceledException>();
         (await Should.ThrowAsync<TimeoutException>(async () => await owner.EnsureLockAsync())).InnerException.ShouldBeAssignableTo<OperationCanceledException>();
 
-        // The take closed the lock file it had opened, and the next operation makes the take again.
+        // The take closed the lock file it had opened, and the next operation makes the take again. It has the usual wait, since this take succeeds and can be
+        // slower than the short one on a loaded machine.
         owner.StepHook = null;
-        await owner.EnsureLockAsync();
+        (await owner.TryEnsureLockAsync(RepoOwnerTestHarness.Timeout)).Status.ShouldBe(RepoLockStatus.Held);
         (owner.IsLockHeld, owner.SessionCount).ShouldBe((true, 1));
     }
 

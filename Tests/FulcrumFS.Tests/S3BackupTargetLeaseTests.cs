@@ -59,7 +59,7 @@ public sealed class S3BackupTargetLeaseTests : S3BackupTargetTestHarness
         // Another watches it for five minutes.
         for (int i = 0; i < 60; i++)
         {
-            await RunClockAsync(TimeSpan.FromSeconds(5));
+            await RunClockAsync(writer, TimeSpan.FromSeconds(5));
             (await ShouldFailAsync(BackupTargetErrorKind.LeaseHeld, async () => await OpenAsync())).RetryAfter.ShouldNotBeNull()
                 .ShouldBeInRange(TimeSpan.FromSeconds(1), S3Lease.Period);
             seen.Add(Convert.ToHexString(GetContent(S3ChainObjects.LeaseKey)!));
@@ -68,10 +68,10 @@ public sealed class S3BackupTargetLeaseTests : S3BackupTargetTestHarness
         writer.LeaseLost.IsCancellationRequested.ShouldBeFalse();
         await writer.PutAsync(NewKey(), Content(1), Token);
 
-        // One every 20 seconds, or a little later, since the clock runs on during a renewal.
+        // One every 20 seconds, since the clock stands still during a renewal.
         int renewals = GetRequests(FakeS3Operation.Put, S3ChainObjects.LeaseKey).Length - before;
-        renewals.ShouldBeInRange(10, 15);
-        seen.Count.ShouldBeInRange(renewals - 1, renewals + 1);
+        renewals.ShouldBe(15);
+        seen.Count.ShouldBe(renewals + 1);
     }
 
     [TestMethod]
@@ -133,16 +133,37 @@ public sealed class S3BackupTargetLeaseTests : S3BackupTargetTestHarness
     public async Task Lease_ThatCannotBeRenewedInTime_IsLostBeforeAnybodyCanTakeIt(bool hangs)
     {
         await using var writer = await CreateChainAsync();
-        long start = Host.Time.GetTimestamp();
+        int before = GetRequests(FakeS3Operation.Put, S3ChainObjects.LeaseKey).Length;
         Service.Fault = r => r.Key == LeaseObjectKey && r.Operation is FakeS3Operation.Put ? new(hangs ? FakeS3FaultKind.Hangs : FakeS3FaultKind.LostBefore) : null;
 
         // Somebody watches it from the start.
         await ShouldFailAsync(BackupTargetErrorKind.LeaseHeld, async () => await OpenAsync());
 
-        while (!writer.LeaseLost.IsCancellationRequested)
-            await RunClockAsync(TimeSpan.FromSeconds(1));
+        var second = TimeSpan.FromSeconds(1);
 
-        Host.Time.GetElapsedTime(start).ShouldBeInRange(S3Lease.Validity, S3Lease.Period - TimeSpan.FromSeconds(5));
+        if (hangs)
+        {
+            // The clock has to run on during a renewal that hangs, once its request has been sent. There is time for two.
+            await RunClockAsync(writer, S3Lease.RenewalInterval - second);
+            Host.Time.Advance(second);
+            await WaitForLeasePutsAsync(before + 1);
+            Host.Time.Advance(S3Lease.RenewalTimeout);
+            await RunClockAsync(writer, S3Lease.RenewalRetryDelay - second);
+            Host.Time.Advance(second);
+            await WaitForLeasePutsAsync(before + 2);
+            Host.Time.Advance(S3Lease.Validity - S3Lease.RenewalInterval - S3Lease.RenewalTimeout - S3Lease.RenewalRetryDelay - second);
+        }
+        else
+        {
+            await RunClockAsync(writer, S3Lease.Validity - second);
+            GetRequests(FakeS3Operation.Put, S3ChainObjects.LeaseKey).Length.ShouldBeGreaterThan(before);
+        }
+
+        writer.LeaseLost.IsCancellationRequested.ShouldBeFalse();
+
+        // It is lost once its time is over, with the clock standing still, and nobody can take it for some time after that.
+        Host.Time.Advance(second);
+        await RepoOwnerTestHarness.WaitUntilAsync(() => writer.LeaseLost.IsCancellationRequested);
         await ShouldFailAsync(BackupTargetErrorKind.LeaseHeld, async () => await OpenAsync());
 
         // Nothing more is sent.
@@ -164,8 +185,28 @@ public sealed class S3BackupTargetLeaseTests : S3BackupTargetTestHarness
 
         // Longer than one renewal repeats its request. If they are carried out, the lease has another tag than the holder knows.
         FailFirst(FakeS3Operation.Put, new(isCarriedOut ? FakeS3FaultKind.LostAfter : FakeS3FaultKind.LostBefore), times: 5, objectKey: LeaseObjectKey);
-        await RunClockAsync(TimeSpan.FromMinutes(2));
+        await RunClockAsync(writer, TimeSpan.FromMinutes(2));
 
+        writer.LeaseLost.IsCancellationRequested.ShouldBeFalse();
+        await writer.PutAsync(NewKey(), Content(1), Token);
+    }
+
+    // As on a connection that has gone without a word: the time that the lease still has is not spent on waiting for one answer.
+    [TestMethod]
+    public async Task Lease_WhoseRenewalIsNotAnswered_IsRenewedByTheNextRequest()
+    {
+        await using var writer = await CreateChainAsync();
+        int before = GetRequests(FakeS3Operation.Put, S3ChainObjects.LeaseKey).Length;
+        FailFirst(FakeS3Operation.Put, new(FakeS3FaultKind.Hangs), objectKey: LeaseObjectKey);
+
+        await RunClockAsync(writer, S3Lease.RenewalInterval - TimeSpan.FromSeconds(1));
+        Host.Time.Advance(TimeSpan.FromSeconds(1));
+        await WaitForLeasePutsAsync(before + 1);
+        Host.Time.Advance(S3Lease.RenewalTimeout);
+        await RunClockAsync(writer, S3Lease.RenewalRetryDelay);
+        GetRequests(FakeS3Operation.Put, S3ChainObjects.LeaseKey).Length.ShouldBe(before + 2);
+
+        await RunClockAsync(writer, TimeSpan.FromMinutes(2));
         writer.LeaseLost.IsCancellationRequested.ShouldBeFalse();
         await writer.PutAsync(NewKey(), Content(1), Token);
     }
@@ -178,11 +219,9 @@ public sealed class S3BackupTargetLeaseTests : S3BackupTargetTestHarness
         Service.Fault = r => r.Key == Host.GetObjectKey(Chain, key) ? new(FakeS3FaultKind.Hangs) : null;
         var put = writer.PutAsync(key, Content(1), Token).AsTask();
 
-        while (GetRequests(FakeS3Operation.Put, key).Length is 0)
-            await Task.Delay(1, Token);
-
+        await RepoOwnerTestHarness.WaitUntilAsync(() => GetRequests(FakeS3Operation.Put, key).Length > 0);
         await Host.TakeLeaseAwayAsync(Chain, writer);
-        await ShouldFailAsync(BackupTargetErrorKind.LeaseLost, () => put);
+        await ShouldFailAsync(BackupTargetErrorKind.LeaseLost, () => put.WaitAsync(RepoOwnerTestHarness.Timeout));
     }
 
     // A machine that slept: its monotonic clock may have stood still, and the lease is long another's.
@@ -194,7 +233,7 @@ public sealed class S3BackupTargetLeaseTests : S3BackupTargetTestHarness
         Host.Time.UtcNow += S3Lease.Validity;
 
         await ShouldFailAsync(BackupTargetErrorKind.LeaseLost, async () => await writer.PutAsync(NewKey(), Content(1), Token));
-        await RunClockAsync(TimeSpan.FromSeconds(1));
+        await RunClockAsync(writer, TimeSpan.FromSeconds(1));
         writer.LeaseLost.IsCancellationRequested.ShouldBeTrue();
         Service.Requests.Length.ShouldBe(requests);
     }
@@ -249,7 +288,7 @@ public sealed class S3BackupTargetLeaseTests : S3BackupTargetTestHarness
 
             // The second commit waits for the first request of the one before it, which may be under way.
             var commit = writer.CommitAsync(planKey, Content(content), condition, Token).AsTask();
-            await RunClockAsync(commit);
+            await RunClockAsync(writer, commit);
 
             tag = await commit;
             (await writer.TryGetInfoAsync(planKey, Token)).ShouldNotBeNull().Tag.ShouldBe(tag);
@@ -311,13 +350,14 @@ public sealed class S3BackupTargetLeaseTests : S3BackupTargetTestHarness
         // Nothing but the time that goes by ends the flush.
         long start = Host.Time.GetTimestamp();
         var flush = writer.FlushAsync(Token).AsTask();
-        await RunClockAsync(S3BackupChainWriter.SettlingTime - TimeSpan.FromSeconds(5));
+        await RunClockAsync(writer, S3BackupChainWriter.SettlingTime - TimeSpan.FromSeconds(1));
         flush.IsCompleted.ShouldBeFalse();
 
         // It arrives, and changes nothing.
         Service.CarryOutLateRequests().ShouldBe([HttpStatusCode.OK]);
-        await RunClockAsync(flush);
-        Host.Time.GetElapsedTime(start).ShouldBeInRange(S3BackupChainWriter.SettlingTime, S3BackupChainWriter.SettlingTime + TimeSpan.FromSeconds(10));
+        await RunClockAsync(writer, TimeSpan.FromSeconds(1));
+        await flush.WaitAsync(TimeSpan.FromMinutes(1), Token);
+        Host.Time.GetElapsedTime(start).ShouldBe(S3BackupChainWriter.SettlingTime);
 
         // Without the wait the late request could have come after these.
         if (deletes)
@@ -341,10 +381,10 @@ public sealed class S3BackupTargetLeaseTests : S3BackupTargetTestHarness
 
         (await writer.DeleteAsync([key], Token)).ShouldBeEmpty();
         var flush = writer.FlushAsync(Token).AsTask();
-        await RunClockAsync(TimeSpan.FromSeconds(10));
+        await RunClockAsync(writer, TimeSpan.FromSeconds(10));
         flush.IsCompleted.ShouldBeFalse();
         Service.CarryOutLateRequests().ShouldBe([HttpStatusCode.OK]);
-        await RunClockAsync(flush);
+        await RunClockAsync(writer, flush);
 
         await writer.PutAsync(key, Content(2), Token);
         GetContent(key).ShouldBe([2]);
@@ -377,11 +417,9 @@ public sealed class S3BackupTargetLeaseTests : S3BackupTargetTestHarness
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
             var put = writer.PutAsync(key, Content(1), cancellation.Token).AsTask();
 
-            while (GetRequests(FakeS3Operation.Put, key).Length is 0)
-                await Task.Delay(1, Token);
-
+            await RepoOwnerTestHarness.WaitUntilAsync(() => GetRequests(FakeS3Operation.Put, key).Length > 0);
             await cancellation.CancelAsync();
-            await Should.ThrowAsync<OperationCanceledException>(() => put);
+            await Should.ThrowAsync<OperationCanceledException>(() => put.WaitAsync(RepoOwnerTestHarness.Timeout));
         }
         else
         {
@@ -409,10 +447,10 @@ public sealed class S3BackupTargetLeaseTests : S3BackupTargetTestHarness
 
         FailFirst(FakeS3Operation.Put, new(FakeS3FaultKind.Late), objectKey: Host.GetObjectKey(Chain, planKey));
         var commit = writer.CommitAsync(planKey, Content(3), BackupCondition.MustNotExist, Token).AsTask();
-        await RunClockAsync(commit);
+        await RunClockAsync(writer, commit);
 
         FailFirst(FakeS3Operation.Put, new(FakeS3FaultKind.Late), objectKey: LeaseObjectKey);
-        await RunClockAsync(TimeSpan.FromSeconds(30));
+        await RunClockAsync(writer, TimeSpan.FromSeconds(30));
         byte[] lease = GetContent(S3ChainObjects.LeaseKey)!;
 
         Service.CarryOutLateRequests().ShouldBe(Enumerable.Repeat(HttpStatusCode.PreconditionFailed, 3));
@@ -450,5 +488,10 @@ public sealed class S3BackupTargetLeaseTests : S3BackupTargetTestHarness
         Service.CarryOutLateRequests();
         GetContent(InfoKey).ShouldBe([newHolderHasCommitted ? (byte)3 : (byte)2]);
         GetContent(key).ShouldBe([2]);
+    }
+
+    private Task WaitForLeasePutsAsync(int count)
+    {
+        return RepoOwnerTestHarness.WaitUntilAsync(() => GetRequests(FakeS3Operation.Put, S3ChainObjects.LeaseKey).Length >= count);
     }
 }

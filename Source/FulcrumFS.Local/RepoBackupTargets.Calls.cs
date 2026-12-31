@@ -59,6 +59,8 @@ internal sealed partial class RepoBackupTargets
         foreach (var question in questions)
             _ = RunDetachedAsync(() => AskAsync(question));
 
+        _owner.StepHook?.Invoke(RepoOwnerStep.BackupTargetsCalled);
+
         try
         {
             await Task.WhenAll(questions.Select(q => q.Ended)).WaitAsync(AccessWait, cancellationToken).ConfigureAwait(false);
@@ -161,6 +163,8 @@ internal sealed partial class RepoBackupTargets
                 // Closing a chain never holds anything up (decision 183): it stays open, and can be closed by itself.
             }
         })).ToList();
+
+        _owner.StepHook?.Invoke(RepoOwnerStep.BackupTargetsCalled);
 
         try
         {
