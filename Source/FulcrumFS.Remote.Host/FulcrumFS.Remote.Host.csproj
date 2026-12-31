@@ -1,0 +1,14 @@
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <RootNamespace>FulcrumFS.Remote.Host</RootNamespace>
+    <TargetFramework>net10.0</TargetFramework>
+
+    <!-- The service, ready to run. It is published and not packed. -->
+    <IsPackable>false</IsPackable>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\FulcrumFS.Remote.Server\FulcrumFS.Remote.Server.csproj" />
+  </ItemGroup>
+</Project>

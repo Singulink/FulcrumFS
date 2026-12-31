@@ -7,11 +7,14 @@
       "Source\\FulcrumFS.Images\\FulcrumFS.Images.csproj",
       "Source\\FulcrumFS.Local\\FulcrumFS.Local.csproj",
       "Source\\FulcrumFS.Pdf\\FulcrumFS.Pdf.csproj",
+      "Source\\FulcrumFS.Remote.Host\\FulcrumFS.Remote.Host.csproj",
+      "Source\\FulcrumFS.Remote.Server\\FulcrumFS.Remote.Server.csproj",
       "Source\\FulcrumFS.S3\\FulcrumFS.S3.csproj",
       "Source\\FulcrumFS\\FulcrumFS.csproj",
       "Tests\\FulcrumFS.Tests\\FulcrumFS.Tests.csproj",
       "Tests\\FulcrumFS.Images.Tests\\FulcrumFS.Images.Tests.csproj",
-      "Tests\\FulcrumFS.Pdf.Tests\\FulcrumFS.Pdf.Tests.csproj"
+      "Tests\\FulcrumFS.Pdf.Tests\\FulcrumFS.Pdf.Tests.csproj",
+      "Tests\\FulcrumFS.Remote.Tests\\FulcrumFS.Remote.Tests.csproj"
     ]
   }
 }

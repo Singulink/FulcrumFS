@@ -13,6 +13,7 @@
     <PackageVersion Include="Singulink.Collections" Version="5.0.0" />
     <PackageVersion Include="Singulink.Enums" Version="3.0.0" />
     <PackageVersion Include="Singulink.IO.FileSystem" Version="3.5.0" />
+    <PackageVersion Include="Singulink.Net.Http.Api.Service" Version="7.0.2" />
     <PackageVersion Include="Singulink.Threading" Version="3.2.1" />
   </ItemGroup>
 
@@ -36,6 +37,7 @@
   </ItemGroup>
 
   <ItemGroup Label="Testing">
+    <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="10.0.15" />
     <PackageVersion Include="Microsoft.Extensions.Configuration" Version="10.0.15" />
     <PackageVersion Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.15" />
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />
