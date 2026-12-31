@@ -8,6 +8,11 @@ namespace FulcrumFS;
 public sealed partial class FileRepo
 {
     /// <summary>
+    /// Gets or sets an action that the tests run each time an enumeration has found a directory missing, before it looks for the files directory.
+    /// </summary>
+    internal Action? MissingDirectoryHook { get; set; }
+
+    /// <summary>
     /// Enumerates every file group in the repository. Intended for recovery and audit tooling.
     /// </summary>
     /// <param name="cancellationToken">A cancellation token that cancels the enumeration: its wait for the repository to be opened and for a housekeeping
@@ -32,6 +37,11 @@ public sealed partial class FileRepo
     /// <b>If the instance's session ends while the enumeration is under way,</b> as it does when the repository's volume is away for a moment, the
     /// enumeration throws an <see cref="IOException"/> at its next move: another instance may own the repository by then, and what this one read no
     /// longer says which files are being added. Enumerate again.</para>
+    /// <para>
+    /// <b>If the repository or its volume goes away while the enumeration is under way,</b> the enumeration throws, at the latest after the last file that it can
+    /// give, and does not end as if the files that it gave were all. If the repository is back before the enumeration comes to a directory that was away, it goes
+    /// on, and gives what it finds then. What it cannot notice is that something else took single directories out of the repository, or put other content in its
+    /// place, meanwhile: a directory that is missing while the files directory is there counts as one that the repository has removed.</para>
     /// <para>
     /// <b>Housekeeping waits for the reading of the journal, and for nothing else.</b> The journal is read in one piece while housekeeping runs are held
     /// off, and the groups are listed afterwards with nothing held between two moves. A housekeeping call or a scheduled run that comes during the
@@ -66,7 +76,8 @@ public sealed partial class FileRepo
     /// <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/>.</exception>
     /// <exception cref="NotSupportedException">The instance is read-only, and the repository is of format version 1 or 2, is being upgraded, or has a
     /// newer format version.</exception>
-    /// <exception cref="DirectoryNotFoundException">The files directory of the repository is missing.</exception>
+    /// <exception cref="DirectoryNotFoundException">The files directory of the repository is missing, or went away while the enumeration was under way.
+    /// </exception>
     /// <exception cref="InvalidDataException">The repository's info file is malformed.</exception>
     /// <exception cref="IOException">A file of the repository's records or a directory of the repository could not be read; or the instance's session
     /// ended while the enumeration was under way; or, on a read-only instance, the repository's records changed during each reading.</exception>
@@ -127,6 +138,11 @@ public sealed partial class FileRepo
                     }
                 }
             }
+
+            // The files directory is looked for wherever the walk finds a directory missing (see IsRemoved). This look is for a repository that has gone since the
+            // last of those, and for a chain that is being deleted.
+            flags.ThrowIfSessionEnded();
+            await ThrowIfGoneAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -135,48 +151,89 @@ public sealed partial class FileRepo
         }
     }
 
+    private async ValueTask ThrowIfGoneAsync(CancellationToken cancellationToken)
+    {
+        if (_readOnly is not null)
+            await _readOnly.ThrowIfGoneAsync(cancellationToken).ConfigureAwait(false);
+        else
+            ThrowIfFilesDirectoryGone();
+    }
+
+    private void ThrowIfFilesDirectoryGone()
+    {
+        if (_readOnly is not null)
+        {
+            _readOnly.ThrowIfGone(null);
+        }
+        else if (!_layout.FilesDirectory.Exists)
+        {
+            throw new DirectoryNotFoundException(
+                $"The files directory of the FulcrumFS repository at '{BaseDirectory.PathDisplay}' went away while its files were being enumerated, so " +
+                "some of them may not have been given. Enumerate again once it is back.");
+        }
+    }
+
     private static bool IsShardName(string name) => name.Length is 2 && char.IsAsciiHexDigitLower(name[0]) && char.IsAsciiHexDigitLower(name[1]);
 
-    private static List<IAbsoluteDirectoryPath> GetChildShardDirectories(IAbsoluteDirectoryPath shard1)
+    private List<IAbsoluteDirectoryPath> GetChildShardDirectories(IAbsoluteDirectoryPath shard1)
     {
-        try
+        for (int attempt = 1; ; attempt++)
         {
-            return shard1.GetChildDirectories().Where(d => IsShardName(d.Name)).ToList();
+            try
+            {
+                return shard1.GetChildDirectories().Where(d => IsShardName(d.Name)).ToList();
+            }
+            catch (DirectoryNotFoundException)
+            {
+                if (IsRemoved(attempt))
+                    return [];
+            }
         }
-        catch (DirectoryNotFoundException)
-        {
-            // Removed while the walk was in progress; nothing in it can be reported.
-            return [];
-        }
+    }
+
+    // Whether a directory that was found missing was removed while the walk was in progress, so that nothing in it can be reported. The files directory can have
+    // been gone as well and be back by the time it is looked for here, so the directory is listed once more, now that the files directory is there.
+    private bool IsRemoved(int attempt)
+    {
+        MissingDirectoryHook?.Invoke();
+        ThrowIfFilesDirectoryGone();
+        return attempt is 2;
     }
 
     // Lists the group directories of a second-level shard that are exactly where the repository looks for their file IDs: a lowercase file ID in the
     // shards its ID maps to. A group directory anywhere else is unreachable by every other operation, so reporting it would hand the caller a file ID
     // that the repository then reports as not found.
-    private static void ListGroups(
+    private void ListGroups(
         string shard1Name, IAbsoluteDirectoryPath shard2, List<(FileId FileId, DateTime CreationTimeUtc, IAbsoluteDirectoryPath Path)> groups)
     {
-        groups.Clear();
+        string shard2Name = shard2.Name;
 
-        try
+        for (int attempt = 1; ; attempt++)
         {
-            string shard2Name = shard2.Name;
-
-            foreach (var info in shard2.GetChildDirectoriesInfo())
-            {
-                string name = info.Path.Name;
-
-                if (FileId.TryParseUnsafe(name, out var fileId) && name.AsSpan(9, 2).SequenceEqual(shard1Name.AsSpan()) &&
-                    name.AsSpan(11, 2).SequenceEqual(shard2Name.AsSpan()))
-                {
-                    groups.Add((fileId, info.CreationTimeUtc, info.Path));
-                }
-            }
-        }
-        catch (DirectoryNotFoundException)
-        {
-            // Removed while the walk was in progress; nothing in it can be reported.
             groups.Clear();
+
+            try
+            {
+                foreach (var info in shard2.GetChildDirectoriesInfo())
+                {
+                    string name = info.Path.Name;
+
+                    if (FileId.TryParseUnsafe(name, out var fileId) && name.AsSpan(9, 2).SequenceEqual(shard1Name.AsSpan()) &&
+                        name.AsSpan(11, 2).SequenceEqual(shard2Name.AsSpan()))
+                    {
+                        groups.Add((fileId, info.CreationTimeUtc, info.Path));
+                    }
+                }
+
+                return;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                groups.Clear();
+
+                if (IsRemoved(attempt))
+                    return;
+            }
         }
     }
 

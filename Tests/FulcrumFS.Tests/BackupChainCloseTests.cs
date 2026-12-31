@@ -1,3 +1,4 @@
+using System.Text;
 using FulcrumFS.Backup;
 
 namespace FulcrumFS;
@@ -147,6 +148,106 @@ public sealed class BackupChainCloseTests
         await ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => ListAsync(target));
     }
 
+    // --- The time ---
+
+    // Also of a run whose own time was not validated, and of one that chain.info is behind: the clock gave that time as well.
+    [TestMethod]
+    [DataRow(-1, false)]
+    [DataRow(0, true)]
+    [DataRow(1, true)]
+    public async Task Close_RecordsTheTimeOfTheClock_UnlessTheNewestManifestIsLater(int secondsAfterTheSeal, bool isRecorded)
+    {
+        var target = NewTarget();
+        SetManifest(target, 42, _now.AddDays(-1));
+        SetManifest(target, 43, _now.AddSeconds(-secondsAfterTheSeal));
+
+        (await CloseAsync(target)).ShouldBeTrue();
+        GetInfo(target).Closing.ShouldBe(new BackupChainClosing(42, isRecorded ? _now : null));
+    }
+
+    // The times of a chain are rounded up to the second.
+    [TestMethod]
+    public async Task Close_InTheSecondInWhichTheLastRunWasSealed_RecordsTheTime()
+    {
+        var target = NewTarget();
+        SetManifest(target, 42, _now.AddMilliseconds(300));
+        _time.Advance(TimeSpan.FromMilliseconds(500));
+
+        (await CloseAsync(target)).ShouldBeTrue();
+        ShouldBeClosedAt(target, _now.AddSeconds(1));
+    }
+
+    [TestMethod]
+    [DataRow("damaged")]
+    [DataRow("newer")]
+    [DataRow("gone")]
+    public async Task Close_ChainWhoseNewestManifestCannotBeRead_ClosesIt_WithoutATime(string kind)
+    {
+        var target = NewTarget();
+        string key = BackupChainLayout.GetManifestKey(42);
+        SetManifest(target, 42, _now.AddDays(-1));
+
+        if (kind is "damaged")
+        {
+            target.SetObject(_chain, key, "damaged"u8.ToArray());
+        }
+        else if (kind is "newer")
+        {
+            string title = $"{ManifestFormat.Title} {BackupLineFormat.Version}\n";
+            string manifest = Encoding.ASCII.GetString(target.GetObjects(_chain)[key]);
+            manifest.ShouldStartWith(title);
+            target.SetObject(_chain, key, Encoding.ASCII.GetBytes($"{ManifestFormat.Title} {BackupLineFormat.Version + 1}\n{manifest[title.Length..]}"));
+        }
+        else
+        {
+            // Between the listing and the read.
+            target.Calling = call =>
+            {
+                if (call is { Operation: FakeBackupOperation.OpenRead } && call.Key == key)
+                    target.RemoveObject(_chain, key);
+
+                return Task.CompletedTask;
+            };
+        }
+
+        (await CloseAsync(target)).ShouldBeTrue();
+        GetInfo(target).Closing.ShouldBe(new BackupChainClosing(42, null));
+    }
+
+    // Such as a key that may not list.
+    [TestMethod]
+    public async Task Close_ChainWhoseManifestsCannotBeListed_ClosesIt_WithoutATime()
+    {
+        var target = NewTarget();
+        SetManifest(target, 42, _now.AddDays(-1));
+        target.Fail(new FakeBackupFailure(FakeBackupOperation.List, BackupTargetErrorKind.AccessDenied));
+
+        (await CloseAsync(target)).ShouldBeTrue();
+        GetInfo(target).Closing.ShouldBe(new BackupChainClosing(42, null));
+    }
+
+    // What passes is not taken for an answer about the manifest: the next attempt records the time.
+    [TestMethod]
+    [DataRow(nameof(FakeBackupOperation.List))]
+    [DataRow(nameof(FakeBackupOperation.OpenRead))]
+    public async Task Close_WhoseTargetGoesBeforeTheManifestIsRead_Fails_AndCanBeRepeated(string operation)
+    {
+        var target = NewTarget();
+        string key = BackupChainLayout.GetManifestKey(42);
+        SetManifest(target, 42, _now.AddDays(-1));
+
+        target.Fail(new FakeBackupFailure(Enum.Parse<FakeBackupOperation>(operation), BackupTargetErrorKind.Unreachable)
+        {
+            Key = operation is nameof(FakeBackupOperation.OpenRead) ? key : null,
+        });
+
+        await ShouldFailAsync(BackupTargetErrorKind.Unreachable, () => CloseAsync(target));
+        GetInfo(target).Closing.ShouldBeNull();
+
+        (await CloseAsync(target)).ShouldBeTrue();
+        ShouldBeClosedAt(target, _now);
+    }
+
     // --- Changes in between ---
 
     // Also what a target answers with a conflict whose provider sent the commit again after it had been carried out.
@@ -294,7 +395,7 @@ public sealed class BackupChainCloseTests
         getOpens().ShouldBe(1);
         _time.Advance(TimeSpan.FromMinutes(2));
 
-        await ShouldFailAsync(BackupTargetErrorKind.LeaseHeld, () => close.WaitAsync(RepoOwnerTestHarness.Timeout));
+        await ShouldFailAsync(BackupTargetErrorKind.LeaseHeld, () => close.WaitAsync(RepoOwnerTestHarness.Timeout, Token));
         getOpens().ShouldBe(2);
         GetInfo(target).Closing.ShouldBeNull();
     }
@@ -308,7 +409,8 @@ public sealed class BackupChainCloseTests
         var getOpens = CountOpens(target);
 
         await ShouldFailAsync(
-            BackupTargetErrorKind.LeaseHeld, () => BackupChainClose.CloseWaitingForLeaseAsync(target, _chain, _time.ManualTimers, Token));
+            BackupTargetErrorKind.LeaseHeld,
+            () => BackupChainClose.CloseWaitingForLeaseAsync(target, _chain, _time.ManualTimers, Token).WaitAsync(RepoOwnerTestHarness.Timeout, Token));
 
         getOpens().ShouldBe(1);
     }
@@ -324,7 +426,7 @@ public sealed class BackupChainCloseTests
 
         await RepoOwnerTestHarness.WaitUntilAsync(() => _time.ManualTimersSet > 0);
         await cancellation.CancelAsync();
-        await Should.ThrowAsync<OperationCanceledException>(() => close.WaitAsync(RepoOwnerTestHarness.Timeout));
+        await Should.ThrowAsync<OperationCanceledException>(() => close.WaitAsync(RepoOwnerTestHarness.Timeout, Token));
         GetInfo(target).Closing.ShouldBeNull();
     }
 
@@ -388,6 +490,12 @@ public sealed class BackupChainCloseTests
     private static void ShouldBeClosedAt(FakeBackupTarget target, DateTime time)
     {
         GetInfo(target).Closing.ShouldBe(new BackupChainClosing(42, time));
+    }
+
+    private static void SetManifest(FakeBackupTarget target, long run, DateTime sealedAt)
+    {
+        var header = new ManifestHeader(_chain.ChainId, new(run, Guid.NewGuid()), run, null, new BackupRunTimes(sealedAt, sealedAt, sealedAt, null));
+        target.SetObject(_chain, BackupChainLayout.GetManifestKey(run), RestoreTestHarness.Write(header, []));
     }
 
     // Does something once, when a call of a kind is about to be made.

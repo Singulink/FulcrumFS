@@ -410,6 +410,46 @@ public sealed class FileRepoEnumerateTests
         t.Repo.Owner.IsLockHeld.ShouldBeTrue();
     }
 
+    // Also after the last file: what was read of the files that were given last may not hold, and directories can have been missed.
+    [TestMethod]
+    public async Task LostLock_AfterTheLastFile_TheNextMoveThrows()
+    {
+        await using var t = await FileRepoEnumerateTestHarness.CreateAsync();
+        t.Journal.CreateFile();
+
+        await using var enumerator = t.Repo.EnumerateFilesAsync(TestContext.CancellationToken).GetAsyncEnumerator(TestContext.CancellationToken);
+        (await enumerator.MoveNextAsync()).ShouldBeTrue();
+
+        RepoOwnerTestHarness.FailHealthCheck(t.Repo.Owner);
+        (await Should.ThrowAsync<IOException>(async () => await enumerator.MoveNextAsync())).Message.ShouldContain("Enumerate again");
+    }
+
+    // As when the volume goes, before a health check has found it: every directory that is still to be listed is missing.
+    [TestMethod]
+    public async Task FilesDirectoryThatGoesDuringTheWalk_DoesNotEndAsIfItWasComplete()
+    {
+        await using var t = await FileRepoEnumerateTestHarness.CreateAsync();
+        t.Journal.CreateFiles(5);
+        var directory = t.Repo.FilesDirectory;
+        var away = t.Repo.BaseDirectory.CombineDirectory("files-away");
+        int count = 0;
+
+        var error = await Should.ThrowAsync<DirectoryNotFoundException>(async () =>
+        {
+            await foreach (var entry in t.Repo.EnumerateFilesAsync(TestContext.CancellationToken))
+            {
+                if (++count is 1)
+                    directory.MoveTo(away);
+            }
+        });
+
+        away.MoveTo(directory);
+        error.Message.ShouldContain("Enumerate again");
+        count.ShouldBeLessThan(5);
+
+        (await FileRepoEnumerateTestHarness.EnumerateAsync(t.Repo, TestContext.CancellationToken)).Count.ShouldBe(5);
+    }
+
     [TestMethod]
     public async Task FromInsideTheResolver_Throws()
     {

@@ -6,7 +6,8 @@ namespace FulcrumFS;
 /// <remarks>
 /// <b>A chain whose description cannot be read is listed as well,</b> with the reason in <see cref="Failure"/>. Only <see cref="RepositoryId"/>,
 /// <see cref="ChainId"/> and <see cref="Failure"/> can be used then, and every other property throws an <see cref="InvalidOperationException"/>, so that
-/// nothing is taken for something that the chain says.
+/// nothing is taken for something that the chain says. So look at <see cref="Failure"/> before an instance is given to something that reads all of its
+/// properties, such as a serializer or a structured log. <see cref="object.ToString"/> never throws.
 /// </remarks>
 public sealed class BackupChainInfo
 {
@@ -48,10 +49,24 @@ public sealed class BackupChainInfo
     public BackupTargetContent Content => File.Content;
 
     /// <summary>
-    /// Gets a value indicating whether the chain is closed: it gets no more backups, and is deleted once it has been closed for its retention.
+    /// Gets a value indicating whether the chain is closed: it gets no more backups, and is deleted once it has been closed for its retention (see
+    /// <see cref="ClosedAt"/>).
     /// </summary>
     /// <exception cref="InvalidOperationException">The description of the chain could not be read (see <see cref="Failure"/>).</exception>
     public bool IsClosed => File.Closing is not null;
+
+    /// <summary>
+    /// Gets the time, in UTC, from which the retention of a closed chain counts: the chain is not deleted before this is <see cref="Retention"/> ago. It is
+    /// <see langword="null"/> while the chain is open, and for a closed chain for which no time is recorded yet.
+    /// </summary>
+    /// <remarks>
+    /// A closed chain without a time is kept until a trim records one, and its retention counts from then on. A time that lies in the future comes from a clock
+    /// that was ahead at the close, and the chain is kept until its retention after that time. The time can also be too early: it is what the clock gave, held
+    /// only against the newest times that the description of the chain and its newest backup have, and a trim does not rely on it alone, but keeps the chain
+    /// until every validated time of its backups is old enough as well. <see cref="FileRepoBackup.CloseChainAsync"/> says when a time is recorded.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The description of the chain could not be read (see <see cref="Failure"/>).</exception>
+    public DateTimeOffset? ClosedAt => File.Closing?.Time;
 
     /// <summary>
     /// Gets a value indicating whether the chain is being deleted. Some of what it held may be gone, so it cannot be restored from or opened any more. Only a

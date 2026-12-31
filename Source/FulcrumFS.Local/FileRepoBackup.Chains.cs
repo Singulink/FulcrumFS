@@ -44,6 +44,20 @@ public static partial class FileRepoBackup
     /// never deleted. <b>Closing cannot be undone.</b> Do not close the chain that a repository backs up to: its backups to that target stop, and the
     /// repository keeps the files that it deletes until a new chain is started there.</para>
     /// <para>
+    /// <b>The time of the close decides when the chain is deleted</b> (see <see cref="BackupChainInfo.ClosedAt"/>). It is that of the system clock of the machine
+    /// that makes this call, and is recorded only if the chain goes by the system clock (<see cref="BackupTimeValidation.SystemClock"/>) and that clock is not
+    /// behind the newest times that the description of the chain and its newest backup have. Otherwise, or if that backup cannot be read, the chain is closed
+    /// without a time: it is kept until the first trim that has a validated time records one, and its retention counts from then on. The time is held against
+    /// nothing else, so it is too early if the clock was behind at the last backup already, and a trim does not rely on it alone: it keeps the chain until every
+    /// validated time of its backups is old enough as well. A clock that is ahead cannot be noticed, and the chain is then kept for longer, until its retention
+    /// after the time that was recorded. Closing the chain again does not change its time.</para>
+    /// <para>
+    /// <b>For the time of a chain that goes by the system clock,</b> the call reads the manifest of the newest backup, the newest <c>.manifest</c> file in the
+    /// chain. If the target answers that it cannot be reached (<see cref="BackupTargetErrorKind.Unreachable"/>), the call fails, so that an outage that passes
+    /// does not cost the time. A manifest that stays unreachable, as one on a damaged part of a disk does, therefore keeps the chain from being closed until it
+    /// can be read again or is removed. A manifest that is missing already is not noticed: the clock is then held against what is left, and if that is nothing,
+    /// its time is recorded as it is.</para>
+    /// <para>
     /// <b>A chain that is closed already is left as it is,</b> with the time it was closed at, and so is one that is being deleted. A call that failed or was
     /// interrupted can be made again: it leaves the chain either open as it was or closed.</para>
     /// <para>
@@ -81,12 +95,17 @@ public static partial class FileRepoBackup
     /// that it holds and nothing else.</para>
     /// <para>
     /// <b>An enumeration</b> gives a file as indeterminate (see <see cref="RepoFileEntry.IsIndeterminate"/>) if it was backed up while it was not settled whether
-    /// the application's database references it, and no later backup has settled it. No file is pending deletion.</para>
+    /// the application's database references it, and no later backup has settled it. It also gives every file as indeterminate that a backup which has not
+    /// completed was to add to the chain, settled or not, since only the complete backup tells which are. No file is pending deletion.</para>
     /// <para>
     /// <b>It takes no lock, and creates and changes nothing in the chain.</b> Backups can be written to the chain meanwhile. What a backup has copied so far can
-    /// be seen before it is complete: a file that was just copied can lack variants and can appear without being indeterminate, and a variant that is being
-    /// replaced can be missing for a moment. On Windows a backup cannot replace or delete a file of the chain while a stream of the instance is open on it: it
-    /// tries again for a while and then fails, to be made again by a later run.</para>
+    /// be seen before it is complete: a file that was just copied can lack variants, and a variant that is being replaced can be missing for a moment. <b>This
+    /// stays so if the backup fails or is interrupted,</b> until a later one completes it, and for good if the chain is closed before that. An enumeration reads
+    /// once, at its start, which files are indeterminate, so a file that a backup copies after that can appear without being indeterminate. So can a file that an
+    /// interrupted backup has copied, if the repository was then set back to an earlier state, as from an image of its machine, and has begun another backup in
+    /// the place of that one, until a backup reports the file, and for good if none does. On Windows a backup
+    /// cannot replace or delete a file of the chain while a stream of the instance is open on it: it tries again for a while and then fails, to be made again by
+    /// a later run.</para>
     /// <para>
     /// <b>Nothing is read here.</b> The first operation opens the chain, as <see cref="FileRepo.EnsureInitializedAsync(CancellationToken)"/> does, and fails with
     /// one of these:</para>
@@ -100,8 +119,11 @@ public static partial class FileRepoBackup
     /// with as well.</item>
     /// </list>
     /// <para>
-    /// Each enumeration makes the same checks again. A fetch does not: files of a chain whose deletion begins after the open are reported as not found one after
-    /// another.</para>
+    /// Each enumeration makes the same checks again, at its start and once it has given the last file. So one during which the chain began to be deleted, or
+    /// during which it or the target went away, fails at the latest at its end instead of ending as if the files that it gave were all (see
+    /// <see cref="FileRepo.EnumerateFilesAsync"/> for what it cannot notice). It also fails, with a
+    /// <see cref="DirectoryNotFoundException"/> or an <see cref="InvalidDataException"/>, if the chain has lost what says which files are indeterminate. A fetch
+    /// makes no such checks: files of a chain whose deletion begins after the open are reported as not found one after another.</para>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="target"/> or <paramref name="chain"/> is <see langword="null"/>.</exception>
     public static FileRepo OpenChainReadOnly(FileSystemBackupTarget target, BackupChainInfo chain)

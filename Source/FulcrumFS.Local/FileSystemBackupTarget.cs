@@ -110,11 +110,25 @@ public sealed class FileSystemBackupTarget : BackupTarget
         {
             var chain = new BackupChainAddress(repositoryId, chainId);
 
-            if (GetChain(chain).HasChainInfo())
+            if (MayHaveChainInfo(chain))
                 chains.Add(chain);
         }
 
         return chains;
+    }
+
+    // One that cannot be looked at is listed, so that it does not end the listing: whoever reads the chain is told why.
+    private bool MayHaveChainInfo(BackupChainAddress chain)
+    {
+        try
+        {
+            return GetChain(chain).HasChainInfo();
+        }
+        catch (BackupTargetException)
+        {
+            FileSystemBackupErrors.ThrowIfTargetIsMissing(_directory);
+            return true;
+        }
     }
 
     // The IDs that directories in a directory have as their names. Whatever else is there means nothing.

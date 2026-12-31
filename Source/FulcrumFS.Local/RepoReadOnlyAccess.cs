@@ -32,7 +32,9 @@ namespace FulcrumFS;
 /// <para>
 /// <b>An instance for a backup chain</b> (the plan's 10.7) opens nothing else. Its open wants the info file to mark the directory as a chain, and the
 /// <c>chain.info</c> to be that of the chain and not to say that the chain is being deleted. Its flags are the markers of the chain's unresolved files,
-/// which are read once, with the same checks before: a run that is being applied meanwhile can change them during the reading.</para>
+/// and those that the plan of an apply which has not ended adds: an apply puts its markers only after its copies, and nothing but the plan names the files
+/// that it has copied before. They are read once, with the same checks before and after: the removal of a chain deletes the markers too. An apply that is
+/// under way can change them during the reading.</para>
 /// <para>
 /// The type is safe for concurrent use.</para>
 /// </remarks>
@@ -96,7 +98,8 @@ internal sealed class RepoReadOnlyAccess
 
     /// <summary>
     /// Gets or sets an action that the tests run before each reading of the flags, with the number of the reading from 1, once the listing that it
-    /// reads has been made.
+    /// reads has been made. Of a chain the first is the listing of the plans, once the chain has been checked, the second the reading of those that were listed,
+    /// and the third the reading of the markers.
     /// </summary>
     internal Action<int>? FlagsReadingHook { get; set; }
 
@@ -155,9 +158,9 @@ internal sealed class RepoReadOnlyAccess
     /// that found no file calls it: with the directory gone every file reads as not found, which is an answer about the repository and not about
     /// the file.
     /// </summary>
-    /// <param name="notFound">The failure of the fetch, which becomes the inner exception.</param>
+    /// <param name="notFound">The failure of the fetch, which becomes the inner exception, or <see langword="null"/> at the end of an enumeration.</param>
     /// <exception cref="DirectoryNotFoundException">The files directory is not there.</exception>
-    public void ThrowIfGone(Exception notFound)
+    public void ThrowIfGone(Exception? notFound)
     {
         if (Layout.FilesDirectory.Exists)
             return;
@@ -171,12 +174,29 @@ internal sealed class RepoReadOnlyAccess
     }
 
     /// <summary>
+    /// Throws if what an enumeration has walked is no longer there, as <see cref="ThrowIfGone"/> does. A chain is checked again as at its open, so this also
+    /// throws if the chain is being deleted.
+    /// </summary>
+    /// <exception cref="DirectoryNotFoundException">The files directory or the chain is not there.</exception>
+    /// <exception cref="InvalidOperationException">The chain is being deleted.</exception>
+    /// <exception cref="BackupTargetException">The target of the chain is not there or cannot be read.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
+    public async ValueTask ThrowIfGoneAsync(CancellationToken cancellationToken)
+    {
+        if (_chain is not null)
+            await CheckChainAsync(_chain, cancellationToken).ConfigureAwait(false);
+        else
+            ThrowIfGone(null);
+    }
+
+    /// <summary>
     /// Reads the flags of an enumeration without the lock (see the remarks of the type), on a thread of the thread pool.
     /// </summary>
     /// <exception cref="NotSupportedException">The repository has format version 2, is being upgraded, or has a newer format version, or the directory
     /// is a backup chain.</exception>
-    /// <exception cref="DirectoryNotFoundException">The base directory or a directory of the journal is missing.</exception>
-    /// <exception cref="InvalidDataException">The info file is malformed.</exception>
+    /// <exception cref="DirectoryNotFoundException">The base directory or a directory of the journal is missing, or the directory of the markers of a chain.
+    /// </exception>
+    /// <exception cref="InvalidDataException">The info file is malformed, or a plan of a chain is.</exception>
     /// <exception cref="IOException">A file or a directory of the journal could not be read, or the journal changed during each reading.</exception>
     /// <exception cref="UnauthorizedAccessException">A file or a directory of the journal could not be read for want of access.</exception>
     /// <exception cref="InvalidOperationException">The instance is for a backup chain, and the chain is being deleted or the directory is no chain.
@@ -265,10 +285,17 @@ internal sealed class RepoReadOnlyAccess
         return _chain is null ? ValueTask.FromResult(Open()) : OpenChainAsync(_chain, cancellationToken);
     }
 
-    // The open of a chain, and what each enumeration of one checks again. All is read, and nothing is held: a chain can be written to, closed and marked for
-    // deletion at any moment after this.
     private async ValueTask<OpenedRepository> OpenChainAsync(FileSystemBackupChain chain, CancellationToken cancellationToken)
     {
+        await CheckChainAsync(chain, cancellationToken).ConfigureAwait(false);
+        return new OpenedRepository(InfoFile.SupportedVersion, chain.Address.RepositoryId);
+    }
+
+    // What the open of a chain checks, and each enumeration of one again. Returns what its chain.info says. All is read, and nothing is held: a chain can be
+    // written to, closed and marked for deletion at any moment after this.
+    private async ValueTask<BackupChainInfoFile> CheckChainAsync(FileSystemBackupChain chain, CancellationToken cancellationToken)
+    {
+        BackupChainInfoFile file;
         string path = chain.Directory.PathDisplay;
 
         // A target that is away is told from a chain that does not exist.
@@ -303,7 +330,9 @@ internal sealed class RepoReadOnlyAccess
             if (await BackupChainInfoReader.TryReadAsync(reader, chain.Address, cancellationToken).ConfigureAwait(false) is not { } info)
                 throw NoChain();
 
-            if (info.File.IsBeingDeleted)
+            file = info.File;
+
+            if (file.IsBeingDeleted)
             {
                 throw new InvalidOperationException(
                     $"The backup chain at '{path}' is being deleted, and some of the files that it held may be gone, so it cannot be opened.");
@@ -313,17 +342,18 @@ internal sealed class RepoReadOnlyAccess
         if (!Layout.FilesDirectory.Exists)
             throw new DirectoryNotFoundException($"The backup chain at '{path}' is damaged: its files directory is missing.");
 
-        return new OpenedRepository(InfoFile.SupportedVersion, chain.Address.RepositoryId);
+        return file;
 
         DirectoryNotFoundException NoChain() => new(
             $"There is no backup chain at '{path}': the directory does not exist or is not that of a chain, or the chain was only half created or is all but " +
             "deleted.");
     }
 
-    // The flags of the files of a chain: those with a marker were unresolved in the last run that was applied (the plan's 10.7).
+    // The flags of the files of a chain (the plan's 10.7): those with a marker were unresolved in the last run that was applied, and of those that an apply which
+    // has not ended was to add nothing says yet which are.
     private async ValueTask<RepoFileFlags> ReadChainFlagsAsync(FileSystemBackupChain chain, CancellationToken cancellationToken)
     {
-        await OpenChainAsync(chain, cancellationToken).ConfigureAwait(false);
+        var info = await CheckChainAsync(chain, cancellationToken).ConfigureAwait(false);
 
         const string prefix = BackupChainLayout.IndeterminateDirectoryKey + "/";
         var flags = new JournalFileFlagsTable();
@@ -331,6 +361,12 @@ internal sealed class RepoReadOnlyAccess
 
         await using (reader.ConfigureAwait(false))
         {
+            // The plans come before the markers: an apply puts its markers before it deletes its plan, so one that ends in between is seen by its markers.
+            FlagsReadingHook?.Invoke(1);
+            await AddPlannedFilesAsync(reader, info, flags, cancellationToken).ConfigureAwait(false);
+
+            FlagsReadingHook?.Invoke(3);
+
             await foreach (var marker in reader.ListAsync(prefix, cancellationToken).ConfigureAwait(false))
             {
                 if (BackupText.TryParseFileId(marker.Key.AsSpan(prefix.Length), out var fileGuid))
@@ -338,8 +374,75 @@ internal sealed class RepoReadOnlyAccess
             }
         }
 
+        // That a file has no marker says something only if the markers were not deleted with the chain meanwhile, and are not lost. A chain has their directory
+        // from before it has a chain.info until its removal, also when it is empty.
+        await CheckChainAsync(chain, cancellationToken).ConfigureAwait(false);
+        var markersDirectory = chain.Directory.CombineDirectory(BackupChainLayout.IndeterminateDirectoryKey, PathOptions.None);
+
+        if (!markersDirectory.Exists)
+        {
+            throw new DirectoryNotFoundException(
+                $"The backup chain at '{chain.Directory.PathDisplay}' is damaged: its directory '{markersDirectory.Name}' is missing, so it cannot be said which " +
+                "of its files are indeterminate. Nothing was enumerated.");
+        }
+
         flags.Complete();
         return new RepoFileFlags(flags);
+    }
+
+    // Adds the files that the plan of an apply which has not committed its manifest adds to the chain. A plan up to the newest run of the chain means nothing.
+    // That run is the higher of the newest manifest and the run the chain is as of, whose manifest a trim can have removed.
+    private async ValueTask AddPlannedFilesAsync(
+        FileSystemBackupReader reader, BackupChainInfoFile chain, JournalFileFlagsTable flags, CancellationToken cancellationToken)
+    {
+        const string prefix = BackupChainLayout.BackupsDirectoryKey + "/";
+        var address = new BackupChainAddress(chain.RepositoryId, chain.ChainId);
+        var planRuns = new List<long>();
+        long newestRun = chain.AsOf?.Run ?? 0;
+
+        await foreach (var info in reader.ListAsync(prefix, cancellationToken).ConfigureAwait(false))
+        {
+            if (!BackupRunFileName.TryParse(info.Key.AsSpan(prefix.Length), out var name))
+                continue;
+
+            if (name.Kind is BackupRunFileKind.Manifest)
+                newestRun = Math.Max(newestRun, name.Run);
+            else if (name.Kind is BackupRunFileKind.ManifestPlan)
+                planRuns.Add(name.Run);
+        }
+
+        FlagsReadingHook?.Invoke(2);
+
+        foreach (long run in planRuns.Where(r => r > newestRun))
+        {
+            string key = BackupChainLayout.GetPlanKey(run);
+
+            try
+            {
+                var source = await reader.OpenReadAsync(key, 0, cancellationToken).ConfigureAwait(false);
+                await using var disposeSource = source.ConfigureAwait(false);
+                using var plan = ManifestReader.Open(source.Content);
+
+                if (plan.Header.ChainId != chain.ChainId || plan.Header.LastRun != run)
+                    throw new InvalidDataException($"It is that of run {plan.Header.LastRun} of the chain '{plan.Header.ChainId}'.");
+
+                while (plan.TryRead(out var line))
+                {
+                    if (line.Kind is ManifestLineKind.Added)
+                        flags.Add(line.FileGuid, JournalFileFlags.Indeterminate);
+                }
+            }
+            catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.NotFound)
+            {
+                // The apply has ended since the listing.
+            }
+            catch (InvalidDataException ex)
+            {
+                throw new InvalidDataException(
+                    $"The file '{key}' of the backup chain '{address}', which names the files that a backup that has not completed adds, is damaged: " +
+                    ex.Message, ex);
+            }
+        }
     }
 
     private OpenedRepository Open()

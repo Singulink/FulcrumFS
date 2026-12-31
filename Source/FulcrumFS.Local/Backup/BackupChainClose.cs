@@ -13,6 +13,11 @@ namespace FulcrumFS.Backup;
 /// <para>
 /// <b>The run</b> that is recorded is the one the chain is as of. An apply that was interrupted after its commit can have left a manifest one run ahead of it,
 /// which stays and which a restore reads like the others.</para>
+/// <para>
+/// <b>The time</b> decides when the chain is deleted whole, so one that is too early would cost the chain. None is recorded where the chain asks for a reference
+/// source, nor where the clock is behind the newest times that <c>chain.info</c> and the newest manifest have: the chain is kept, and the first trim with a
+/// validated time records it. A clock that is ahead cannot be told, and keeps the chain for longer. One that was behind at the last run already is not told
+/// either: that takes the headers of all manifests, which the trim reads, and the trim is what compares the time with them.</para>
 /// </remarks>
 internal static class BackupChainClose
 {
@@ -24,7 +29,8 @@ internal static class BackupChainClose
     /// </summary>
     /// <param name="target">The target.</param>
     /// <param name="address">The chain.</param>
-    /// <param name="timeProvider">The system clock, which gives the time of the close if the chain says that it is accepted as it is.</param>
+    /// <param name="timeProvider">The system clock, which gives the time of the close if the chain says that it is accepted as it is and has no later time.
+    /// </param>
     /// <param name="cancellationToken">The token to monitor for cancellation requests. A call that is cancelled may have closed the chain.</param>
     /// <returns><see langword="true"/> if the chain is closed now, whoever has closed it; <see langword="false"/> if the target has no such chain.</returns>
     /// <exception cref="BackupTargetException">Another writer holds the chain (<see cref="BackupTargetErrorKind.LeaseHeld"/>), and nothing was changed; or the
@@ -67,7 +73,9 @@ internal static class BackupChainClose
 
             // SEAM (the plan's 10.5, phase 5): the time for a chain that asks for a reference source, if the caller has a validated one. Without a time the first
             // trim that has one records it, and the retention of the chain counts from then on, which only keeps the chain for longer.
-            DateTime? time = current.File.TimeValidation is BackupTimeValidation.SystemClock ? timeProvider.GetUtcNow().UtcDateTime : null;
+            DateTime? time = current.File.TimeValidation is BackupTimeValidation.SystemClock
+                ? await TryGetTimeAsync(writer, current.File, timeProvider, cancellationToken).ConfigureAwait(false)
+                : null;
 
             var file = current.File with { Closing = new BackupChainClosing(current.File.AsOf?.Run, time) };
             var content = BackupContent.FromBytes(file.GetContent(Guid.NewGuid()));
@@ -112,5 +120,56 @@ internal static class BackupChainClose
 
         await Task.Delay(wait, timeProvider, cancellationToken).ConfigureAwait(false);
         return await CloseAsync(target, address, timeProvider, cancellationToken).ConfigureAwait(false);
+    }
+
+    // The time of the system clock, or null if the chain has a later one, which the clock must then have been set back from, or if that cannot be told. The
+    // newest manifest is looked at even if chain.info is behind it, and whether its time was validated or not.
+    private static async ValueTask<DateTime?> TryGetTimeAsync(
+        BackupChainWriter writer, BackupChainInfoFile file, TimeProvider timeProvider, CancellationToken cancellationToken)
+    {
+        // Rounded as the times of the chain are, so that a close in the same second as the seal of a run is not taken for one before it.
+        var now = BackupTime.RoundUp(timeProvider.GetUtcNow().UtcDateTime);
+
+        if (now < file.SealedBefore?.Time || now < file.TrimmedThrough?.Time)
+            return null;
+
+        try
+        {
+            long newestRun = 0;
+
+            await foreach (long run in BackupTargetWork.ListManifestsAsync(writer, cancellationToken).ConfigureAwait(false))
+                newestRun = run;
+
+            return newestRun > 0 && now < await ReadSealTimeAsync(writer, newestRun, cancellationToken).ConfigureAwait(false) ? null : now;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException || (ex is BackupTargetException { Kind: var kind } && IsLasting(kind)))
+        {
+            // Manifests that cannot be listed or read do not keep the chain from being closed: it could never be, and would never go.
+            return null;
+        }
+    }
+
+    // Whether a later attempt to read an object can be expected to fail in the same way.
+    private static bool IsLasting(BackupTargetErrorKind kind)
+    {
+        return kind is BackupTargetErrorKind.NotFound or BackupTargetErrorKind.AccessDenied or BackupTargetErrorKind.Refused or BackupTargetErrorKind.Mismatch
+            or BackupTargetErrorKind.Unsupported;
+    }
+
+    // Reads no more of the manifest than its header can have.
+    private static async ValueTask<DateTime> ReadSealTimeAsync(BackupChainWriter writer, long run, CancellationToken cancellationToken)
+    {
+        byte[] start = new byte[BackupLineFormat.MinBufferSize];
+        int length;
+
+        var source = await writer.OpenReadAsync(BackupChainLayout.GetManifestKey(run), 0, cancellationToken).ConfigureAwait(false);
+
+        await using (source.ConfigureAwait(false))
+            length = await source.Content.ReadAtLeastAsync(start, start.Length, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
+
+        using var stream = new MemoryStream(start, 0, length);
+        using var reader = ManifestReader.Open(stream, BackupLineFormat.MinBufferSize);
+
+        return reader.Header.Times.SealedAt;
     }
 }

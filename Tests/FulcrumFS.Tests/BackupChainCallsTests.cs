@@ -63,7 +63,7 @@ public abstract class BackupChainCallsTests
 
         chain.Failure.ShouldBeNull();
         (chain.RepositoryId, chain.ChainId, chain.Content).ShouldBe((full.RepositoryId, full.ChainId, BackupTargetContent.DeletedFilesOnly));
-        (chain.IsClosed, chain.IsBeingDeleted).ShouldBe((false, false));
+        (chain.IsClosed, chain.ClosedAt, chain.IsBeingDeleted).ShouldBe((false, null, false));
         (chain.FirstRestorableRun, chain.AsOfRun, chain.TrimmedThroughRun).ShouldBe((12, 42, 20));
         (chain.Retention, chain.TimeValidation).ShouldBe((TimeSpan.FromDays(35), BackupTimeValidation.SystemClock));
         (chain.AllowedClockOffset, chain.Bytes).ShouldBe((TimeSpan.FromMinutes(7), 183_421_177));
@@ -80,16 +80,18 @@ public abstract class BackupChainCallsTests
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task List_GivesAChainThatIsClosed_AndOneThatIsBeingDeleted(bool isBeingDeleted)
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public async Task List_GivesAChainThatIsClosed_WithItsTime_AndOneThatIsBeingDeleted(bool isBeingDeleted, bool hasTime)
     {
         await using var host = await CreateHostAsync();
         var target = host.GetTarget();
-        await CreateChainAsync(target, NewInfo() with { Closing = new BackupChainClosing(null, null), IsBeingDeleted = isBeingDeleted });
+        await CreateChainAsync(target, NewInfo() with { Closing = new BackupChainClosing(null, hasTime ? _now : null), IsBeingDeleted = isBeingDeleted });
 
         var chain = (await ListAsync(target)).ShouldHaveSingleItem();
         (chain.IsClosed, chain.IsBeingDeleted).ShouldBe((true, isBeingDeleted));
+        chain.ClosedAt.ShouldBe(hasTime ? new DateTimeOffset(_now, TimeSpan.Zero) : null);
     }
 
     [TestMethod]
@@ -135,10 +137,13 @@ public abstract class BackupChainCallsTests
         [
             () => chain.Content, () => chain.IsClosed, () => chain.IsBeingDeleted, () => chain.FirstRestorableRun, () => chain.AsOfRun,
             () => chain.TrimmedThroughRun, () => chain.Retention, () => chain.TimeValidation, () => chain.AllowedClockOffset, () => chain.Bytes,
+            () => chain.ClosedAt,
         ];
 
         foreach (var other in others)
             Should.Throw<InvalidOperationException>(other).InnerException.ShouldBeSameAs(chain.Failure);
+
+        chain.ToString().ShouldNotBeNullOrEmpty();
     }
 
     // --- Closing ---
@@ -171,6 +176,36 @@ public abstract class BackupChainCallsTests
         (after with { Closing = null, WriteId = Guid.Empty }).ShouldBe(before);
 
         (await ListAsync(target)).ShouldHaveSingleItem().IsClosed.ShouldBeTrue();
+    }
+
+    // The newest manifest says when the clock was last seen, and is longer than what is read of it.
+    [TestMethod]
+    [DataRow(-1, false)]
+    [DataRow(1, true)]
+    public async Task Close_ChainWithManifests_RecordsTheTime_UnlessTheNewestIsLater(int hoursAfterTheSeal, bool isRecorded)
+    {
+        await using var host = await CreateHostAsync();
+        var target = host.GetTarget();
+        var newest = new ChangeSetReference(12, Guid.NewGuid());
+        var chain = await CreateChainAsync(target, NewInfo(validation: BackupTimeValidation.SystemClock) with { FirstRestorableRun = 3, AsOf = newest });
+
+        await using (var writer = await target.OpenWriterAsync(chain, BackupChainOpenMode.Existing, Token))
+        {
+            await PutManifestAsync(new(9, Guid.NewGuid()), _now.AddDays(-1));
+            await PutManifestAsync(newest, _now.AddHours(-hoursAfterTheSeal));
+
+            async Task PutManifestAsync(ChangeSetReference run, DateTime sealedAt)
+            {
+                var header = new ManifestHeader(chain.ChainId, run, run.Run, null, new(sealedAt, sealedAt, sealedAt, BackupTimeValidation.SystemClock));
+                var lines = Enumerable.Range(0, 100).Select(_ => ManifestLine.Added(run.Run, FileId.CreateSecure().Guid, 5));
+                var content = BackupContent.FromBytes(RestoreTestHarness.Write(header, lines));
+
+                await writer.CommitAsync(BackupChainLayout.GetManifestKey(run.Run), content, BackupCondition.MustNotExist, Token);
+            }
+        }
+
+        (await BackupChainClose.CloseAsync(target, chain, new ManualTimeProvider(_now), Token)).ShouldBeTrue();
+        (await ReadInfoAsync(target, chain)).Closing.ShouldBe(new BackupChainClosing(12, isRecorded ? _now : null));
     }
 
     [TestMethod]

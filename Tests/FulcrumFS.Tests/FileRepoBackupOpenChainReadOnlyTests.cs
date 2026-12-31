@@ -91,6 +91,149 @@ public sealed class FileRepoBackupOpenChainReadOnlyTests
         await (await chain.OpenWriterAsync()).DisposeAsync();
     }
 
+    // Whatever the apply has copied so far, it has not said which of the files are settled. A plan beside the manifest of its run is only left over.
+    [TestMethod]
+    public async Task Enumerate_ChainWithThePlanOfAnApplyThatHasNotEnded_GivesTheFilesThatItAddsAsIndeterminate()
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        var (old, deleted, added, later) = (FileId.CreateSecure(), FileId.CreateSecure(), FileId.CreateSecure(), FileId.CreateSecure());
+
+        await using var writer = await chain.CreateAsync();
+        await FileSystemBackupTestChain.PutAsync(writer, (MainKey(old), "old"), (MainKey(deleted), "deleted"), (MainKey(added), "added"),
+            (MainKey(later), "later"));
+
+        await CommitRunFileAsync(chain, writer, BackupChainLayout.GetManifestKey(4), 4, ManifestLine.Added(4, old.Guid, 3));
+        await CommitRunFileAsync(chain, writer, BackupChainLayout.GetPlanKey(4), 4, ManifestLine.Added(4, old.Guid, 3));
+
+        await CommitRunFileAsync(
+            chain, writer, BackupChainLayout.GetPlanKey(5), 5, ManifestLine.Added(5, added.Guid, 5), ManifestLine.Deleted(5, deleted.Guid, 7));
+
+        // Another plan, which only a repository that was set back leaves: each counts by itself.
+        await CommitRunFileAsync(chain, writer, BackupChainLayout.GetPlanKey(6), 6, ManifestLine.Added(6, later.Guid, 5));
+
+        await using var repo = await OpenAsync(chain);
+        await ShouldBeIndeterminateAsync(added, later);
+
+        // The apply commits its manifest, and is interrupted before it deletes the plan.
+        await CommitRunFileAsync(chain, writer, BackupChainLayout.GetManifestKey(5), 5, ManifestLine.Added(5, added.Guid, 5));
+        await ShouldBeIndeterminateAsync(later);
+
+        async Task ShouldBeIndeterminateAsync(params FileId[] files)
+        {
+            var entries = await FileRepoEnumerateTestHarness.EnumerateAsync(repo, Token);
+            entries.Count.ShouldBe(4);
+            entries.Values.Where(e => e.IsIndeterminate).Select(e => e.FileId).ShouldBe(files, ignoreOrder: true);
+        }
+    }
+
+    // The apply puts its markers, commits its manifest and deletes its plan while the flags are read, also between the listing of the plan and its reading: the
+    // file shows by one or the other.
+    [TestMethod]
+    [DataRow(1)]
+    [DataRow(2)]
+    [DataRow(3)]
+    public async Task Enumerate_WhileAnApplyEnds_DoesNotMissItsUnresolvedFile(int reading)
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        var file = FileId.CreateSecure();
+        await using var writer = await chain.CreateAsync();
+        await FileSystemBackupTestChain.PutAsync(writer, (MainKey(file), "text"));
+        await CommitRunFileAsync(chain, writer, BackupChainLayout.GetPlanKey(5), 5, ManifestLine.Added(5, file.Guid, 4));
+
+        await using var repo = await OpenAsync(chain);
+
+        repo.ReadOnlyAccess.FlagsReadingHook = r =>
+        {
+            if (r == reading)
+                EndApplyAsync().GetAwaiter().GetResult();
+        };
+
+        (await FileRepoEnumerateTestHarness.EnumerateAsync(repo, Token))[file.Guid].IsIndeterminate.ShouldBeTrue();
+
+        async Task EndApplyAsync()
+        {
+            await FileSystemBackupTestChain.PutAsync(writer, (BackupChainLayout.GetIndeterminateKey(file.Guid), string.Empty));
+            await CommitRunFileAsync(chain, writer, BackupChainLayout.GetManifestKey(5), 5, ManifestLine.Added(5, file.Guid, 4));
+            (await writer.DeleteAsync([BackupChainLayout.GetPlanKey(5)], Token)).ShouldBeEmpty();
+        }
+    }
+
+    // Nothing else says which files are not settled.
+    [TestMethod]
+    [DataRow("damaged")]
+    [DataRow("another chain")]
+    [DataRow("another run")]
+    public async Task Enumerate_ChainWithAPlanThatIsDamaged_OrOfAnotherChainOrRun_IsRefused(string kind)
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        var file = FileId.CreateSecure();
+        await using var writer = await chain.CreateAsync();
+        await FileSystemBackupTestChain.PutAsync(writer, (MainKey(file), "text"));
+
+        int run = kind is "another run" ? 6 : 5;
+        byte[] plan = GetRunFile(kind is "another chain" ? Guid.NewGuid() : chain.Address.ChainId, run, ManifestLine.Added(run, file.Guid, 4));
+        string key = BackupChainLayout.GetPlanKey(5);
+        await writer.CommitAsync(key, BackupContent.FromBytes(kind is "damaged" ? plan[..^10] : plan), BackupCondition.MustNotExist, Token);
+
+        await using var repo = await OpenAsync(chain);
+        (await Should.ThrowAsync<InvalidDataException>(() => FileRepoEnumerateTestHarness.EnumerateAsync(repo, Token))).Message.ShouldContain(key);
+
+        // A fetch has no need of it.
+        (await FileRepoFetchTestHarness.ReadTextAsync(await repo.GetAsync(file, Token), Token)).ShouldBe("text");
+    }
+
+    // The removal of a chain marks it, and then deletes the markers before the files or after them.
+    [TestMethod]
+    [DataRow(1)]
+    [DataRow(2)]
+    [DataRow(3)]
+    public async Task Enumerate_ChainWhoseDeletionBeginsWhileTheFlagsAreRead_IsRefused(int reading)
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        var file = FileId.CreateSecure();
+        string marker = BackupChainLayout.GetIndeterminateKey(file.Guid);
+        await CreateAsync(chain, NewInfo(chain), file);
+
+        await using (var writer = await chain.OpenWriterAsync())
+            await FileSystemBackupTestChain.PutAsync(writer, (marker, string.Empty));
+
+        await using var repo = await OpenAsync(chain);
+        byte[] deleting = (NewInfo(chain) with { Closing = new BackupChainClosing(null, null), IsBeingDeleted = true }).GetContent(Guid.NewGuid());
+
+        repo.ReadOnlyAccess.FlagsReadingHook = r =>
+        {
+            if (r == reading)
+            {
+                File.WriteAllBytes(chain.GetFile(BackupChainLayout.ChainInfoFileKey).PathExport, deleting);
+                File.Delete(chain.GetFile(marker).PathExport);
+            }
+        };
+
+        // Before the first file is given, and not only at the end.
+        await using var enumerator = repo.EnumerateFilesAsync(Token).GetAsyncEnumerator(Token);
+        (await Should.ThrowAsync<InvalidOperationException>(async () => await enumerator.MoveNextAsync())).Message.ShouldContain("is being deleted");
+    }
+
+    [TestMethod]
+    public async Task Open_WithACancelledToken_IsCancelled_AndTheNextOneOpens()
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        var file = FileId.CreateSecure();
+        await CreateAsync(chain, NewInfo(chain), file);
+        var cancelled = new CancellationToken(true);
+
+        await using var repo = await OpenAsync(chain);
+        await Should.ThrowAsync<OperationCanceledException>(async () => await repo.ReadOnlyAccess.EnsureOpenAsync(cancelled));
+        repo.ReadOnlyAccess.IsOpen.ShouldBeFalse();
+
+        await Should.ThrowAsync<OperationCanceledException>(() => repo.EnsureInitializedAsync(cancelled));
+        await Should.ThrowAsync<OperationCanceledException>(async () => await repo.GetAsync(file, cancelled));
+        await Should.ThrowAsync<OperationCanceledException>(() => FileRepoEnumerateTestHarness.EnumerateAsync(repo, cancelled));
+        repo.ReadOnlyAccess.IsOpen.ShouldBeFalse();
+
+        (await FileRepoFetchTestHarness.ReadTextAsync(await repo.GetAsync(file, Token), Token)).ShouldBe("text");
+    }
+
     [TestMethod]
     public async Task Open_ChainThatIsBeingDeleted_IsRefused()
     {
@@ -265,6 +408,20 @@ public sealed class FileRepoBackupOpenChainReadOnlyTests
     private static BackupChainInfoFile NewInfo(FileSystemBackupTestChain chain, BackupTargetContent content = BackupTargetContent.AllFiles)
     {
         return new(chain.Address.ChainId, chain.Address.RepositoryId, content, new BackupPolicy(TimeSpan.FromDays(90), "target"));
+    }
+
+    // A manifest or a plan.
+    private static byte[] GetRunFile(Guid chainId, long run, params ManifestLine[] lines)
+    {
+        var time = new DateTime(2026, 11, 13, 2, 0, 0, DateTimeKind.Utc);
+        var header = new ManifestHeader(chainId, new(run, Guid.NewGuid()), run, null, new BackupRunTimes(time, time, time, null));
+
+        return RestoreTestHarness.Write(header, lines);
+    }
+
+    private static async Task CommitRunFileAsync(FileSystemBackupTestChain chain, BackupChainWriter writer, string key, long run, params ManifestLine[] lines)
+    {
+        await writer.CommitAsync(key, BackupContent.FromBytes(GetRunFile(chain.Address.ChainId, run, lines)), BackupCondition.MustNotExist, default);
     }
 
     // The chain with one file in it.

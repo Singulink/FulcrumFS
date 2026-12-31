@@ -104,10 +104,12 @@ public sealed class BackupTargetWorkTests
         await h.OpenOwnerAsync();
         var before = await h.ReadInfoAsync();
 
+        // A clock that is behind the seal of the last run in the chain gives no time.
+        h.Repo.Time.UtcNow = new DateTimeOffset(Times(1).SealedAt).AddHours(1);
         await CloseAsync(h.Address.ChainId);
 
         var after = await h.ReadInfoAsync();
-        DateTime? time = validation is BackupTimeValidation.SystemClock ? RepoOwnerTestHarness.StartTime.UtcDateTime : null;
+        DateTime? time = validation is BackupTimeValidation.SystemClock ? h.Repo.Time.UtcNow.UtcDateTime : null;
         after.Closing.ShouldBe(new BackupChainClosing(1, time));
         after.ShouldBe(before with { Closing = after.Closing, WriteId = after.WriteId });
 
