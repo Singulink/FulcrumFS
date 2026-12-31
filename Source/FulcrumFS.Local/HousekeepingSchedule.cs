@@ -62,6 +62,11 @@ public sealed class HousekeepingSchedule
     internal static readonly TimeSpan MaxBackoff = TimeSpan.FromHours(1);
 
     /// <summary>
+    /// The longest time to the next scheduled run while a backup policy is attached: one day, since the backups on the targets are trimmed once a day.
+    /// </summary>
+    internal static readonly TimeSpan TrimInterval = TimeSpan.FromDays(1);
+
+    /// <summary>
     /// The longest time a scheduled run keeps its place: one hour, or the interval if that is shorter. The run goes on after it gives its place
     /// up, and its result says that it overran.
     /// </summary>

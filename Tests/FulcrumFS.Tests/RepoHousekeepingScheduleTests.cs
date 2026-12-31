@@ -1107,6 +1107,163 @@ public sealed class RepoHousekeepingScheduleTests
         f.Overdue.ShouldBeEmpty();
     }
 
+    // Under a backup policy
+
+    [TestMethod]
+    public async Task Run_UnderAPolicy_ThatLeavesNothing_IsFollowedByOneADayLater_HoweverLongTheInterval()
+    {
+        await using var f = await Fixture.OpenUnderPolicyAsync(interval: TimeSpan.FromDays(7));
+
+        await f.CommitAsync();
+        await f.AdvanceAsync(Settling);
+
+        var run = f.Results.ShouldHaveSingleItem();
+        (run.Outcome, run.SealedRun, run.NextRunDue).ShouldBe((FileRepoRunOutcome.Completed, 1, f.Time.UtcNow + TimeSpan.FromDays(1)));
+        await f.WaitUntilTargetHasEverythingAsync();
+
+        await f.AdvanceToNextRunAsync();
+        (f.Results[^1].SealedRun, f.Results[^1].NextRunDue).ShouldBe((null, f.Time.UtcNow + TimeSpan.FromDays(1)));
+    }
+
+    // A journal that is past the size makes a run due after the settling time. A run that could not consume the lines would make the next due at once, over and
+    // over, so the size waits for the interval after it.
+    [TestMethod]
+    [DataRow(true, 15)]
+    [DataRow(false, 15)]
+    [DataRow(true, 3 * 24 * 60)]
+    [DataRow(false, 3 * 24 * 60)]
+    public async Task Run_ThatConsumesNothingUnderAPolicy_IsFollowedByOneAnIntervalLater_OrADay_HoweverManyLinesNoRunHasConsumed(bool hasServices, int minutes)
+    {
+        var interval = TimeSpan.FromMinutes(minutes);
+        await using var f = await Fixture.OpenUnderPolicyAsync(interval, hasServices);
+        var transaction = f.Owner.Journal.Begin();
+
+        // What is noted while the run is inside its steps is held as well.
+        f.Run.StepHook = (step, _) =>
+        {
+            if (step is RepoHousekeepingStep.TempCleared)
+                PassTheSize();
+
+            if (step is RepoHousekeepingStep.ReportCompleted)
+                throw new IOException("The volume is full.");
+        };
+
+        await f.CommitAsync();
+        await f.AdvanceAsync(Settling);
+
+        var run = f.Results.ShouldHaveSingleItem();
+        run.Outcome.ShouldBe(hasServices ? FileRepoRunOutcome.NotSealed : FileRepoRunOutcome.BackupNotConfigured);
+        run.ConsecutiveFailures.ShouldBe(0);
+        ShouldBeNext(run);
+
+        await f.AdvanceAsync(TimeSpan.FromMinutes(5));
+        PassTheSize();
+        f.Run.NextRunDue.ShouldBe(run.NextRunDue);
+
+        f.Run.StepHook = null;
+        await f.AdvanceToNextRunAsync();
+
+        if (!hasServices)
+        {
+            ShouldBeNext(f.Results[^1]);
+            return;
+        }
+
+        // Once a run has completed, the size counts again.
+        f.Results[^1].Outcome.ShouldBe(FileRepoRunOutcome.Completed);
+        await f.AdvanceAsync(TimeSpan.FromMinutes(5));
+        PassTheSize();
+        f.Run.NextRunDue.ShouldBe(f.Time.UtcNow + Settling);
+
+        // The trim brings a run once a day, whatever the interval.
+        void ShouldBeNext(FileRepoRunResult result)
+        {
+            if (interval < TimeSpan.FromDays(1))
+                ShouldBeSpread(result.NextRunDue, f.Time.UtcNow, interval);
+            else
+                result.NextRunDue.ShouldBe(f.Time.UtcNow + TimeSpan.FromDays(1));
+        }
+
+        void PassTheSize()
+        {
+            while (f.Owner.Journal.UnconsumedLength <= HousekeepingSchedule.OverdueJournalLength)
+                f.Owner.Journal.Delete(transaction, Guid.NewGuid()).ShouldBe(JournalDeleteResult.Recorded);
+
+            f.Owner.NoteRunDue(RepoRunDue.LeftByOperation);
+        }
+    }
+
+    [TestMethod]
+    public async Task Run_WhileATargetLacksSomething_IsFollowedByOneAnIntervalLater_AndByOneADayLaterOnceItHasEverything()
+    {
+        var work = new ScriptedBackupTargetWork();
+        await using var f = await Fixture.OpenUnderPolicyAsync(work: work);
+
+        // A target that does not answer has no chain, and is asked again by the next run.
+        work.HighestRun = (_, _) => throw new IOException("The target is away.");
+        await f.AdvanceAsync(Settling);
+        ShouldBeSpread(f.Results.ShouldHaveSingleItem().NextRunDue, f.Time.UtcNow, Interval);
+
+        // One that answers, and on which the work fails.
+        work.HighestRun = (_, _) => Task.FromResult(0L);
+        work.Script("local", _ => throw new IOException("The target is full."));
+        await f.AdvanceToNextRunAsync();
+        f.Results[^1].SealedRun.ShouldBe(1);
+        ShouldBeSpread(f.Results[^1].NextRunDue, f.Time.UtcNow, Interval);
+        await RepoOwnerTestHarness.WaitUntilAsync(() => f.Owner.BackupTargets.GetStatuses()[0].Failure is { Message: "The target is full." });
+
+        work.Script("local", null);
+        await f.AdvanceToNextRunAsync();
+        ShouldBeSpread(f.Results[^1].NextRunDue, f.Time.UtcNow, Interval);
+        await f.WaitUntilTargetHasEverythingAsync();
+
+        await f.AdvanceToNextRunAsync();
+        f.Results[^1].NextRunDue.ShouldBe(f.Time.UtcNow + TimeSpan.FromDays(1));
+    }
+
+    // Nothing but a change on the target ends that, so it brings no run by itself.
+    [TestMethod]
+    public async Task Run_WhoseTargetIsRefusedForItsNumber_IsFollowedByOneADayLater()
+    {
+        var work = new ScriptedBackupTargetWork { HighestRun = (_, _) => Task.FromResult(RepoBackupTargets.MaxHighestRun + 1) };
+        await using var f = await Fixture.OpenUnderPolicyAsync(work: work);
+        await f.AdvanceAsync(Settling);
+
+        var run = f.Results.ShouldHaveSingleItem();
+        (run.Outcome, run.NextRunDue).ShouldBe((FileRepoRunOutcome.Completed, f.Time.UtcNow + TimeSpan.FromDays(1)));
+        run.Targets.Single().Failure.ShouldNotBeNull();
+    }
+
+    [TestMethod]
+    public async Task WaitingFile_UnderAPolicy_MakesTheNextRunDueOneIntervalLater_AlsoUnderTheManualRule()
+    {
+        await using var f = await Fixture.OpenUnderPolicyAsync();
+        var time = f.Time.UtcNow.UtcDateTime;
+        var folder = f.Repo.Layout.Journal.GetWaitingDayFolder(time);
+
+        // The first run starts the base of the target, which is a reason of its own for a run an interval later.
+        await f.AdvanceAsync(Settling);
+        await f.WaitUntilTargetHasEverythingAsync();
+
+        // Written once the run has consumed what it read, so that the run leaves it.
+        f.Run.StepHook = (step, _) =>
+        {
+            if (step is RepoHousekeepingStep.TouchedGroupsTidied)
+            {
+                folder.Create();
+                File.WriteAllBytes(
+                    JournalWaitingFileName.ForRun(time, 7).GetFile(folder).PathExport,
+                    RepoHousekeepingTestHarness.RecordContent(JournalLine.Delete(f.Repo.CreateExistingFile())));
+
+                f.Owner.Journal.SetWaitingDays([time.Date]);
+            }
+        };
+
+        await f.AdvanceToNextRunAsync();
+        f.Results[^1].SealedRun.ShouldBeNull();
+        ShouldBeSpread(f.Results[^1].NextRunDue, f.Time.UtcNow, Interval);
+    }
+
     [TestMethod]
     public void Scheduler_CreatesItsTimerWithNoExecutionContext_AndLeavesTheFlowOfItsCreatorAsItWas()
     {
@@ -1229,12 +1386,15 @@ public sealed class RepoHousekeepingScheduleTests
             RepoHousekeepingScheduler? scheduler = null,
             JournalEngineOptions? journal = null,
             bool open = true,
-            bool create = true)
+            bool create = true,
+            FileRepoBackupServices? backupServices = null,
+            IBackupTargetWork? work = null)
         {
             repo ??= new RepoOwnerTestHarness();
 
             var owner = repo.NewOwner(
-                baseDirectory: baseDirectory, journal: journal, removalRule: removalRule, schedule: HousekeepingSchedule.Every(interval ?? Interval));
+                baseDirectory: baseDirectory, journal: journal, removalRule: removalRule, schedule: HousekeepingSchedule.Every(interval ?? Interval),
+                backupServices: backupServices, backupTargetWork: work);
 
             var fixture = new Fixture(repo, owner, scheduler ?? new RepoHousekeepingScheduler(repo.Time, repo.Time.ManualTimers));
 
@@ -1243,6 +1403,21 @@ public sealed class RepoHousekeepingScheduleTests
 
             return fixture;
         }
+
+        // The same over a repository with a backup policy for the target "local". The work on the target is scripted, and succeeds unless the test gives other
+        // work.
+        public static async Task<Fixture> OpenUnderPolicyAsync(TimeSpan? interval = null, bool hasServices = true, IBackupTargetWork? work = null)
+        {
+            var repo = new RepoOwnerTestHarness();
+            await repo.CreateRepositoryAsync();
+            repo.AttachPolicyOnDisk(BackupPolicyTestSupport.NewPolicy("local"));
+
+            var services = hasServices ? new BackupPolicyTestSupport.RecordingProvider().ToServices() : null;
+            return await OpenAsync(interval, repo: repo, create: false, backupServices: services, work: work ?? new ScriptedBackupTargetWork());
+        }
+
+        // Waits for the pass that a run started, after which the target is no reason for another run.
+        public Task WaitUntilTargetHasEverythingAsync() => RepoOwnerTestHarness.WaitUntilAsync(() => !Owner.BackupTargets.IsRunDue);
 
         // Moves the clock on, and waits for the runs that this started to return, their events included.
         public async Task AdvanceAsync(TimeSpan delta)

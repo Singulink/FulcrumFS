@@ -26,6 +26,12 @@ internal sealed class RepoHousekeepingOptions
     public TimeSpan FileLockWait { get; init; } = Timeout.InfiniteTimeSpan;
 
     /// <summary>
+    /// Gets the longest time that a run under a backup policy goes on trying to read the files that name the last change set, and then to replace
+    /// <c>backup/seq</c>, while something holds them. The default, <see langword="null"/>, is the usual access wait (see <see cref="RepoOwner.AccessWait"/>).
+    /// </summary>
+    public TimeSpan? SealFileWait { get; init; }
+
+    /// <summary>
     /// Gets the number of bytes of a file of the journal that a run holds in memory at once: of a segment or a carry of its input (see
     /// <see cref="JournalReader"/>), and of a lost file or a waiting file (see <see cref="JournalRecordLineReader"/>).
     /// </summary>
@@ -54,6 +60,9 @@ internal sealed class RepoHousekeepingOptions
             ArgumentOutOfRangeException.ThrowIfLessThan(FileLockWait, TimeSpan.Zero);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(FileLockWait, TimeSpan.FromMilliseconds(int.MaxValue));
         }
+
+        if (SealFileWait is { } sealFileWait)
+            ArgumentOutOfRangeException.ThrowIfLessThan(sealFileWait, TimeSpan.Zero, nameof(SealFileWait));
 
         ArgumentOutOfRangeException.ThrowIfLessThan(RecordBufferSize, JournalRecordLineReader.MinBufferSize);
         ArgumentOutOfRangeException.ThrowIfLessThan(CarriedLineBufferSize, 1);

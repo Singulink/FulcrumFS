@@ -382,9 +382,9 @@ internal sealed partial class RepoHousekeeping
         return true;
     }
 
-    // Reads one lost file into the map. With the time of the second step, it marks the lost file for its age and for the first of the two
-    // conditions under which a due lost file waits (the plan's 5.6): a file that it lists is being added by an unfinished transaction, one that is
-    // not staged, staged, or lost with no lost file yet. Files that a rollback in progress holds in the set do not make it wait: nothing can
+    // Reads one lost file into the map. With the time of the second step, it marks the lost file for its age, for whether its own transaction has yet to be
+    // consumed, on which a due lost file waits, and for the first of the two conditions of the plan's 5.6 under which one waits: a file that it lists is being
+    // added by an unfinished transaction, one that is not staged, staged, or lost with no lost file yet. Files that a rollback in progress holds in the set do not make it wait: nothing can
     // reference them. A damaged lost file is used by its well-formed lines, and is reported.
     private FileReading MapLostFile(JournalLostFileName name, IAbsoluteFilePath file, DateTime? utcNow, bool isOwn)
     {
@@ -418,6 +418,10 @@ internal sealed partial class RepoHousekeeping
 
             lostFile.IsOldEnough = IsOldEnough(name, now);
             lostFile.IsDue = isDue = lostFile.IsOldEnough && !_journal.IsLateCommitNoted(name.Transaction);
+
+            // The session still holds the transaction as lost: a run that was stopped before its carry was in place wrote the lost file, and the lines of the
+            // transaction are still in the input. Were the lost file resolved now, the third step of this run would find it gone and write it once more.
+            lostFile.IsWaiting = isDue && _journal.IsInMemory(name.Transaction);
         }
 
         try

@@ -132,6 +132,13 @@ public sealed class RepoHousekeepingCrashTests
         RepoHousekeepingStep.LostFilesTested or
         RepoHousekeepingStep.StagedAwaited or
         RepoHousekeepingStep.ReportCompleted or
+        RepoHousekeepingStep.ChangeSetWriting or
+        RepoHousekeepingStep.ChangeSetWritten or
+        RepoHousekeepingStep.ChangeSetFlushed or
+        RepoHousekeepingStep.ChangeSetMoved or
+        RepoHousekeepingStep.ChangeSetCommitted or
+        RepoHousekeepingStep.SequenceFileReady or
+        RepoHousekeepingStep.SequenceFileMoved or
         RepoHousekeepingStep.ReportCommitted);
 
     // Makes the workload, makes the run, which is interrupted at the specified point if one is given, moves the clock, lets the repository

@@ -188,9 +188,86 @@ public sealed class FileRepoBackupPolicyTests
     // The run after an attach
 
     [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task Run_AfterAnAttach_StopsAfterItsFirstSteps_WithAndWithoutServices_AndKeepsWhatWaits(bool hasServices)
+    public async Task Run_UnderAPolicy_ReportsWhatTransactionsAddedAndDeleted_AndKeepsTheDeletedFilesInTheRepository()
+    {
+        var owners = new RepoOwnerTestHarness();
+        var provider = new RecordingProvider();
+        await using var repo = NewRepo(owners, DeletedFileRemoval.After(TimeSpan.FromDays(300)), provider);
+        var changeSets = new SealedChangeSets(owners.Layout);
+
+        await repo.EnsureCreatedAsync(TestContext.CancellationToken);
+        await repo.SetBackupPolicyAsync(NewPolicy("local", "offsite"), cancellationToken: TestContext.CancellationToken);
+
+        // The targets do not answer, so no run starts the base of one, and each seals only what it has to report.
+        provider.Inside = (_, _) => throw new IOException("The target is away.");
+
+        var kept = await FileRepoTransactionTestHarness.CommittedFileAsync(repo);
+        var removed = await FileRepoTransactionTestHarness.CommittedFileAsync(repo);
+        var result = await repo.RunHousekeepingAsync(TestContext.CancellationToken);
+
+        (result.Outcome, result.HasBackupPolicy, result.SealedRun, result.NotSealed).ShouldBe((FileRepoRunOutcome.Completed, true, 1, NotSealedReason.None));
+        result.Targets.Select(target => target.TargetId).ShouldBe(["local", "offsite"]);
+        changeSets.Last.ShouldBe([ChangeSetLine.Added(kept.Guid), ChangeSetLine.Added(removed.Guid)], ignoreOrder: true);
+
+        // One transaction that adds and deletes, and one that is given up.
+        FileId added;
+
+        await using (var transaction = await repo.BeginTransactionAsync())
+        {
+            added = await FileRepoTransactionTestHarness.AddAsync(transaction);
+            await transaction.DeleteAsync(removed);
+            await transaction.CommitWithoutDatabaseAsync();
+        }
+
+        await using (var transaction = await repo.BeginTransactionAsync())
+            await FileRepoTransactionTestHarness.AddAsync(transaction);
+
+        result = await repo.RunHousekeepingAsync(TestContext.CancellationToken);
+
+        (result.Outcome, result.SealedRun, result.FilesRemoved).ShouldBe((FileRepoRunOutcome.Completed, 2, 0));
+        changeSets.Last.ShouldBe([ChangeSetLine.Added(added.Guid), ChangeSetLine.Deleted(removed.Guid)], ignoreOrder: true);
+        changeSets.ShouldMakeOneRow();
+
+        // The deleted file cannot be read any more, whatever the removal rule says, and is still there for the targets.
+        await Should.ThrowAsync<RepoFileNotFoundException>(async () => await repo.GetAsync(removed, TestContext.CancellationToken));
+        owners.Layout.GetRetainedGroupDirectory(removed.Guid).Exists.ShouldBeTrue();
+        (await repo.GetAsync(kept, TestContext.CancellationToken)).ShouldNotBeNull();
+
+        // With nothing more to report a run seals nothing.
+        result = await repo.RunHousekeepingAsync(TestContext.CancellationToken);
+        (result.Outcome, result.SealedRun).ShouldBe((FileRepoRunOutcome.Completed, null));
+        BackupEntries(owners.Layout).ShouldBe(["changes/", "changes/0000000001.changes", "changes/0000000002.changes", "policy", "seq", "targets/"]);
+    }
+
+    // SEAM (the plan's 10.3, slice T4): the work on a target cannot make a base yet. Until it can, every run starts the base of a target that answers, seals a
+    // change set for it, and the pass fails with nothing written. After that only the first run does.
+    [TestMethod]
+    public async Task Run_UnderAPolicy_WhoseTargetAnswers_SealsForItsBase_WithNothingToReport_AndThePassFails()
+    {
+        var owners = new RepoOwnerTestHarness();
+        await using var repo = NewRepo(owners);
+        var changeSets = new SealedChangeSets(owners.Layout);
+
+        await repo.EnsureCreatedAsync(TestContext.CancellationToken);
+        await repo.SetBackupPolicyAsync(NewPolicy("local"), cancellationToken: TestContext.CancellationToken);
+
+        for (int run = 1; run <= 2; run++)
+        {
+            var result = await repo.RunHousekeepingAsync(TestContext.CancellationToken);
+            (result.Outcome, result.SealedRun).ShouldBe((FileRepoRunOutcome.Completed, run));
+            changeSets.Last.ShouldBeEmpty();
+
+            var status = (await repo.WaitForTargetsAsync(cancellationToken: TestContext.CancellationToken)).ShouldHaveSingleItem();
+            (status.State, status.AppliedThroughRun).ShouldBe((BackupTargetState.Failed, null));
+            status.Failure.ShouldBeOfType<NotSupportedException>().Message.ShouldContain("no complete base");
+        }
+
+        changeSets.ShouldMakeOneRow();
+        BackupEntries(owners.Layout).ShouldBe(["changes/", "changes/0000000001.changes", "changes/0000000002.changes", "policy", "seq", "targets/"]);
+    }
+
+    [TestMethod]
+    public async Task Run_AfterAnAttach_WithoutServices_StopsAfterItsFirstSteps_AndKeepsWhatWaits()
     {
         var owners = new RepoOwnerTestHarness();
         FileId deleted;
@@ -202,22 +279,19 @@ public sealed class FileRepoBackupPolicyTests
             await repo.SetBackupPolicyAsync(NewPolicy("local"), cancellationToken: TestContext.CancellationToken);
         }
 
-        await using var next = hasServices
-            ? NewRepo(owners, DeletedFileRemoval.After(TimeSpan.Zero))
-            : FileRepoTestHarness.NewRepo(owners, DeletedFileRemoval.After(TimeSpan.Zero));
-
+        await using var next = FileRepoTestHarness.NewRepo(owners, DeletedFileRemoval.After(TimeSpan.Zero));
         owners.Time.Advance(TimeSpan.FromHours(1));
 
         var result = await next.RunHousekeepingAsync(TestContext.CancellationToken);
         (result.Outcome, result.FilesRemoved).ShouldBe((FileRepoRunOutcome.BackupNotConfigured, 0));
 
-        // The removal rule does not apply under a policy, and nothing backs the deletion up yet: the file stays.
+        // The removal rule does not apply under a policy, and this instance cannot report the deletion: the file stays.
         FileRepoTestHarness.HasGroup(next, deleted).ShouldBeTrue();
         BackupEntries(owners.Layout).ShouldBe(["changes/", "policy", "targets/"]);
     }
 
-    private static FileRepo NewRepo(RepoOwnerTestHarness owners, DeletedFileRemoval? removalRule = null)
+    private static FileRepo NewRepo(RepoOwnerTestHarness owners, DeletedFileRemoval? removalRule = null, RecordingProvider? provider = null)
     {
-        return FileRepoTestHarness.NewRepo(owners, removalRule, o => o.UseBackupServices(new RecordingProvider()));
+        return FileRepoTestHarness.NewRepo(owners, removalRule, o => o.UseBackupServices(provider ?? new RecordingProvider()));
     }
 }

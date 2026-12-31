@@ -52,7 +52,8 @@ public sealed class FileRepoRunResult
 
     /// <summary>
     /// Gets how long the run's steps in the repository took, by a monotonic clock; <see cref="TimeSpan.Zero"/> if the run made none of them. It does
-    /// not include the time that a called run took to open the repository or to take its lock.
+    /// not include the time that a called run took to open the repository or to take its lock, or that a run waited for the answers of new backup targets
+    /// before its steps.
     /// </summary>
     public TimeSpan Duration { get; internal set; }
 
@@ -62,9 +63,9 @@ public sealed class FileRepoRunResult
     public FileRepoRunOutcome Outcome { get; internal set; }
 
     /// <summary>
-    /// Gets the cause of the outcome, for an outcome that has one: the failure of <see cref="FileRepoRunOutcome.Failed"/> and of
-    /// <see cref="FileRepoRunOutcome.Unavailable"/>, and the failure that a run that ended as <see cref="FileRepoRunOutcome.OwnershipLost"/> met, if
-    /// it met one; <see langword="null"/> otherwise.
+    /// Gets the cause of the outcome, for an outcome that has one: the failure of <see cref="FileRepoRunOutcome.Failed"/>, of
+    /// <see cref="FileRepoRunOutcome.NotSealed"/> and of <see cref="FileRepoRunOutcome.Unavailable"/>, and the failure that a run that ended as
+    /// <see cref="FileRepoRunOutcome.OwnershipLost"/> met, if it met one; <see langword="null"/> otherwise.
     /// </summary>
     public Exception? Failure { get; internal set; }
 
@@ -124,8 +125,10 @@ public sealed class FileRepoRunResult
     /// one recorded in the same second or one recorded before the clock was set back, is removed too.</item>
     /// </list>
     /// <para>
-    /// It is also <see langword="null"/> when the run did not get to working it out: it stopped before that, or the repository has a backup
-    /// policy.</para>
+    /// While the repository has a backup policy the setting does not count: the run takes every deleted file away from readers, and the cut-off is given as
+    /// under <see cref="DeletedFileRemoval.AtCommit"/>.</para>
+    /// <para>
+    /// It is also <see langword="null"/> when the run stopped before it had worked it out.</para>
     /// </remarks>
     public DateTimeOffset? RemovalCutoff
     {
@@ -154,6 +157,10 @@ public sealed class FileRepoRunResult
     /// <summary>
     /// Gets the number of deleted files that the run removed from the repository's storage; zero if it removed none.
     /// </summary>
+    /// <remarks>
+    /// While the repository has a backup policy a run removes none. It takes a deleted file away from readers and keeps it in the repository's storage for the
+    /// backup targets.
+    /// </remarks>
     public long FilesRemoved => Steps?.FilesRemoved ?? 0;
 
     /// <summary>
@@ -280,7 +287,8 @@ public sealed class FileRepoRunResult
 
     /// <summary>
     /// Gets the number of lost files that the run found damaged; zero if it found none. No line of such a file is acted on as it stands: it stays,
-    /// and its transaction is resolved by its well-formed lines. The repository reports each through its <see cref="FileRepo.CorruptionDetected"/>
+    /// and its transaction is resolved by its well-formed lines; or the run deletes it, if the transaction has committed and the journal still has lines of
+    /// it. The repository reports each through its <see cref="FileRepo.CorruptionDetected"/>
     /// event.
     /// </summary>
     public long DamagedLostFiles => Steps?.DamagedLostFiles ?? 0;
@@ -335,9 +343,33 @@ public sealed class FileRepoRunResult
 
     // Backup.
     //
-    // SEAM (the plan's 7.8 and sections 9 and 10, phase 3): the change set the run sealed, or why it sealed none although it had something to
-    // report, and for each target of the policy its state, the run it has applied through and when, the size of its chain, when it was last
-    // trimmed and whether a trim that was due was skipped for want of a validated time, and its last failure.
+    // SEAM (the plan's 7.8 and 10.5, phase 5): what a trim adds to the status of a target.
+
+    /// <summary>
+    /// Gets the number under which the run reported its changes to the backup, or <see langword="null"/> if it reported none: it had nothing to report, or did
+    /// not get that far, or the repository has no backup policy. <see cref="FileRepo.WaitForTargetsAsync"/> takes it, to wait until the targets have the
+    /// changes.
+    /// </summary>
+    /// <remarks>
+    /// The numbers of a repository rise from run to run, and can have gaps. A run that starts the first full backup of a target has a number even if nothing
+    /// has changed, since the backup is as of that number.
+    /// </remarks>
+    public long? SealedRun => Steps?.Sealed?.Run;
+
+    /// <summary>
+    /// Gets why the run reported nothing to the backup although it had something to report, or could not go on with a target, for a run that ended as
+    /// <see cref="FileRepoRunOutcome.NotSealed"/>; <see cref="NotSealedReason.None"/> otherwise.
+    /// </summary>
+    public NotSealedReason NotSealed => Steps?.NotSealed ?? NotSealedReason.None;
+
+    /// <summary>
+    /// Gets the status of each target of the backup policy when the run's steps were over, ordered by ID; empty if the repository has no backup policy.
+    /// </summary>
+    /// <remarks>
+    /// The work on the targets goes on after a run, which only starts it, so a target seldom has the changes of the run already.
+    /// <see cref="FileRepo.WaitForTargetsAsync"/> waits for them.
+    /// </remarks>
+    public IReadOnlyList<BackupTargetStatus> Targets { get; internal set; } = [];
 
     // Handlers.
 

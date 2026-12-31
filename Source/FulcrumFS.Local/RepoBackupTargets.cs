@@ -98,9 +98,20 @@ internal sealed partial class RepoBackupTargets
     {
         get {
             lock (_sync)
-            {
-                return CanWorkLocked && (_chainsToClose.Count > 0 || _workers.Exists(w => w.IsWorkDue(_newestSealed)));
-            }
+                return IsWorkDueLocked;
+        }
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether a scheduled run should follow within an interval on account of the targets: there is work that a run starts (see
+    /// <see cref="IsWorkDue"/>), or a target has no chain yet, because it did not answer or because the pass that starts its base has not got that far. One
+    /// that was refused for the number that it holds is no reason: it is asked again by the runs that are made for something else.
+    /// </summary>
+    public bool IsRunDue
+    {
+        get {
+            lock (_sync)
+                return IsWorkDueLocked || (CanWorkLocked && _workers.Any(w => w.Position.HasNoChain && !w.IsNumberRefused));
         }
     }
 
@@ -113,6 +124,8 @@ internal sealed partial class RepoBackupTargets
     internal TimeProvider Time => _time;
 
     private bool CanWorkLocked => _session is not null && _work is not null && _owner.BackupServices is not null;
+
+    private bool IsWorkDueLocked => CanWorkLocked && (_chainsToClose.Count > 0 || _workers.Exists(w => w.IsWorkDue(_newestSealed)));
 
     // The life of a session
 
@@ -174,6 +187,7 @@ internal sealed partial class RepoBackupTargets
         foreach (var worker in _workers)
             worker.IsPassPending = false;
 
+        NoteSequenceFile(0);
         NotifyLocked();
     }
 
@@ -341,7 +355,7 @@ internal sealed partial class RepoBackupTargets
     // The passes
 
     /// <summary>
-    /// Notes that a run has sealed a change set, as soon as it is committed. No pass applies it until <see cref="StartWork"/> says that the run has completed its
+    /// Notes that a run has sealed a change set, as soon as it is in its place. No pass applies it until <see cref="StartWork"/> says that the run has completed its
     /// steps.
     /// </summary>
     public void NoteSealed(ChangeSetReference changeSet)
@@ -681,6 +695,9 @@ internal sealed partial class RepoBackupTargets
         // Whether a change of the policy is taking the target away.
         public bool IsHeld { get; set; }
 
+        // Whether the target gets no base because of the number that it answered to the last question.
+        public bool IsNumberRefused { get; set; }
+
         // A stop stands until a pass has completed that began after it was noted: a failure to reach the target says nothing about its chain, and a pass that
         // was under way may have looked at the chain before.
         public bool IsStopped => LastEnd is PassEnd.Stopped;
@@ -712,6 +729,7 @@ internal sealed partial class RepoBackupTargets
             Position = position;
             Report = null;
             IsVisitDue = true;
+            IsNumberRefused = false;
 
             if (position.Problem is { } problem)
                 End(problem is IOException ? PassEnd.Failed : PassEnd.Stopped, problem);

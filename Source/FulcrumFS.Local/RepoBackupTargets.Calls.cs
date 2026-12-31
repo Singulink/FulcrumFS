@@ -29,8 +29,11 @@ internal sealed partial class RepoBackupTargets
     /// <returns>The targets that answered, whose base the run can start: it seals under a number above every one of theirs. Empty if no target needs a base or
     /// the instance has no session.</returns>
     /// <remarks>
+    /// <para>
+    /// A target that holds a number above <see cref="MaxHighestRun"/> counts as one that did not answer: it gets no base, and its status says why.</para>
+    /// <para>
     /// A target that does not answer in time gets no base from the run, and its status says why. It is cancelled and not waited for, and it is not asked again
-    /// before that question has returned, so that no number of calls piles up on a target that hangs.
+    /// before that question has returned, so that no number of calls piles up on a target that hangs.</para>
     /// </remarks>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     public async Task<IReadOnlyList<BackupTargetHighestRun>> AskHighestRunsAsync(CancellationToken cancellationToken)
@@ -77,13 +80,39 @@ internal sealed partial class RepoBackupTargets
                     question.Abandon();
 
                     if (!cancellationToken.IsCancellationRequested)
+                    {
                         question.Worker.End(PassEnd.Failed, new TimeoutException("The backup target did not answer within the access wait."));
+                        question.Worker.IsNumberRefused = false;
+                    }
                 }
             }
         }
 
         lock (_sync)
             return [.. questions.Where(q => q.Answer is not null).Select(q => new BackupTargetHighestRun(q.Worker.Target.Id, q.Answer!.Value))];
+    }
+
+    /// <summary>
+    /// The highest number that a target can hold for the repository's numbers to go on above it: half of those there are. No repository comes near it, at a run
+    /// every second for a century, so a number above it was not sealed by one, and the repository would have too few left after it.
+    /// </summary>
+    public const long MaxHighestRun = BackupText.MaxRun / 2;
+
+    /// <summary>
+    /// Returns the targets whose base a run starts, of those that answered it before it entered its steps (see <see cref="AskHighestRunsAsync"/>): the policy
+    /// still names the target, and it still has no chain. The run calls this inside its entry, in which no policy is changed.
+    /// </summary>
+    public IReadOnlyList<string> GetBasesToStart(IReadOnlyList<BackupTargetHighestRun> highestRuns)
+    {
+        lock (_sync)
+        {
+            return
+            [
+                .. _workers
+                    .Where(w => w.NeedsBase && highestRuns.Any(h => h.TargetId == w.Target.Id))
+                    .Select(w => w.Target.Id),
+            ];
+        }
     }
 
     // One question, up to its return. It never throws.
@@ -110,6 +139,18 @@ internal sealed partial class RepoBackupTargets
             (end, failure) = (PassEnd.Failed, ex);
         }
 
+        bool isRefused = failure is null && answer > MaxHighestRun;
+
+        if (isRefused)
+        {
+            (end, failure) = (PassEnd.Failed, new InvalidOperationException(
+                $"The backup target gets no first backup, because it holds a backup of this repository with the run number {answer}. The numbers of the " +
+                $"repository would have to go on above it, and a number above {MaxHighestRun} is refused, since no run comes to it by itself. Remove the chain " +
+                "with that number from the target, or name another target in the backup policy. The next housekeeping run asks the target again."));
+
+            answer = null;
+        }
+
         lock (_sync)
         {
             question.Worker.Slot.Question = null;
@@ -117,6 +158,7 @@ internal sealed partial class RepoBackupTargets
             if (!question.IsOver)
             {
                 question.Worker.End(end, failure);
+                question.Worker.IsNumberRefused = isRefused;
                 question.Complete(answer);
             }
 

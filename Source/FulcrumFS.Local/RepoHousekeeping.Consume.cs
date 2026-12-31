@@ -12,7 +12,7 @@ internal sealed partial class RepoHousekeeping
     private JournalRecordLineReader? _recordReader;
 
     // What the consume step deletes once the carry is in place and ownership was confirmed after that: the waiting files that were carried
-    // out, and the lost files of late commits that were read as committed.
+    // out, and the lost files that were read as those of committed transactions.
     private readonly List<JournalWaitingFileName> _waitingToDelete = [];
     private readonly List<JournalLostFileName> _lostToDelete = [];
 
@@ -33,6 +33,13 @@ internal sealed partial class RepoHousekeeping
     private async ValueTask<bool> CarryOutDeletionsAsync()
     {
         var result = _result;
+
+        // The Q lines of the old carry come first, so that a second deletion of the same file does not take the place of one.
+        foreach (var (fileGuid, run) in _reportedDeletions)
+        {
+            if (!await CarryOutAsync(fileGuid, run).ConfigureAwait(false))
+                return false;
+        }
 
         // The deletions of the input that are released, and the P lines of the old carry. First those that were written out.
         if (_spoolFile is { } spoolFile)
@@ -252,14 +259,14 @@ internal sealed partial class RepoHousekeeping
         _lostFiles.Add(lost);
     }
 
-    // The deletion step for one file (the plan's 7.3), and what becomes of a deletion that it does not finish: a P line of the new carry.
-    // Returns false if a check of ownership failed.
+    // The deletion step for one file (the plan's 7.3), and what becomes of a deletion that it does not finish: a P line of the new carry, or a Q line if
+    // a change set has the deletion. Returns false if a check of ownership failed. The number is that of the run which reported the deletion, or zero.
     //
     // ACTS BY PATH, through the deletion step: the group is moved into the retained directory and destroyed there, or gets the whole-file
     // delete marker. The check that covers it is made here, before each group and before the file's lock is taken, unless the last
     // confirmation is younger than the recheck interval; no check is made while a file's lock is held. What makes the removal right is the
     // journal: the deletion is that of a transaction whose C line this run read, or of a line that a run which read one carried or filed.
-    private async ValueTask<bool> CarryOutAsync(Guid fileGuid)
+    private async ValueTask<bool> CarryOutAsync(Guid fileGuid, long reportedRun = 0)
     {
         // A second deletion of a file that this run has already carried forward would come to the same.
         if (_carriedFiles.Count > 0 && _carriedFiles.Contains(fileGuid))
@@ -304,11 +311,11 @@ internal sealed partial class RepoHousekeeping
             RemoveTouchesAfterDeletion(fileGuid, outcome);
 
         FlagLostFiles(outcome, fileGuid);
-        Count(outcome, fileGuid);
+        Count(outcome, fileGuid, reportedRun);
         return true;
     }
 
-    private void Count(RepoDeletionOutcome outcome, Guid fileGuid)
+    private void Count(RepoDeletionOutcome outcome, Guid fileGuid, long reportedRun)
     {
         var result = _result;
 
@@ -347,8 +354,13 @@ internal sealed partial class RepoHousekeeping
                 break;
 
             case RepoDeletionOutcome.Retained:
+                // Under a policy only. A deletion that this run reports is finished once its change set is committed: from then on that names the group. One
+                // that was reported before keeps its line until the group has gone, but no run can do more about it.
                 result.RetainedForBackup++;
-                _carryHoldsWork = true;
+
+                if (reportedRun is 0)
+                    return;
+
                 break;
 
             case RepoDeletionOutcome.Busy:
@@ -368,14 +380,20 @@ internal sealed partial class RepoHousekeeping
 
         // The deletion was released and is not finished: it waits for another transaction's add, its group is stuck, or its group is in the
         // retained directory and not yet deleted.
-        //
-        // SEAM (the plan's 7.3, slice P6): under a policy, a deletion that this run's change set reports is finished once its group is in the retained
-        // directory, is a Q line with the number of the run while its group is stuck, and stays the Q line that it was until its group is gone. Until
-        // then each is a P line, which the next run reports again: that is harmless, and nothing is lost by it.
         if (_carriedFiles.Count < MaxDistinctCarriedFiles)
             _carriedFiles.Add(fileGuid);
 
-        _carry!.Write(JournalSegmentLine.ReleasedDeletion(fileGuid));
+        // Under a policy, a deletion that this run finds stuck gets its line in the consume step, which knows whether it was reported. The other two that
+        // are left, a file whose lock was not had and one of which nothing is known, are reported by this run if their group is found, and stay P lines,
+        // which the next run reports again: that is harmless, and nothing is lost by it.
+        if (result.HasBackupPolicy && outcome is RepoDeletionOutcome.Stuck && reportedRun is 0)
+        {
+            _stuckUnreported.Add(fileGuid);
+            return;
+        }
+
+        // A deletion that an earlier run reported stays the Q line that it was, whatever was found here, until its group is in neither directory.
+        _carry!.Write(reportedRun is 0 ? JournalSegmentLine.ReleasedDeletion(fileGuid) : JournalSegmentLine.ReportedDeletion(fileGuid, reportedRun));
         _carriedDeletions++;
     }
 
@@ -392,6 +410,9 @@ internal sealed partial class RepoHousekeeping
         var result = _result;
         var listing = _listing!;
         var carry = _carry!;
+
+        if (result.HasBackupPolicy)
+            CarryStuckDeletions();
 
         // 6.1. The carry is finished and flushed in its temporary file, before the lost files and the waiting files are moved into place, so
         //      that on a volume that is filling the larger write fails first.

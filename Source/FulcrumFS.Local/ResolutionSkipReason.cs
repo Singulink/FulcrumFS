@@ -15,8 +15,7 @@ public enum ResolutionSkipReason
     None,
 
     /// <summary>
-    /// The run did not get to resolving: it did not start, it stopped before that step or inside it, or the repository has a backup policy, under
-    /// which a run of this instance does not resolve.
+    /// The run did not get to resolving: it did not start, or it stopped before that step or inside it.
     /// </summary>
     NotReached,
 

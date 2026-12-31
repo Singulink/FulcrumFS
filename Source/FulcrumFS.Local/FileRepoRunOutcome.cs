@@ -16,17 +16,25 @@ public enum FileRepoRunOutcome
     Completed,
 
     /// <summary>
-    /// The repository has a backup policy and the run had something to report to its backup, but committed no change set. No run of this version of
-    /// the library ends this way: it does not make backups yet, and a run under a backup policy ends as <see cref="BackupNotConfigured"/>.
+    /// The repository has a backup policy and the run had something to report to its backup, but could not write it down. It consumed none of the
+    /// repository's records, and the next run reports the same. Or it had nothing to report and could not go on with a backup target that lacks something,
+    /// because the number of the last report could not be read. <see cref="FileRepoRunResult.NotSealed"/> says why, and
+    /// <see cref="FileRepoRunResult.Failure"/> holds the failure.
     /// </summary>
+    /// <remarks>
+    /// <b>While runs end like this the backups stand still,</b> and what deleted files take up is not given back. It does not count as a failure:
+    /// <see cref="FileRepoRunResult.ConsecutiveFailures"/> stays at zero and the time of the last completed run moves on, since the run made every other step.
+    /// So an application has to watch the outcome of the runs, and not only the count of failures or <see cref="FileRepo.HousekeepingOverdue"/>, to notice
+    /// that nothing is backed up.
+    /// </remarks>
     NotSealed,
 
     /// <summary>
-    /// The repository has a backup policy and the instance has no backup services. In this version of the library, which does not make backups yet, every
-    /// run under a backup policy ends this way, whatever services the instance has. The run made only its first steps, which end the transactions
-    /// that stayed staged for too long, finish the rollbacks that were left unfinished, clear the repository's working directory and resolve the
-    /// indeterminate files that are due, if the instance has a resolver. It stopped there and removed no deleted file: a file that the resolver answered
-    /// <see cref="IndeterminateResolution.Delete"/> for is removed by a later run, as any other deleted file.
+    /// The repository has a backup policy and the instance has no backup services (see
+    /// <see cref="FileRepoOptions.UseBackupServices(IBackupTargetProvider, IReferenceTimeSource?)"/>). The run made only its first steps, which end the
+    /// transactions that stayed staged for too long, finish the rollbacks that were left unfinished, clear the repository's working directory and resolve
+    /// the indeterminate files that are due, if the instance has a resolver. It stopped there and removed no deleted file: a file that the resolver answered
+    /// <see cref="IndeterminateResolution.Delete"/> for is removed by a later run of an instance that has backup services, as any other deleted file.
     /// </summary>
     BackupNotConfigured,
 

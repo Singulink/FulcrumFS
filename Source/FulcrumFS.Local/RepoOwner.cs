@@ -620,6 +620,13 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     public void EnqueueGroupDamage(RepoGroupDamage damage) => EnqueueFileNotice(RepoOwnerNotice.ForDamagedGroup(damage));
 
     /// <summary>
+    /// Queues the report that the directory with the state of the backup targets was missing, for the next operation to raise. It is queued once while one is
+    /// queued. It never throws and runs nothing of the application.
+    /// </summary>
+    /// <param name="areChainsKept">Whether the instance knows the chains of the targets and goes on with them.</param>
+    public void EnqueueMissingTargetsDirectory(bool areChainsKept) => EnqueueFileNotice(RepoOwnerNotice.ForMissingTargetsDirectory(areChainsKept));
+
+    /// <summary>
     /// Enters a run: the steps of a housekeeping run in the repository, of which there is one at a time. It never takes the lock. The reading of an
     /// enumeration's flags enters one as well, for the reading alone, which is how it holds runs off (see <see cref="TryReadFileFlagsAsync"/>).
     /// </summary>
@@ -953,12 +960,13 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
         RepoOwnerNoticeKind Kind,
         JournalFileName JournalFile,
         JournalLostFileName LostFile,
+        bool IsLostFileDeleted,
         JournalWaitingFileName WaitingFile,
         string? CleanupEntry,
         RepoGroupDamage? GroupDamage)
     {
         public FileNoticeKey(RepoOwnerNotice notice)
-            : this(notice.Kind, notice.JournalFile, notice.LostFile, notice.WaitingFile, notice.CleanupEntry, notice.GroupDamage) { }
+            : this(notice.Kind, notice.JournalFile, notice.LostFile, notice.IsLostFileDeleted, notice.WaitingFile, notice.CleanupEntry, notice.GroupDamage) { }
     }
 
     private sealed class Hold(RepoOwner owner, RepoLockFile lockFile, SessionFile session, Guid sessionId, long confirmedTimestamp) : IJournalLockHold

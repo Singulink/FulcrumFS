@@ -86,6 +86,13 @@ public sealed class RepoCorruptionInfoTests
         var info = RepoOwnerNotice.ForDamagedLostFile(new JournalLostFileName(transaction, Time)).ToCorruptionInfo();
 
         ShouldBeJournalFile(info, "journal/lost/4f9c2a7d31b8e605.20261111T020004Z.lost");
+        info.Message.ShouldContain("It is kept");
+
+        info = RepoOwnerNotice.ForDamagedLostFile(new JournalLostFileName(transaction, Time), isDeleted: true).ToCorruptionInfo();
+
+        ShouldBeJournalFile(info, "journal/lost/4f9c2a7d31b8e605.20261111T020004Z.lost");
+        info.Message.ShouldContain("it is deleted");
+        info.Message.ShouldNotContain("kept");
     }
 
     [TestMethod]
@@ -103,6 +110,18 @@ public sealed class RepoCorruptionInfoTests
 
         ShouldBeJournalFile(info, "cleanup/0f1e2d3c.journal");
         info.Message.ShouldContain("set aside, unchanged, in the directory 'upgrade-leftovers'");
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Notice_OfAMissingDirectoryOfTheTargets_NamesTheDirectory_AndSaysWhatBecomesOfTheChains(bool areChainsKept)
+    {
+        var info = RepoOwnerNotice.ForMissingTargetsDirectory(areChainsKept).ToCorruptionInfo();
+
+        (info.Kind, info.FileId, info.VariantId, info.JournalFilePath).ShouldBe((RepoCorruptionKind.MissingBackupState, null, null, "backup/targets"));
+        info.Message.ShouldContain("'backup/targets'");
+        info.Message.ShouldContain(areChainsKept ? "goes on with them" : "is not written to any more");
     }
 
     [TestMethod]
@@ -151,7 +170,10 @@ public sealed class RepoCorruptionInfoTests
         Should.Throw<ArgumentException>(() => new RepoCorruptionInfo(RepoCorruptionKind.DamagedJournalFile, FileId.CreateSequential(), null, "Message."))
             .ParamName.ShouldBe("kind");
 
-        foreach (var kind in Enum.GetValues<RepoCorruptionKind>().Where(k => k is not RepoCorruptionKind.DamagedJournalFile))
+        Should.Throw<ArgumentException>(() => new RepoCorruptionInfo(RepoCorruptionKind.MissingBackupState, FileId.CreateSequential(), null, "Message."))
+            .ParamName.ShouldBe("kind");
+
+        foreach (var kind in Enum.GetValues<RepoCorruptionKind>().Except([RepoCorruptionKind.DamagedJournalFile, RepoCorruptionKind.MissingBackupState]))
             Should.Throw<ArgumentException>(() => new RepoCorruptionInfo(kind, "journal/0000000001.log", "Message.")).ParamName.ShouldBe("kind");
     }
 

@@ -6,10 +6,11 @@ using static FulcrumFS.RepoHousekeepingTestHarness;
 namespace FulcrumFS;
 
 // The report of a run under a backup policy, through the run (the plan's 7.1, 7.2 and 7.6): what feeds it, the note of the staged transactions, the wait
-// and the mark, the files that are left out, the lost files, and what a run does that nothing takes the report of. The rules by which the candidates of a
-// file come to a line are in RepoReportTests, and the races around the note and the cut in JournalEngineReportTests.
+// and the mark, the files that are left out, the lost files, and what a run of an instance without backup services does. The rules by which the candidates of
+// a file come to a line are in RepoReportTests, the races around the note and the cut in JournalEngineReportTests, and the seal itself, with its number and
+// its files, in RepoHousekeepingSealTests.
 //
-// Nothing writes a change set yet. A test takes the report in its place (see ReportTaker), and says whether its lines are committed.
+// What a run reported is read from the change set that it sealed (see SealedChangeSets).
 [PrefixTestClass]
 public sealed class RepoHousekeepingReportTests
 {
@@ -29,16 +30,14 @@ public sealed class RepoHousekeepingReportTests
         RollingBack,
     }
 
-    // A run whose report nothing takes
+    // A run of an instance without backup services
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task Run_WhoseReportNothingTakes_Resolves_AndStopsBeforeItsCut_AndTheRunThatReportsFindsEverything(bool hasServices)
+    public async Task Run_WithoutBackupServices_Resolves_AndStopsBeforeItsCut_AndTheRunThatReportsFindsEverything()
     {
         var (kept, removed) = (NewFileId(), NewFileId());
         var resolver = new TestFileResolver { Answer = id => id == removed ? Delete : Keep };
-        await using var h = await CreateUnderPolicyAsync(resolver: resolver, hasServices: hasServices);
+        await using var h = await CreateUnderPolicyAsync(resolver: resolver, hasServices: false);
 
         RepoOwnerTestHarness.CreateGroup(h.Layout, kept);
         RepoOwnerTestHarness.CreateGroup(h.Layout, removed);
@@ -49,8 +48,7 @@ public sealed class RepoHousekeepingReportTests
         var staged = await h.StagedAsync();
         string touch = Touch(h, committed.File, "thumb");
 
-        // Something to take the report changes nothing for an instance that has no backup services.
-        var taker = hasServices ? null : ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var journal = h.JournalFiles();
         var steps = h.RecordSteps();
 
@@ -58,7 +56,9 @@ public sealed class RepoHousekeepingReportTests
         {
             var result = await h.RunAsync(RepoRunCutOff.Everything);
 
-            (result.Outcome, result.HasBackupPolicy, result.HasCut, result.CutOff).ShouldBe((RepoRunStepsOutcome.BackupNotConfigured, true, false, RepoRunCutOff.None));
+            (result.Outcome, result.HasBackupPolicy, result.HasCut, result.CutOff)
+                .ShouldBe((RepoRunStepsOutcome.BackupNotConfigured, true, false, RepoRunCutOff.None));
+
             result.LostFilesResolved.ShouldBe(i is 0 ? 1 : 0);
         }
 
@@ -72,17 +72,18 @@ public sealed class RepoHousekeepingReportTests
         Touches(h).ShouldBe([touch]);
         staged.Transaction.IsReported.ShouldBeFalse();
         steps.ShouldNotContain(RepoHousekeepingStep.LostFilesTested);
-        taker?.Reports.ShouldBeEmpty();
+        changeSets.All.ShouldBeEmpty();
 
-        if (!hasServices)
-            return;
+        await h.RollBackToEndAsync(staged);
+        await h.Owner.DisposeAsync();
 
-        await RollBackAsync(h, staged, JournalRollbackOutcome.RolledBack);
+        var owner = h.Owners.NewOwner(backupServices: new BackupPolicyTestSupport.RecordingProvider().ToServices());
+        await owner.OpenAsync(create: false);
+        await using var second = Over(h.Owners, owner);
 
-        taker = ReportTaker.For(h);
-        await h.RunToCompletionAsync(RepoRunCutOff.None);
+        await second.RunToCompletionAsync(RepoRunCutOff.Everything);
 
-        taker.Last.ShouldBe([T(committed.File), D(deleted), R(kept), D(removed), V(committed.File, "thumb")], ignoreOrder: true);
+        changeSets.Last.ShouldBe([T(committed.File), D(deleted), R(kept), D(removed), V(committed.File, "thumb")], ignoreOrder: true);
     }
 
     [TestMethod]
@@ -101,7 +102,7 @@ public sealed class RepoHousekeepingReportTests
     public async Task Report_OfTheTransactionsOfTheInput_GivesEachTheLineOfItsOutcome()
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var (deleted, kept, uncertain) = (h.CreateFile(), h.CreateFile(), h.CreateFile());
 
         var committed = await h.CommittedAsync(adds: 2, deleted);
@@ -113,17 +114,17 @@ public sealed class RepoHousekeepingReportTests
         string touchOfDeleted = Touch(h, deleted, "thumb");
         h.Layout.Touched.TryCreate(TouchMarker.ForGroup(committed.Added[1])).ShouldBeTrue();
 
-        taker.Inside = () =>
+        h.At(RepoHousekeepingStep.ChangeSetFlushed, () =>
         {
             // The touches stay until the lines are committed, and so do the names of the lost files.
             Touches(h).ShouldContain(touch);
             Touches(h).ShouldContain(touchOfDeleted);
             h.Run.ReportedLostFiles.ShouldBeEmpty();
-        };
+        });
 
         var result = await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        taker.Last.ShouldBe(
+        changeSets.Last.ShouldBe(
             [
                 T(committed.File), V(committed.File, "thumb"), T(committed.Added[1]), D(deleted), V(deleted, "thumb"),
                 D(rolledBackAfterReport.File), R(kept), I(lost.File), I(uncertain),
@@ -141,7 +142,7 @@ public sealed class RepoHousekeepingReportTests
     public async Task Report_OfTheCarryAndTheWaitingFiles_GivesDeletionsAndKeptFiles_AndNothingForADeletionThatWasReported()
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var (released, reported, reportedAndKept, reportedAndLost) = (h.CreateFile(), h.CreateFile(), h.CreateFile(), h.CreateFile());
         var (waiting, kept, both, gone) = (h.CreateFile(), h.CreateFile(), h.CreateFile(), NewFileId());
 
@@ -163,7 +164,7 @@ public sealed class RepoHousekeepingReportTests
         using (h.HoldGroup(reportedAndLost))
             await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        taker.Last.ShouldBe([D(released), V(reported, "thumb"), D(waiting), R(kept), D(both), T(added.File)], ignoreOrder: true);
+        changeSets.Last.ShouldBe([D(released), V(reported, "thumb"), D(waiting), R(kept), D(both), T(added.File)], ignoreOrder: true);
 
         // The removal of each was tried again all the same.
         (h.WhereIs(reported), h.WhereIs(reportedAndKept), h.WhereIs(reportedAndLost)).ShouldBe(("retained", "files, marked", "files, marked"));
@@ -180,14 +181,14 @@ public sealed class RepoHousekeepingReportTests
         };
 
         await using var h = await CreateUnderPolicyAsync(options);
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var deleted = h.CreateFiles(7);
         var committed = await h.CommittedAsync(adds: 7, deleted);
         var lost = await h.LostAsync(adds: 5);
 
         await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        taker.Last.ShouldBe([.. committed.Added.Select(T), .. deleted.Select(D), .. lost.Added.Select(I)], ignoreOrder: true);
+        changeSets.Last.ShouldBe([.. committed.Added.Select(T), .. deleted.Select(D), .. lost.Added.Select(I)], ignoreOrder: true);
         h.JournalFiles().Count.ShouldBe(2);
     }
 
@@ -195,19 +196,22 @@ public sealed class RepoHousekeepingReportTests
     public async Task Report_WhoseLookAtAGroupFails_EndsTheRun_WithNothingConsumed()
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         WriteWaiting(h, JournalLine.Keep(NewFileId()));
         var committed = await h.CommittedAsync(adds: 1);
 
         // The kept file has no group, and with the retained directory out of reach nobody can say that it is gone.
         h.At(RepoHousekeepingStep.DeletionsCarriedOut, () => h.Layout.RetainedDirectory.Delete(recursive: true));
 
-        (await h.RunAsync(RepoRunCutOff.None)).Outcome.ShouldBe(RepoRunStepsOutcome.Failed);
-        (taker.Committed.Count, h.WaitingFiles().Count).ShouldBe((0, 1));
+        var result = await h.RunAsync(RepoRunCutOff.None);
+
+        (result.Outcome, result.NotSealed).ShouldBe((RepoRunStepsOutcome.NotSealed, NotSealedReason.GroupUnreadable));
+        result.Error.ShouldBeAssignableTo<IOException>();
+        (changeSets.All.Count, h.WaitingFiles().Count).ShouldBe((0, 1));
 
         h.Layout.RetainedDirectory.Create();
         await h.RunToCompletionAsync(RepoRunCutOff.None);
-        taker.Last.ShouldBe([T(committed.File)]);
+        changeSets.Last.ShouldBe([T(committed.File)]);
     }
 
     [TestMethod]
@@ -228,30 +232,17 @@ public sealed class RepoHousekeepingReportTests
         foreach (var rule in rules)
         {
             await using var h = await CreateUnderPolicyAsync(removalRule: rule);
-            var taker = ReportTaker.For(h);
+            var changeSets = new SealedChangeSets(h);
             var deleted = h.CreateFile();
             await h.CommittedAsync(adds: 0, deleted);
 
             (await h.Run.RunStepsAsync()).Outcome.ShouldBe(RepoRunStepsOutcome.Completed);
 
-            taker.Last.ShouldBe([D(deleted)]);
+            changeSets.Last.ShouldBe([D(deleted)]);
             (h.WhereIs(deleted), h.WaitingFiles().Count).ShouldBe(("retained", 0));
         }
 
         asks.ShouldBe(0);
-    }
-
-    [TestMethod]
-    public async Task Run_WithNothingToConsume_MakesNoCut_AndLeavesTheTouches()
-    {
-        await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
-        string touch = Touch(h, h.CreateFile(), "thumb");
-
-        (await h.RunToCompletionAsync(RepoRunCutOff.None)).HasCut.ShouldBeFalse();
-
-        taker.Reports.ShouldBeEmpty();
-        Touches(h).ShouldBe([touch]);
     }
 
     // The map of unresolved files
@@ -262,7 +253,7 @@ public sealed class RepoHousekeepingReportTests
     public async Task Report_OfAFileThatALostFileLists_IsIndeterminate_WhetherAnEarlierRunReportedTheLostFileOrNot(bool isReported)
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var (kept, keptAfterReport, deleted, untouched) = (h.CreateFile(), h.CreateFile(), h.CreateFile(), h.CreateFile());
 
         var committed = await h.CommittedAsync(adds: 1, deleted);
@@ -273,7 +264,10 @@ public sealed class RepoHousekeepingReportTests
         h.WriteLost(JournalTransactionId.Create(), h.UtcNow, isReported, lines);
 
         // The map is whole before the first line is given.
-        taker.Inside = () => h.LostFiles().ShouldHaveSingleItem().EndsWith(".reported", StringComparison.Ordinal).ShouldBe(isReported);
+        h.At(
+            RepoHousekeepingStep.ReportCompleted,
+            () => h.LostFiles().ShouldHaveSingleItem().EndsWith(".reported", StringComparison.Ordinal).ShouldBe(isReported));
+
         await h.RunToCompletionAsync(RepoRunCutOff.None);
 
         var expected = new List<ChangeSetLine> { I(committed.File), I(kept), I(keptAfterReport), D(deleted) };
@@ -282,7 +276,7 @@ public sealed class RepoHousekeepingReportTests
         if (!isReported)
             expected.Add(I(untouched));
 
-        taker.Last.ShouldBe(expected, ignoreOrder: true);
+        changeSets.Last.ShouldBe(expected, ignoreOrder: true);
         h.LostFiles().ShouldHaveSingleItem().ShouldEndWith(".reported");
     }
 
@@ -292,12 +286,12 @@ public sealed class RepoHousekeepingReportTests
         foreach (int buffer in (int[])[1, 1024])
         {
             await using var h = await CreateUnderPolicyAsync(new RepoHousekeepingOptions { CarriedLineBufferSize = buffer });
-            var taker = ReportTaker.For(h);
+            var changeSets = new SealedChangeSets(h);
             var committed = await h.CommittedAsync(adds: 2);
             var lost = await h.LostAsync(adds: 1, committed.File);
 
             await h.RunToCompletionAsync(RepoRunCutOff.None);
-            taker.Last.ShouldBe([I(committed.File), T(committed.Added[1]), I(lost.File)], ignoreOrder: true);
+            changeSets.Last.ShouldBe([I(committed.File), T(committed.Added[1]), I(lost.File)], ignoreOrder: true);
         }
     }
 
@@ -305,31 +299,31 @@ public sealed class RepoHousekeepingReportTests
     public async Task Report_OfAnIndeterminateFileWithoutAMainFile_HasNoLine()
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var lost = await h.LostAsync(adds: 2);
 
         foreach (var file in h.Layout.GetGroupDirectory(lost.File).GetChildFiles().ToList())
             file.Delete();
 
         await h.RunToCompletionAsync(RepoRunCutOff.None);
-        taker.Last.ShouldBe([I(lost.Added[1])]);
+        changeSets.Last.ShouldBe([I(lost.Added[1])]);
     }
 
     [TestMethod]
     public async Task Report_OfALateCommit_IsThatOfACommittedTransaction_AndItsLostFileListsNothing()
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var deleted = h.CreateFile();
         var tx = await h.LostAsync(adds: 1, deleted);
 
         await h.RunToCompletionAsync(RepoRunCutOff.None);
-        taker.Last.ShouldBe([I(tx.File), I(deleted)], ignoreOrder: true);
+        changeSets.Last.ShouldBe([I(tx.File), I(deleted)], ignoreOrder: true);
 
         await h.CommitLateAsync(tx);
         (await h.RunToCompletionAsync(RepoRunCutOff.None)).LostFilesDeleted.ShouldBe(1);
 
-        taker.Last.ShouldBe([T(tx.File), D(deleted)], ignoreOrder: true);
+        changeSets.Last.ShouldBe([T(tx.File), D(deleted)], ignoreOrder: true);
         h.LostFiles().ShouldBeEmpty();
     }
 
@@ -337,7 +331,7 @@ public sealed class RepoHousekeepingReportTests
     public async Task Report_OfALateCommitWhoseLostFileIsDamaged_LeavesItsFilesIndeterminate()
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var tx = await h.LostAsync(adds: 1);
 
         await h.RunToCompletionAsync(RepoRunCutOff.None);
@@ -351,7 +345,7 @@ public sealed class RepoHousekeepingReportTests
         (await h.RunToCompletionAsync(RepoRunCutOff.None)).DamagedLostFiles.ShouldBe(1);
 
         // It stays a lost file, which a resolution puts to the database. Damage is no failure to read it, so it does not stop the run.
-        taker.Last.ShouldBe([I(tx.File), T(other.File)], ignoreOrder: true);
+        changeSets.Last.ShouldBe([I(tx.File), T(other.File)], ignoreOrder: true);
         h.LostFiles().ShouldBe([name]);
     }
 
@@ -359,7 +353,7 @@ public sealed class RepoHousekeepingReportTests
     public async Task Report_OfACommitWhoseLostFileAnInterruptedRunHadWritten_IsThatOfACommittedTransaction()
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var deleted = h.CreateFile();
         var tx = await h.LostAsync(adds: 1, deleted);
 
@@ -372,12 +366,12 @@ public sealed class RepoHousekeepingReportTests
         await h.CommitLateAsync(tx);
         await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        taker.Last.ShouldBe([T(tx.File), D(deleted)], ignoreOrder: true);
+        changeSets.Last.ShouldBe([T(tx.File), D(deleted)], ignoreOrder: true);
 
         // The next run finds the lost file by the C in the carry, and says the same again.
         await h.RunToCompletionAsync(RepoRunCutOff.None);
-        taker.Last.ShouldContain(T(tx.File));
-        taker.Last.ShouldNotContain(I(tx.File));
+        changeSets.Last.ShouldContain(T(tx.File));
+        changeSets.Last.ShouldNotContain(I(tx.File));
         h.LostFiles().ShouldBeEmpty();
     }
 
@@ -411,26 +405,25 @@ public sealed class RepoHousekeepingReportTests
                 held = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             }
 
-            var taker = ReportTaker.For(h);
+            var changeSets = new SealedChangeSets(h);
             (await h.RunToCompletionAsync(RepoRunCutOff.None)).ResolvedLostFilesNotDeleted.ShouldBe(1);
 
-            taker.Last.ShouldBe([R(kept), D(removed)], ignoreOrder: true);
+            changeSets.Last.ShouldBe([R(kept), D(removed)], ignoreOrder: true);
 
             // No later run of the session says otherwise, and none asks the resolver again.
             var added = await h.CommittedAsync(adds: 1);
             await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-            taker.Last.ShouldNotContain(I(kept));
-            taker.Last.ShouldContain(T(added.File));
+            changeSets.Last.ShouldNotContain(I(kept));
+            changeSets.Last.ShouldContain(T(added.File));
             (h.LostFiles().ShouldHaveSingleItem(), resolver.Calls.Count).ShouldBe((name, 1));
 
             // After a restart nobody knows that it was resolved: it is resolved again, and its files get the same answers.
             held!.Dispose();
             await using var second = await h.RestartAsync();
-            taker = ReportTaker.For(second);
             await second.RunToCompletionAsync(RepoRunCutOff.None);
 
-            taker.Last.ShouldContain(R(kept));
+            changeSets.Last.ShouldContain(R(kept));
             (second.LostFiles().Count, resolver.Calls.Count).ShouldBe((0, 2));
         }
         finally
@@ -443,7 +436,7 @@ public sealed class RepoHousekeepingReportTests
     public async Task Report_OfADamagedWaitingFile_IsOfALostFile_WhoseFilesAreIndeterminate()
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var listed = h.CreateFile();
         var committed = await h.CommittedAsync(adds: 1);
 
@@ -454,7 +447,7 @@ public sealed class RepoHousekeepingReportTests
         (await h.RunToCompletionAsync(RepoRunCutOff.None)).DamagedWaitingFiles.ShouldBe(1);
 
         // No line of it is acted on, and the file that the input reports as added is unresolved as well: the lost file is in the map.
-        taker.Last.ShouldBe([I(listed), I(committed.File)], ignoreOrder: true);
+        changeSets.Last.ShouldBe([I(listed), I(committed.File)], ignoreOrder: true);
         h.WhereIs(listed).ShouldBe("files");
         h.LostFiles().ShouldHaveSingleItem().ShouldEndWith(".reported");
     }
@@ -468,7 +461,7 @@ public sealed class RepoHousekeepingReportTests
     public async Task StagedTransaction_ThatFinishesDuringTheWait_IsReportedByItsOutcome_AndIsNotMarked(string ending)
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var deleted = h.CreateFile();
         var tx = ending is "rolled back" ? await h.StagedAsync(adds: 1, deleted) : await h.AttemptingAsync(adds: 1, deleted);
         Task? finishing = null;
@@ -492,14 +485,20 @@ public sealed class RepoHousekeepingReportTests
 
         tx.Transaction.IsReported.ShouldBeFalse();
 
-        taker.Last.ShouldBe(
-            ending switch
-            {
-                "committed" => [T(tx.File), D(deleted)],
-                "lost" => [I(tx.File), I(deleted)],
-                _ => [],
-            },
-            ignoreOrder: true);
+        ChangeSetLine[][] expected = ending switch
+        {
+            "committed" => [[T(tx.File), D(deleted)]],
+            "lost" => [[I(tx.File), I(deleted)]],
+            _ => [],
+        };
+
+        changeSets.All.Count.ShouldBe(expected.Length);
+
+        if (expected.Length > 0)
+            changeSets.Last.ShouldBe(expected[0], ignoreOrder: true);
+
+        if (ending is "rolled back")
+            await h.FinishRollbacksAsync();
 
         h.WhereIs(tx.File).ShouldBe(ending is "rolled back" ? "gone" : "files");
     }
@@ -511,7 +510,7 @@ public sealed class RepoHousekeepingReportTests
     public async Task StagedTransaction_ThatStaysStaged_IsMarkedAndReportedAsIndeterminate_ByEveryRun_AndThenByItsOutcome(string ending)
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         EndEachWait(h);
 
         var deleted = h.CreateFile();
@@ -521,7 +520,7 @@ public sealed class RepoHousekeepingReportTests
         await h.RunToCompletionAsync(RepoRunCutOff.None);
 
         tx.Transaction.IsReported.ShouldBeTrue();
-        taker.Last.ShouldBe([I(tx.File), V(tx.File, "thumb"), I(deleted)], ignoreOrder: true);
+        changeSets.Last.ShouldBe([I(tx.File), V(tx.File, "thumb"), I(deleted)], ignoreOrder: true);
         Touches(h).ShouldBeEmpty();
 
         // Its deletion says nothing yet, so the file is still served.
@@ -533,8 +532,8 @@ public sealed class RepoHousekeepingReportTests
         h.Journal.StepHook = null;
         await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        taker.Last.ShouldContain(I(tx.File));
-        taker.Last.ShouldContain(I(deleted));
+        changeSets.Last.ShouldContain(I(tx.File));
+        changeSets.Last.ShouldContain(I(deleted));
         h.UtcNow.ShouldBe(now);
 
         await FinishAsync(h, tx, ending, isReported: true);
@@ -551,7 +550,7 @@ public sealed class RepoHousekeepingReportTests
             _ => [D(tx.File), R(deleted)],
         };
 
-        taker.Last.Where(line => line.FileGuid == tx.File || line.FileGuid == deleted).ShouldBe(expected, ignoreOrder: true);
+        changeSets.Last.Where(line => line.FileGuid == tx.File || line.FileGuid == deleted).ShouldBe(expected, ignoreOrder: true);
         h.WhereIs(tx.File).ShouldBe(ending is "rolled back" ? "retained" : "files");
     }
 
@@ -559,7 +558,6 @@ public sealed class RepoHousekeepingReportTests
     public async Task Run_CancelledDuringTheWait_MakesNoCut_AndMarksNothing()
     {
         await using var h = await CreateUnderPolicyAsync();
-        ReportTaker.For(h);
         var tx = await h.StagedAsync();
         using var cancellation = new CancellationTokenSource();
 
@@ -571,8 +569,10 @@ public sealed class RepoHousekeepingReportTests
 
         var result = await h.RunAsync(RepoRunCutOff.None, cancellation.Token);
 
-        (result.Outcome, result.HasCut).ShouldBe((RepoRunStepsOutcome.Canceled, false));
-        await RollBackAsync(h, tx, JournalRollbackOutcome.RolledBack);
+        (result.Outcome, result.HasCut, tx.Transaction.IsReported).ShouldBe((RepoRunStepsOutcome.Canceled, false, false));
+
+        // The rollback of a marked transaction would be sent through the next run, and would leave the file.
+        await h.RollBackToEndAsync(tx);
         h.WhereIs(tx.File).ShouldBe("gone");
     }
 
@@ -580,13 +580,13 @@ public sealed class RepoHousekeepingReportTests
     public async Task Run_WhoseSessionEndsBeforeTheNote_Ends_AndMakesNoCut()
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         await h.CommittedAsync(adds: 1);
 
         h.At(RepoHousekeepingStep.LostFilesTested, () => h.Owner.JournalSession!.End(JournalSessionEndReason.FlushFailed));
         var result = await h.RunAsync(RepoRunCutOff.None);
 
-        (result.Outcome, result.HasCut, taker.Reports.Count).ShouldBe((RepoRunStepsOutcome.Failed, false, 0));
+        (result.Outcome, result.HasCut, changeSets.All.Count).ShouldBe((RepoRunStepsOutcome.Failed, false, 0));
     }
 
     // The files that are left out
@@ -598,7 +598,7 @@ public sealed class RepoHousekeepingReportTests
     public async Task FileOfAnUnreportedTransaction_IsLeftOut_WithItsTouch_AndItsDeletionIsCarried(Adding adding)
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         EndEachWait(h);
 
         // Two files, so that the transaction itself can be told to be unreported by one that nothing else names.
@@ -620,7 +620,7 @@ public sealed class RepoHousekeepingReportTests
 
         await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        taker.Last.ShouldBeEmpty();
+        changeSets.All.ShouldBeEmpty();
         tx.Transaction.IsReported.ShouldBeFalse();
         h.WhereIs(tx.File).ShouldBe(adding is Adding.RollingBack ? "files, marked" : "files");
         h.ReleasedDeletions().ShouldBe([tx.File]);
@@ -637,7 +637,7 @@ public sealed class RepoHousekeepingReportTests
     public async Task FileOfATransactionThatIsNotInMemory_AndWasNeverStaged_IsLeftOut_AndItsDeletionIsCarried()
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var (file, other) = (h.CreateFile(), h.CreateFile());
         var id = JournalTransactionId.Create();
 
@@ -647,7 +647,7 @@ public sealed class RepoHousekeepingReportTests
 
         (await h.RunToCompletionAsync(RepoRunCutOff.None)).AbandonedRolledBack.ShouldBe(1);
 
-        taker.Last.ShouldBe([T(committed.File)]);
+        changeSets.Last.ShouldBe([T(committed.File)]);
         (h.WhereIs(file), h.WhereIs(other)).ShouldBe(("files", "files"));
         h.ReleasedDeletions().ShouldBe([file]);
     }
@@ -657,11 +657,11 @@ public sealed class RepoHousekeepingReportTests
     [DataRow(nameof(RepoHousekeepingStep.InputRead))]
     [DataRow(nameof(RepoHousekeepingStep.UnresolvedFilesMapped))]
     [DataRow(nameof(RepoHousekeepingStep.DeletionsCarriedOut))]
-    [DataRow(nameof(RepoHousekeepingStep.ReportCommitted))]
+    [DataRow(nameof(RepoHousekeepingStep.ReportCompleted))]
     public async Task Transaction_ThatFinishesAfterTheCut_IsUnreportedToTheDeletionStepTheReportAndTheTidyAlike(string at)
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var tx = await h.OpenAsync(adds: 2);
 
         await h.CommittedAsync(adds: 0, tx.File);
@@ -671,14 +671,14 @@ public sealed class RepoHousekeepingReportTests
         await h.RunToCompletionAsync(RepoRunCutOff.None);
 
         // By the cut nobody had reported it, so its file stays where it is, whatever the journal says of the transaction now.
-        taker.Last.ShouldBeEmpty();
+        changeSets.All.ShouldBeEmpty();
         h.WhereIs(tx.File).ShouldBe("files");
         h.ReleasedDeletions().ShouldBe([tx.File]);
         Touches(h).ShouldBe([touch]);
 
         await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        taker.Last.ShouldBe([D(tx.File), V(tx.File, "thumb"), T(tx.Added[1])], ignoreOrder: true);
+        changeSets.Last.ShouldBe([D(tx.File), V(tx.File, "thumb"), T(tx.Added[1])], ignoreOrder: true);
         h.WhereIs(tx.File).ShouldBe("retained");
         Touches(h).ShouldBeEmpty();
     }
@@ -689,7 +689,7 @@ public sealed class RepoHousekeepingReportTests
     public async Task FileWhoseAddBeganAfterTheCut_IsLeftOut_AndItsTouchStays_AlsoIfTheAddHasFinished(bool isCommitted)
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var before = await h.CommittedAsync(adds: 1);
         Tx? tx = null;
         string? touch = null;
@@ -703,7 +703,7 @@ public sealed class RepoHousekeepingReportTests
 
         await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        taker.Last.ShouldBe([T(before.File)]);
+        changeSets.Last.ShouldBe([T(before.File)]);
         Touches(h).ShouldBe([touch.ShouldNotBeNull()]);
 
         if (!isCommitted)
@@ -711,7 +711,7 @@ public sealed class RepoHousekeepingReportTests
 
         await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        taker.Last.ShouldBe([T(tx!.File), V(tx.File, "thumb")]);
+        changeSets.Last.ShouldBe([T(tx!.File), V(tx.File, "thumb")]);
         Touches(h).ShouldBeEmpty();
     }
 
@@ -719,7 +719,7 @@ public sealed class RepoHousekeepingReportTests
     public async Task FileThatIsDeletedInTheInput_AndWhoseAddBeganAfterTheCut_IsLeftOut_AndItsDeletionIsCarried()
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var file = h.CreateFile();
         await h.CommittedAsync(adds: 0, file);
 
@@ -727,7 +727,7 @@ public sealed class RepoHousekeepingReportTests
         h.At(RepoHousekeepingStep.Cut, () => h.Journal.AddAsync(h.Journal.Begin(), file).AsTask().WaitAsync(Timeout).GetAwaiter().GetResult());
         await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        taker.Last.ShouldBeEmpty();
+        changeSets.All.ShouldBeEmpty();
         (h.WhereIs(file), h.ReleasedDeletions().ShouldHaveSingleItem()).ShouldBe(("files", file));
     }
 
@@ -736,14 +736,9 @@ public sealed class RepoHousekeepingReportTests
     {
         await using var h = await CreateUnderPolicyAsync();
         JournalAddWatch? watch = null;
-
-        h.Run.ReportCommitter = (_, note) =>
-        {
-            watch = note.AddsSinceCut;
-            return true;
-        };
-
         Tx? during = null;
+
+        h.At(RepoHousekeepingStep.ReportCommitted, () => watch = h.Run.AddsSinceCut);
         h.At(RepoHousekeepingStep.Cut, () => during = h.OpenAsync(adds: 1).WaitAsync(Timeout).GetAwaiter().GetResult());
         await h.CommittedAsync(adds: 1);
         await h.RunToCompletionAsync(RepoRunCutOff.None);
@@ -760,7 +755,7 @@ public sealed class RepoHousekeepingReportTests
     public async Task LostFile_WhoseFileIsMovedToTheRetainedDirectory_IsTidiedAway()
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var tx = await h.LostAsync(adds: 1);
 
         // The first run writes the lost file. The second flags every lost file once, as the first map of a session that finds one does.
@@ -772,7 +767,7 @@ public sealed class RepoHousekeepingReportTests
         await h.CommittedAsync(adds: 0, tx.File);
         await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        taker.Last.ShouldBe([D(tx.File)]);
+        changeSets.Last.ShouldBe([D(tx.File)]);
         h.WhereIs(tx.File).ShouldBe("retained");
         h.LostFiles().ShouldBeEmpty();
     }
@@ -781,7 +776,7 @@ public sealed class RepoHousekeepingReportTests
     public async Task LostFile_OfADamagedWaitingFile_IsTidiedAway_WhenALaterWaitingFileOfTheRunDeletesItsFile()
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var file = h.CreateFile();
 
         h.WriteWaiting(JournalWaitingFileName.ForRun(h.UtcNow, 7), [.. RecordContent(JournalLine.Keep(file)), .. "garbage\n"u8]);
@@ -790,7 +785,7 @@ public sealed class RepoHousekeepingReportTests
 
         await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        taker.Last.ShouldBe([D(file)]);
+        changeSets.Last.ShouldBe([D(file)]);
         h.WhereIs(file).ShouldBe("retained");
         h.LostFiles().ShouldBeEmpty();
     }
@@ -803,7 +798,7 @@ public sealed class RepoHousekeepingReportTests
     public async Task LostFileThatCannotBeRead_StopsTheRunBeforeTheNoteAndTheCut(bool isReported)
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var file = h.CreateFile();
         h.WriteLost(JournalTransactionId.Create(), h.UtcNow, isReported, JournalLine.Add(file));
 
@@ -816,16 +811,16 @@ public sealed class RepoHousekeepingReportTests
         h.At(RepoHousekeepingStep.LostFileTesting, () => throw new IOException("Something holds the file."));
         var result = await h.RunAsync(RepoRunCutOff.None);
 
-        // SEAM (slice P6): the outcome is NotSealed.
-        (result.Outcome, result.HasCut, result.UnreadableLostFiles).ShouldBe((RepoRunStepsOutcome.BackupNotConfigured, false, 1));
+        (result.Outcome, result.HasCut, result.UnreadableLostFiles).ShouldBe((RepoRunStepsOutcome.NotSealed, false, 1));
+        result.NotSealed.ShouldBe(NotSealedReason.LostFileUnreadable);
         steps.ShouldNotContain(RepoHousekeepingStep.StagedAwaited);
-        (h.WhereIs(deleted), staged.Transaction.IsReported, taker.Reports.Count).ShouldBe(("files", false, 0));
+        (h.WhereIs(deleted), staged.Transaction.IsReported, changeSets.All.Count).ShouldBe(("files", false, 0));
         h.JournalFiles().ShouldBe(journal);
 
         // The run that can read it says everything.
-        await RollBackAsync(h, staged, JournalRollbackOutcome.RolledBack);
+        await h.RollBackToEndAsync(staged);
         await h.RunToCompletionAsync(RepoRunCutOff.None);
-        taker.Last.ShouldBe(isReported ? [D(deleted)] : [D(deleted), I(file)], ignoreOrder: true);
+        changeSets.Last.ShouldBe(isReported ? [D(deleted)] : [D(deleted), I(file)], ignoreOrder: true);
     }
 
     [TestMethod]
@@ -833,7 +828,7 @@ public sealed class RepoHousekeepingReportTests
     {
         var resolver = new TestFileResolver();
         await using var h = await CreateUnderPolicyAsync(resolver: resolver);
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var (old, young, damaged) = (h.CreateFile(), h.CreateFile(), h.CreateFile());
 
         h.WriteLost(JournalTransactionId.Create(), h.UtcNow - Day, isReported: false, JournalLine.Add(old));
@@ -846,8 +841,8 @@ public sealed class RepoHousekeepingReportTests
 
         steps.ShouldContain(RepoHousekeepingStep.LostFilesTested);
         steps.ShouldNotContain(RepoHousekeepingStep.LostFileTesting);
-        taker.Last.ShouldContain(R(old));
-        taker.Last.ShouldContain(I(young));
+        changeSets.Last.ShouldContain(R(old));
+        changeSets.Last.ShouldContain(I(young));
 
         // With none due it reads none.
         string gone = h.WriteLost(JournalTransactionId.Create(), h.UtcNow, isReported: false, JournalLine.Add(h.CreateFile()));
@@ -865,7 +860,7 @@ public sealed class RepoHousekeepingReportTests
         (await h.RunToCompletionAsync(RepoRunCutOff.None)).DamagedLostFiles.ShouldBe(1);
 
         steps.Count(step => step is RepoHousekeepingStep.LostFileTesting).ShouldBe(3);
-        taker.Last.ShouldContain(I(damaged));
+        changeSets.Last.ShouldContain(I(damaged));
     }
 
     [TestMethod]
@@ -874,7 +869,7 @@ public sealed class RepoHousekeepingReportTests
     public async Task LostFileThatCannotBeReadAfterTheCut_StopsTheRunBeforeItHasActedOnAnything(bool isOfALateCommit)
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var tx = await h.LostAsync(adds: 1);
         await h.RunToCompletionAsync(RepoRunCutOff.None);
 
@@ -890,12 +885,12 @@ public sealed class RepoHousekeepingReportTests
 
         var result = await h.RunAsync(RepoRunCutOff.None);
 
-        (result.Outcome, result.HasCut, result.UnreadableLostFiles).ShouldBe((RepoRunStepsOutcome.BackupNotConfigured, true, 1));
-        (h.WhereIs(deleted), taker.Reports.Count).ShouldBe(("files", 1));
+        (result.Outcome, result.HasCut, result.UnreadableLostFiles).ShouldBe((RepoRunStepsOutcome.NotSealed, true, 1));
+        (result.NotSealed, h.WhereIs(deleted), changeSets.All.Count).ShouldBe((NotSealedReason.LostFileUnreadable, "files", 1));
 
         // Nothing was consumed: the next run reads the same input again.
         await h.RunToCompletionAsync(RepoRunCutOff.None);
-        taker.Last.ShouldBe(isOfALateCommit ? [D(deleted), T(tx.File)] : [D(deleted)], ignoreOrder: true);
+        changeSets.Last.ShouldBe(isOfALateCommit ? [D(deleted), T(tx.File)] : [D(deleted)], ignoreOrder: true);
     }
 
     [TestMethod]
@@ -903,7 +898,7 @@ public sealed class RepoHousekeepingReportTests
     {
         // One line in memory, so that the lines of the lost transaction are in a temporary file when the map is built.
         await using var h = await CreateUnderPolicyAsync(new RepoHousekeepingOptions { CarriedLineBufferSize = 1 });
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var deleted = h.CreateFile();
         await h.CommittedAsync(adds: 0, deleted);
         var tx = await h.LostAsync(adds: 3);
@@ -911,12 +906,11 @@ public sealed class RepoHousekeepingReportTests
         h.At(RepoHousekeepingStep.LostFileMapping, () => throw new IOException("Something holds the file."));
         var result = await h.RunAsync(RepoRunCutOff.None);
 
-        // SEAM (slice P6): the outcome is NotSealed.
-        (result.Outcome, result.HasCut, h.WhereIs(deleted), taker.Reports.Count).ShouldBe((RepoRunStepsOutcome.BackupNotConfigured, true, "files", 0));
+        (result.Outcome, result.HasCut, h.WhereIs(deleted), changeSets.All.Count).ShouldBe((RepoRunStepsOutcome.NotSealed, true, "files", 0));
         h.LostFiles().ShouldBeEmpty();
 
         await h.RunToCompletionAsync(RepoRunCutOff.None);
-        taker.Last.ShouldBe([D(deleted), .. tx.Added.Select(I)], ignoreOrder: true);
+        changeSets.Last.ShouldBe([D(deleted), .. tx.Added.Select(I)], ignoreOrder: true);
     }
 
     // The commit of the lines
@@ -927,67 +921,61 @@ public sealed class RepoHousekeepingReportTests
     public async Task Run_ConfirmsOwnershipAfterTheWait_AndBeforeTheReport_AndStopsWhenItIsNotTheOwner(string lostAfter, bool hasCut)
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
+        var changeSets = new SealedChangeSets(h);
         var committed = await h.CommittedAsync(adds: 1);
 
         h.At(Enum.Parse<RepoHousekeepingStep>(lostAfter), () => RepoOwnerTestHarness.FailNextProbe(h.Owner));
         var result = await h.RunAsync(RepoRunCutOff.None);
 
-        (result.Outcome, result.HasCut, taker.Reports.Count).ShouldBe((RepoRunStepsOutcome.OwnershipLost, hasCut, 0));
+        (result.Outcome, result.HasCut, changeSets.All.Count).ShouldBe((RepoRunStepsOutcome.OwnershipLost, hasCut, 0));
 
         h.Run.StepHook = null;
         await h.Owner.EnsureLockAsync();
         await h.RunToCompletionAsync(RepoRunCutOff.None);
-        taker.Last.ShouldBe([T(committed.File)]);
+        changeSets.Last.ShouldBe([T(committed.File)]);
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task Report_WhoseLinesAreNotCommitted_StopsTheRun_AndTheNextRunSaysTheSameAgain(bool fails)
+    [DataRow(nameof(RepoHousekeepingStep.ReportCompleted))]
+    [DataRow(nameof(RepoHousekeepingStep.ChangeSetWriting))]
+    [DataRow(nameof(RepoHousekeepingStep.ChangeSetWritten))]
+    [DataRow(nameof(RepoHousekeepingStep.ChangeSetFlushed))]
+    public async Task Report_WhoseLinesAreNotCommitted_StopsTheRun_AndTheNextRunSaysTheSameAgain(string failsAt)
     {
         await using var h = await CreateUnderPolicyAsync();
-        var taker = ReportTaker.For(h);
-        var (deleted, kept) = (h.CreateFile(), h.CreateFile());
+        var changeSets = new SealedChangeSets(h);
+        var (deleted, kept, listed) = (h.CreateFile(), h.CreateFile(), h.CreateFile());
 
         var committed = await h.CommittedAsync(adds: 1, deleted);
         var tx = await h.LostAsync(adds: 1);
-        string lost = h.WriteLost(JournalTransactionId.Create(), h.UtcNow, isReported: false, JournalLine.Add(h.CreateFile()));
+        string lost = h.WriteLost(JournalTransactionId.Create(), h.UtcNow, isReported: false, JournalLine.Add(listed));
         string touch = Touch(h, committed.File, "thumb");
         WriteWaiting(h, JournalLine.Keep(kept));
 
-        taker.Commits = false;
-
-        if (fails)
-            taker.Inside = () => throw new IOException("The volume is full.");
-
+        h.At(Enum.Parse<RepoHousekeepingStep>(failsAt), () => throw new IOException("The volume is full."));
         var result = await h.RunAsync(RepoRunCutOff.None);
 
-        // SEAM (slice P6): the outcome of a report that is not committed is NotSealed.
-        result.Outcome.ShouldBe(fails ? RepoRunStepsOutcome.Failed : RepoRunStepsOutcome.BackupNotConfigured);
-        (result.CarryNumber, result.LostFilesWritten).ShouldBe((null, 0));
+        (result.Outcome, result.NotSealed, result.Sealed).ShouldBe((RepoRunStepsOutcome.NotSealed, NotSealedReason.ChangeSetNotCommitted, null));
+        result.Error.ShouldNotBeNull().Message.ShouldBe("The volume is full.");
+        (result.MadeItsSteps, result.CarryNumber, result.LostFilesWritten).ShouldBe((true, null, 0));
 
         // Nothing of the input is consumed, no lost file is renamed and no touch removed, and no temporary file is left.
         h.LostFiles().ShouldBe([lost]);
         Touches(h).ShouldBe([touch]);
         h.WaitingFiles().Count.ShouldBe(1);
         h.JournalFiles().ShouldAllBe(name => name.EndsWith(".log", StringComparison.Ordinal) || name.EndsWith(".carry", StringComparison.Ordinal));
+        SealedChangeSets.FileNames(h).ShouldBeEmpty();
         h.Kinds(tx).ShouldBe("ASL");
 
-        var first = taker.Reports[0];
-        taker.Commits = true;
-        taker.Inside = null;
         await h.RunToCompletionAsync(RepoRunCutOff.None);
 
-        taker.Last.ShouldBe(first);
+        changeSets.Last.ShouldBe([D(deleted), T(committed.File), V(committed.File, "thumb"), I(tx.File), I(listed), R(kept)], ignoreOrder: true);
         h.LostFiles().ShouldAllBe(name => name.EndsWith(".reported", StringComparison.Ordinal));
         (h.LostFiles().Count, Touches(h).Count, h.WaitingFiles().Count).ShouldBe((2, 0, 0));
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task Report_ThatIsNotReadToItsEnd_LeavesNoTemporaryFile(bool fails)
+    public async Task Report_ThatIsNotReadToItsEnd_LeavesNoTemporaryFile()
     {
         // One entry in memory, so that the report is on disk.
         var options = new RepoHousekeepingOptions { Report = new RepoReportOptions { MaxBufferedCandidates = 1, MaxOpenPieces = 2 } };
@@ -995,15 +983,14 @@ public sealed class RepoHousekeepingReportTests
         await h.CommittedAsync(adds: 5);
         int temporaryFiles = 0;
 
-        h.Run.ReportCommitter = (report, note) =>
+        // The first line of the report has been read by then.
+        h.At(RepoHousekeepingStep.ChangeSetWriting, () =>
         {
-            report.TryRead(out _).ShouldBeTrue();
             temporaryFiles = CountTemporaryFiles();
+            throw new IOException("The volume is full.");
+        });
 
-            return fails ? throw new IOException("The volume is full.") : false;
-        };
-
-        await h.RunAsync(RepoRunCutOff.None);
+        (await h.RunAsync(RepoRunCutOff.None)).Outcome.ShouldBe(RepoRunStepsOutcome.NotSealed);
 
         temporaryFiles.ShouldBeGreaterThan(0);
         CountTemporaryFiles().ShouldBe(0);
@@ -1031,8 +1018,10 @@ public sealed class RepoHousekeepingReportTests
         [
             RepoHousekeepingStep.LostFileTesting, RepoHousekeepingStep.LostFilesTested, RepoHousekeepingStep.StagedAwaited, RepoHousekeepingStep.LostFileOpening,
             RepoHousekeepingStep.LostFileMapping, RepoHousekeepingStep.WaitingFileOpening, RepoHousekeepingStep.ReportCompleted,
-            RepoHousekeepingStep.ReportCommitted, RepoHousekeepingStep.CarryMoved, RepoHousekeepingStep.LostFileRenamingToReported,
-            RepoHousekeepingStep.TouchRemoving,
+            RepoHousekeepingStep.ChangeSetWriting, RepoHousekeepingStep.ChangeSetWritten, RepoHousekeepingStep.ChangeSetFlushed,
+            RepoHousekeepingStep.ChangeSetMoved, RepoHousekeepingStep.ChangeSetCommitted, RepoHousekeepingStep.SequenceFileReady,
+            RepoHousekeepingStep.SequenceFileMoved, RepoHousekeepingStep.ReportCommitted, RepoHousekeepingStep.CarryMoved,
+            RepoHousekeepingStep.LostFileRenamingToReported, RepoHousekeepingStep.TouchRemoving,
         ];
 
         own.ShouldBeSubsetOf(steps);
@@ -1048,7 +1037,7 @@ public sealed class RepoHousekeepingReportTests
 
         try
         {
-            var taker = ReportTaker.For(h);
+            var changeSets = new SealedChangeSets(h);
             EndEachWait(h);
 
             var names = new Dictionary<Guid, string>();
@@ -1083,10 +1072,7 @@ public sealed class RepoHousekeepingReportTests
             }
 
             if (restarts)
-            {
                 h = await h.RestartAsync();
-                taker.Take(h);
-            }
 
             EndEachWait(h);
             await h.RunToCompletionAsync(RepoRunCutOff.None);
@@ -1095,11 +1081,15 @@ public sealed class RepoHousekeepingReportTests
             h.LostFiles().ShouldAllBe(name => name.EndsWith(".reported", StringComparison.Ordinal));
             Touches(h).ShouldBeEmpty();
 
+            // Whatever a run left behind, the change sets make one row, each naming the one before it, and the file that names the last one does.
+            changeSets.ShouldMakeOneRow();
+            SealedChangeSets.FileNames(h).ShouldAllBe(name => name.EndsWith(".changes", StringComparison.Ordinal));
+
             // The last line that says what a file is, and every variant that was reported.
             var last = new Dictionary<Guid, char>();
             var variants = new HashSet<string>();
 
-            foreach (var line in taker.Committed.SelectMany(lines => lines))
+            foreach (var line in changeSets.All.SelectMany(c => c.Lines))
             {
                 if (line.VariantId is { } variantId)
                     variants.Add($"{names[line.FileGuid]} V {variantId}");
@@ -1194,53 +1184,12 @@ public sealed class RepoHousekeepingReportTests
             return;
         }
 
-        await RollBackAsync(
-            h, tx, ending is "lost" ? JournalRollbackOutcome.BecameLost : isReported ? JournalRollbackOutcome.SentThroughRun : JournalRollbackOutcome.RolledBack);
-    }
+        var outcome = (await h.Journal.RollbackAsync(tx.Transaction)).Outcome;
 
-    // Takes the reports of the runs, in place of what will write their change sets, and notes their lines.
-    private sealed class ReportTaker
-    {
-        // Every report that was read to its end, and those whose lines were committed.
-        public List<List<ChangeSetLine>> Reports { get; } = [];
-
-        public List<List<ChangeSetLine>> Committed { get; } = [];
-
-        public List<ChangeSetLine> Last => Committed[^1];
-
-        public bool Commits { get; set; } = true;
-
-        // Runs once the lines have been read, before they are committed.
-        public Action? Inside { get; set; }
-
-        public static ReportTaker For(RepoHousekeepingTestHarness h)
-        {
-            var taker = new ReportTaker();
-            taker.Take(h);
-
-            return taker;
-        }
-
-        public void Take(RepoHousekeepingTestHarness h) => h.Run.ReportCommitter = (report, note) =>
-        {
-            var lines = new List<ChangeSetLine>();
-
-            while (report.TryRead(out var line))
-                lines.Add(line);
-
-            // The order in which a change set takes them, with no line twice.
-            for (int i = 1; i < lines.Count; i++)
-                lines[i - 1].CompareTo(lines[i]).ShouldBeLessThan(0);
-
-            note.CutTimestamp.ShouldBeGreaterThanOrEqualTo(note.NotedTimestamp);
-
-            Reports.Add(lines);
-            Inside?.Invoke();
-
-            if (Commits)
-                Committed.Add(lines);
-
-            return Commits;
-        };
+        // A group that something outside the process holds open for a moment is left to the first step of a run (see FinishRollbacksAsync).
+        if (ending is "rolled back" && !isReported)
+            outcome.ShouldBeOneOf(JournalRollbackOutcome.RolledBack, JournalRollbackOutcome.Unfinished);
+        else
+            outcome.ShouldBe(ending is "lost" ? JournalRollbackOutcome.BecameLost : JournalRollbackOutcome.SentThroughRun);
     }
 }

@@ -20,6 +20,10 @@ internal sealed partial class RepoHousekeeping
     private readonly HashSet<JournalTransactionId> _unfinished = [];
     private readonly List<JournalTransactionId> _lateCommits = [];
 
+    // The committed transactions of the input that have an L among their lines, and those of them that have a line of a file.
+    private readonly List<JournalTransactionId> _committedAfterLost = [];
+    private readonly HashSet<JournalTransactionId> _committedAfterLostWithFiles = [];
+
     // The lost files of the transactions that the run needs them of: the lost transactions of the input, whose lost file may be written
     // already, and the late commits, whose lost files are read as committed.
     private readonly HashSet<JournalTransactionId> _interesting = [];
@@ -42,6 +46,10 @@ internal sealed partial class RepoHousekeeping
     private Guid[]? _spool;
     private int _spoolCount;
     private JournalRecordFileWriter? _spoolFile;
+
+    // Under a policy, the deletions that an earlier run reported and that are not finished, each with the number of that run: the Q lines of the carry. Each is
+    // of a group that something held open, so there are few, and they are all held.
+    private readonly List<(Guid FileGuid, long Run)> _reportedDeletions = [];
 
     // The day folders of the waiting files: as the journal holds them in memory while the run decides whether it cuts, and, in order, as
     // the run lists them after its cut. And the earliest time that the run named a file for in each folder that it filed into.
@@ -202,7 +210,7 @@ internal sealed partial class RepoHousekeeping
 
         // Under a policy the run needs every lost file for its report, so it stops before it has acted on anything.
         if (!ReadLostFilesOfLateCommits(reader) && result.HasBackupPolicy)
-            return NotReported;
+            return StopForLostFile();
 
         WriteDecisions(reader, carry);
 
@@ -378,8 +386,9 @@ internal sealed partial class RepoHousekeeping
     //
     // - Ended (E): dropped.
     // - Committed (C): each deletion that the cut-off releases goes to the fourth step, and each that it does not is filed as waiting. An add
-    //   is reported under a policy and means nothing otherwise. If an L is among its lines, the C is copied into the carry, where the next run finds it
-    //   as a late commit and removes a lost file that an interrupted run wrote.
+    //   is reported under a policy and means nothing otherwise. If an L is among its lines, an interrupted run can have written its lost file, which is
+    //   read as that of a late commit is, and deleted in the consume step: it can hold more than the lines do (see ReadLostFilesAsCommitted). The C is
+    //   copied into the carry, where the next run finds it as a late commit and removes a lost file that could not be deleted.
     // - Rolled back after a report (B): each add is a deletion recorded at the time of the B, and each deletion is kept.
     // - Lost (L): written to its lost file, named for the time of the L. A file of that name under either extension means that it is
     //   written already. Its lines are not carried: from the moment the carry is in place the lost file is the transaction, and its files
@@ -396,9 +405,13 @@ internal sealed partial class RepoHousekeeping
 
         foreach (var (id, status) in reader.Transactions)
         {
-            // A staged transaction that is not in memory is among them: a run that was interrupted may have written its lost file.
-            if (status.State is JournalReadState.Lost or JournalReadState.LateCommit or JournalReadState.Staged && !_unfinished.Contains(id))
+            // A staged transaction that is not in memory is among them, and a committed one that was lost: a run that was interrupted may have written its lost
+            // file.
+            if ((status.State is JournalReadState.Lost or JournalReadState.LateCommit or JournalReadState.Staged ||
+                status is { State: JournalReadState.Committed, WasLost: true }) && !_unfinished.Contains(id))
+            {
                 _interesting.Add(id);
+            }
         }
 
         // The directory of the lost files is listed only if the input holds a transaction whose lost files matter. The listing counts them all.
@@ -429,7 +442,10 @@ internal sealed partial class RepoHousekeeping
                         // The session may still hold it as lost, if the line of its commit is one that an instance without the lock
                         // appended: its files leave the set with those of the transactions whose lost files are written.
                         if (status.WasLost)
+                        {
                             _forgetLost.Add(id);
+                            _committedAfterLost.Add(id);
+                        }
 
                         break;
 
@@ -522,11 +538,16 @@ internal sealed partial class RepoHousekeeping
                 // is a deletion like any other, which is what a detach leaves.
                 result.DeletionLines++;
 
-                AddToReport(
-                    line.Kind is JournalSegmentLineKind.ReportedDeletion ? RepoReportCandidateKind.DeletionReported : RepoReportCandidateKind.Deleted,
-                    line.FileGuid);
-
-                SpoolDeletion(line.FileGuid);
+                if (result.HasBackupPolicy && line.Kind is JournalSegmentLineKind.ReportedDeletion)
+                {
+                    AddToReport(RepoReportCandidateKind.DeletionReported, line.FileGuid);
+                    _reportedDeletions.Add((line.FileGuid, line.Run));
+                }
+                else
+                {
+                    AddToReport(RepoReportCandidateKind.Deleted, line.FileGuid);
+                    SpoolDeletion(line.FileGuid);
+                }
 
                 continue;
             }
@@ -556,6 +577,9 @@ internal sealed partial class RepoHousekeeping
                         AddDeletion(status.Time, plan.IsReleased, line.FileGuid);
                     else if (line.Kind is JournalSegmentLineKind.Add)
                         AddToReport(RepoReportCandidateKind.Added, line.FileGuid);
+
+                    if (status.WasLost && line.Kind is JournalSegmentLineKind.Delete or JournalSegmentLineKind.Add)
+                        _committedAfterLostWithFiles.Add(line.Transaction);
 
                     break;
 
@@ -617,64 +641,24 @@ internal sealed partial class RepoHousekeeping
 
     // Reads the lost files of the late commits of the input as committed transactions: each deletion in them is in force from the time of the
     // C line. A lost file that was read is deleted in the consume step, and the C is copied into the carry for as long as a lost file of
-    // its transaction is there, so that one that could not be deleted is not mistaken for a lost transaction again. Returns false if one is there
-    // and could not be read.
+    // its transaction is there, so that one that could not be deleted is not mistaken for a lost transaction again. The lost files of the transactions
+    // that have both an L and a C in the input are read in the same way, and their C is carried whatever is found. Returns false if one is there and
+    // could not be read.
     private bool ReadLostFilesOfLateCommits(JournalReader reader)
     {
-        var result = _result;
         bool isEveryOneRead = true;
+
+        foreach (var id in _committedAfterLost)
+            ReadLostFilesAsCommitted(reader, id, _committedAfterLostWithFiles.Contains(id), ref isEveryOneRead);
 
         foreach (var id in _lateCommits)
         {
-            var status = reader.Transactions[id];
-            var plan = Plan.FromNote(status.Note);
-            bool isFileLeft = false;
-
-            foreach (var name in _lostListing)
+            if (ReadLostFilesAsCommitted(reader, id, hasOwnLines: false, ref isEveryOneRead))
             {
-                if (name.Transaction != id)
-                    continue;
-
-                // One that an earlier run of the session read and could not delete has nothing left to act on.
-                if (_lostLeftAfterActing.Contains(name))
-                {
-                    _lostToDelete.Add(name);
-                    isFileLeft = true;
-
-                    continue;
-                }
-
-                switch (ReadLostFileAsCommitted(name, status.Time, plan.IsReleased))
-                {
-                    case FileReading.Read:
-                        result.LostFilesReadAsCommitted++;
-                        _lostToDelete.Add(name);
-                        isFileLeft = true;
-                        break;
-
-                    case FileReading.Left:
-                        CountUnreadableLostFile(name);
-                        isFileLeft = true;
-                        isEveryOneRead = false;
-                        break;
-
-                    case FileReading.Damaged:
-                        // No line of a damaged file is acted on as it stands. It stays a lost file, which the commit does not answer for:
-                        // a resolution puts each of its well-formed lines to the database, which holds the commit.
-                        _owner.ReportDamagedLostFile(name);
-                        CountDamagedLostFile(name);
-                        break;
-
-                    default:
-                        break;
-                }
-            }
-
-            if (isFileLeft)
-            {
+                var plan = Plan.FromNote(reader.Transactions[id].Note);
                 plan.CarriesCommit = true;
                 reader.SetNote(id, plan.ToNote());
-                result.LateCommitsCarried++;
+                _result.LateCommitsCarried++;
             }
             else
             {
@@ -684,6 +668,69 @@ internal sealed partial class RepoHousekeeping
         }
 
         return isEveryOneRead;
+    }
+
+    // The lost files of one committed transaction. Returns whether one is there that the commit answers for.
+    //
+    // They are read also where the input has lines of the transaction's files. Those need not be all: an instance that had lost the lock can append an L and
+    // a C after a run of the owner has consumed the rest, and a line can be damaged that was whole when the lost file was written. The lost file is then all that
+    // names a file. Where it only repeats the lines, reporting a file twice and carrying a deletion out twice changes nothing.
+    private bool ReadLostFilesAsCommitted(JournalReader reader, JournalTransactionId id, bool hasOwnLines, ref bool isEveryOneRead)
+    {
+        var status = reader.Transactions[id];
+        bool isReleased = Plan.FromNote(status.Note).IsReleased;
+        bool isFileLeft = false;
+
+        foreach (var name in _lostListing)
+        {
+            if (name.Transaction != id)
+                continue;
+
+            // One that an earlier run of the session read and could not delete has nothing left to act on.
+            if (_lostLeftAfterActing.Contains(name))
+            {
+                _lostToDelete.Add(name);
+                isFileLeft = true;
+
+                continue;
+            }
+
+            switch (ReadLostFileAsCommitted(name, status.Time, isReleased))
+            {
+                case FileReading.Read:
+                    _result.LostFilesReadAsCommitted++;
+                    _lostToDelete.Add(name);
+                    isFileLeft = true;
+                    break;
+
+                case FileReading.Left:
+                    CountUnreadableLostFile(name);
+                    isFileLeft = true;
+                    isEveryOneRead = false;
+                    break;
+
+                case FileReading.Damaged when hasOwnLines:
+                    // The lines of the transaction say what it did. Kept, the lost file would make its files indeterminate again. If one of the lines
+                    // was damaged as well, a file that only the lost file still names is never reported.
+                    _owner.ReportDamagedLostFile(name, isDeleted: true);
+                    CountDamagedLostFile(name);
+                    _lostToDelete.Add(name);
+                    isFileLeft = true;
+                    break;
+
+                case FileReading.Damaged:
+                    // No line of a damaged file is acted on as it stands. It stays a lost file, which the commit does not answer for:
+                    // a resolution puts each of its well-formed lines to the database, which holds the commit.
+                    _owner.ReportDamagedLostFile(name);
+                    CountDamagedLostFile(name);
+                    break;
+
+                default:
+                    break;
+            }
+        }
+
+        return isFileLeft;
     }
 
     private FileReading ReadLostFileAsCommitted(JournalLostFileName name, DateTime time, bool isReleased)

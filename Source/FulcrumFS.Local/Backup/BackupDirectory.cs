@@ -25,10 +25,14 @@ internal sealed class BackupDirectory
     /// </summary>
     public const string DirectoryName = "backup";
 
+    /// <summary>
+    /// The name of the directory of the cursors and the base files of the targets in the backup directory.
+    /// </summary>
+    public const string TargetsDirectoryName = "targets";
+
     private const string PolicyFileName = "policy";
     private const string SequenceFileName = "seq";
     private const string ChangesDirectoryName = "changes";
-    private const string TargetsDirectoryName = "targets";
     private const string BaseExtension = ".base";
     private const string TemporaryExtension = ".tmp";
 

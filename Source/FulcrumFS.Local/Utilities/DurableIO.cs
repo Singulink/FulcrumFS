@@ -12,8 +12,8 @@ namespace FulcrumFS.Utilities;
 /// the file system is at an earlier consistent point in time: operations may be missing, but never a later one without the earlier ones. Flushing a file
 /// forces the journal up to and including that file's metadata, so everything done before it is committed too. The repository relies on that order and
 /// flushes only what a returned call depends on: the data files of an add, the in-group delete markers of a variant retirement, the files of the
-/// repository's journal, the session file, the backup policy, and the repository info file when it is created, upgraded or given a policy, with the
-/// directories that these are created or renamed in.</para>
+/// repository's journal, the session file, the backup policy, a change set and the file that names the last one, and the repository info file when it is
+/// created, upgraded or given a policy, with the directories that these are created or renamed in.</para>
 /// <para>
 /// Deliberately not flushed: temporary work files, the lock file, the touch that a variant operation writes, the delete marker that a housekeeping
 /// run writes into a group it could not move out, the time of the last run, and any deletion. A deletion undone by a power loss comes back only

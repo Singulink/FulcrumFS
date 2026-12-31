@@ -430,7 +430,8 @@ public sealed class RepoOwnerPolicyTests
         (await attach.WaitAsync(_timeout, TestContext.CancellationToken)).Attached.ShouldBeTrue();
 
         // The run that waited goes by the policy.
-        (await called.WaitAsync(_timeout, TestContext.CancellationToken)).Outcome.ShouldBe(FileRepoRunOutcome.BackupNotConfigured);
+        var result = await called.WaitAsync(_timeout, TestContext.CancellationToken);
+        (result.Outcome, result.HasBackupPolicy, result.Targets.Count).ShouldBe((FileRepoRunOutcome.Completed, true, 1));
     }
 
     [TestMethod]

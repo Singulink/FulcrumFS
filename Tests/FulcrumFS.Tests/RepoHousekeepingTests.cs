@@ -86,7 +86,9 @@ public sealed class RepoHousekeepingTests
     }
 
     [TestMethod]
-    public async Task Committed_WithAnLAmongItsLines_WhoseLostFileAnInterruptedRunWrote_HasThatFileRemovedByTheRunAfter()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Committed_WithAnLAmongItsLines_WhoseLostFileAnInterruptedRunWrote_HasThatFileRemovedByTheRunAfter(bool isHeld)
     {
         await using var h = await CreateAsync();
         var deleted = h.CreateFile();
@@ -108,17 +110,23 @@ public sealed class RepoHousekeepingTests
 
         h.Time.Advance(2 * Second);
 
-        // The run after reads the L and the C together: the transaction is committed, and its C is carried.
+        // The run after reads the L and the C together: the transaction is committed, and its C is carried. The lost file is read as
+        // committed as well, which finds the deletion carried out, and is deleted, unless something holds it.
+        if (isHeld)
+            h.At(RepoHousekeepingStep.LostFileDeleting, () => throw new IOException("Something holds the lost file."));
+
         var second = await h.RunToCompletionAsync(h.Due);
 
         (second.Committed, second.FilesRemoved, second.LostFilesWritten, second.LostFilesAlreadyWritten).ShouldBe((1, 1, 0, 0));
-        (h.WhereIs(deleted), h.LostFiles().Count).ShouldBe(("gone", 1));
+        (second.LostFilesReadAsCommitted, second.LostFilesDeleted, second.LostFilesNotDeleted).ShouldBe((1, isHeld ? 0 : 1, isHeld ? 1 : 0));
+        (h.WhereIs(deleted), h.LostFiles().Count).ShouldBe(("gone", isHeld ? 1 : 0));
         h.CarryLines().ShouldBe([JournalSegmentLine.Committed(tx.Id, commitTime)]);
 
-        // And the one after that finds the lost file by the C, reads it as the committed transaction it is, and deletes it.
-        var third = await h.RunToCompletionAsync(h.Due);
+        h.Run.StepHook = null;
 
-        (third.LateCommits, third.LostFilesReadAsCommitted, third.LostFilesDeleted, third.FilesAlreadyGone).ShouldBe((1, 1, 1, 1));
+        // The one after that finds the C, and by it a lost file that was left, which it deletes.
+        var third = await h.RunToCompletionAsync(h.Due);
+        (third.LateCommits, third.LostFilesReadAsCommitted, third.LostFilesDeleted).ShouldBe((1, 0, isHeld ? 1 : 0));
         h.WhereIs(tx.File).ShouldBe("files");
         h.LostFiles().ShouldBeEmpty();
 

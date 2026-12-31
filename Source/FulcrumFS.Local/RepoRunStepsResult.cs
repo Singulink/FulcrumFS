@@ -11,8 +11,17 @@ internal enum RepoRunStepsOutcome
     Completed,
 
     /// <summary>
-    /// A backup policy is attached, and nothing takes the report of the run. It made the first two steps and stopped there: it made no cut, read nothing
-    /// of the journal and consumed nothing.
+    /// A backup policy is attached, and the run could not report: a lost file or the number of the last change set could not be read, there is no number left, or
+    /// a group that an earlier run could not list still cannot be, all of which the run finds before its cut unless it comes about after that; or a group could
+    /// not be listed, or the change set could not be committed. It consumed nothing. Or it made all of its steps with nothing to report, and could not find out
+    /// the last change set to start the work on the targets with. <see cref="RepoRunStepsResult.NotSealed"/> says which, and
+    /// <see cref="RepoRunStepsResult.Error"/> holds the failure.
+    /// </summary>
+    NotSealed,
+
+    /// <summary>
+    /// A backup policy is attached, and the instance has no backup services. The run made the first two steps and stopped there: it made no cut, read
+    /// nothing of the journal and consumed nothing.
     /// </summary>
     BackupNotConfigured,
 
@@ -69,10 +78,10 @@ internal sealed class RepoRunStepsResult
     public RepoRunStepsOutcome Outcome { get; internal set; }
 
     /// <summary>
-    /// Gets a value indicating whether the run made its steps in the repository to their end: <see cref="RepoRunStepsOutcome.Completed"/> or
-    /// <see cref="RepoRunStepsOutcome.BackupNotConfigured"/>.
+    /// Gets a value indicating whether the run counts as one that made its steps in the repository, whose time is recorded:
+    /// <see cref="RepoRunStepsOutcome.Completed"/>, <see cref="RepoRunStepsOutcome.NotSealed"/> or <see cref="RepoRunStepsOutcome.BackupNotConfigured"/>.
     /// </summary>
-    public bool MadeItsSteps => Outcome is RepoRunStepsOutcome.Completed or RepoRunStepsOutcome.BackupNotConfigured;
+    public bool MadeItsSteps => Outcome is RepoRunStepsOutcome.Completed or RepoRunStepsOutcome.NotSealed or RepoRunStepsOutcome.BackupNotConfigured;
 
     /// <summary>
     /// Gets or sets a value indicating whether the run entered its steps (see <see cref="RepoOwner.TryEnterRun"/>). A run that did not has done
@@ -81,7 +90,8 @@ internal sealed class RepoRunStepsResult
     public bool HasEntered { get; internal set; }
 
     /// <summary>
-    /// Gets or sets the failure that stopped the run, for <see cref="RepoRunStepsOutcome.Failed"/>, or that ended its session;
+    /// Gets or sets the failure that stopped the run, for <see cref="RepoRunStepsOutcome.Failed"/> and
+    /// <see cref="RepoRunStepsOutcome.NotSealed"/>, or that ended its session;
     /// <see langword="null"/> otherwise.
     /// </summary>
     public Exception? Error { get; internal set; }
@@ -126,6 +136,16 @@ internal sealed class RepoRunStepsResult
     /// Gets or sets a value indicating whether a backup policy was attached when the run looked.
     /// </summary>
     public bool HasBackupPolicy { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets the change set that the run sealed, or <see langword="null"/> if it sealed none.
+    /// </summary>
+    public ChangeSetReference? Sealed { get; internal set; }
+
+    /// <summary>
+    /// Gets or sets why the run sealed no change set although it had to, for <see cref="RepoRunStepsOutcome.NotSealed"/>.
+    /// </summary>
+    public NotSealedReason NotSealed { get; internal set; }
 
     /// <summary>
     /// Gets or sets why the second step resolved no lost file, if it resolved none, or <see cref="ResolutionSkipReason.None"/> if it resolved
@@ -438,8 +458,8 @@ internal sealed class RepoRunStepsResult
     public long DuplicateLines { get; internal set; }
 
     /// <summary>
-    /// Gets the number of deletions that are still to be acted on by a later run: those carried forward as <c>P</c> lines, whatever the
-    /// reason.
+    /// Gets the number of deletions whose file has not been destroyed: those carried forward, whatever the reason, and under a backup policy those whose
+    /// group is in the retained directory.
     /// </summary>
     public long DeletionsLeft => WaitingForAdd + NotReleased + StuckGroups + RetainedNotDestroyed + RetainedForBackup + BusyFiles + UnknownFiles;
 

@@ -20,7 +20,8 @@ internal enum RepoOwnerNoticeKind
 
     /// <summary>
     /// A lost file was read that holds damage: content that a write cut short by a crash cannot explain. A run found it when it went to read the
-    /// lost file as the committed transaction that a late commit made of it, and left it a lost file, of which no line was acted on.
+    /// lost file as the committed transaction that a late commit made of it, and left it a lost file, of which no line was acted on; or deleted it, where
+    /// the journal still had lines of the transaction (see <see cref="RepoOwnerNotice.IsLostFileDeleted"/>).
     /// <see cref="RepoOwnerNotice.LostFile"/> names it.
     /// </summary>
     DamagedLostFile,
@@ -53,6 +54,11 @@ internal enum RepoOwnerNoticeKind
     /// <see cref="RepoEvents.RaiseOwnCorruption"/>), and it is queued only by a call made from inside one of a run's own callbacks, where no handler may run.
     /// </summary>
     DamagedGroup,
+
+    /// <summary>
+    /// A run found the directory with the state of the backup targets missing from a repository that has sealed change sets, and created it again.
+    /// </summary>
+    MissingTargetsDirectory,
 }
 
 /// <summary>
@@ -127,6 +133,18 @@ internal readonly struct RepoOwnerNotice
     /// </summary>
     public RepoGroupDamage? GroupDamage { get; private init; }
 
+    /// <summary>
+    /// Gets a value indicating whether the run that found the lost file damaged deletes it, for <see cref="RepoOwnerNoticeKind.DamagedLostFile"/>;
+    /// <see langword="false"/> otherwise, and where the file is kept.
+    /// </summary>
+    public bool IsLostFileDeleted { get; private init; }
+
+    /// <summary>
+    /// Gets a value indicating whether the instance goes on with the chains of the targets, for <see cref="RepoOwnerNoticeKind.MissingTargetsDirectory"/>;
+    /// <see langword="false"/> otherwise.
+    /// </summary>
+    public bool AreChainsKept { get; private init; }
+
     internal static RepoOwnerNotice ForSessionStart(RepoSessionStart sessionStart) => new(RepoOwnerNoticeKind.SessionStarted, sessionStart);
 
     internal static RepoOwnerNotice ForDamagedJournalFile(JournalFileName journalFile)
@@ -134,9 +152,9 @@ internal readonly struct RepoOwnerNotice
         return new(RepoOwnerNoticeKind.DamagedJournalFile) { JournalFile = journalFile };
     }
 
-    internal static RepoOwnerNotice ForDamagedLostFile(JournalLostFileName lostFile)
+    internal static RepoOwnerNotice ForDamagedLostFile(JournalLostFileName lostFile, bool isDeleted = false)
     {
-        return new(RepoOwnerNoticeKind.DamagedLostFile) { LostFile = lostFile };
+        return new(RepoOwnerNoticeKind.DamagedLostFile) { LostFile = lostFile, IsLostFileDeleted = isDeleted };
     }
 
     internal static RepoOwnerNotice ForDamagedWaitingFile(JournalWaitingFileName waitingFile)
@@ -154,12 +172,18 @@ internal readonly struct RepoOwnerNotice
         return new(RepoOwnerNoticeKind.DamagedCleanupJournal) { CleanupEntry = cleanupEntry };
     }
 
+    internal static RepoOwnerNotice ForMissingTargetsDirectory(bool areChainsKept)
+    {
+        return new(RepoOwnerNoticeKind.MissingTargetsDirectory) { AreChainsKept = areChainsKept };
+    }
+
     internal static RepoOwnerNotice ForDamagedGroup(RepoGroupDamage damage) => new(RepoOwnerNoticeKind.DamagedGroup) { GroupDamage = damage };
 
     /// <summary>
     /// Returns what <see cref="RepoEvents.CorruptionDetected"/> is told of a notice of damage: for a file of the journal, the kind
     /// <see cref="RepoCorruptionKind.DamagedJournalFile"/> with the path of the file relative to the base directory and no file ID, and a message
-    /// that says what was done about the file; for damage in a group, what <see cref="RepoGroupDamage.ToCorruptionInfo"/> makes of it.
+    /// that says what was done about the file; for damage in a group, what <see cref="RepoGroupDamage.ToCorruptionInfo"/> makes of it; and for the state of the
+    /// backup targets, the kind <see cref="RepoCorruptionKind.MissingBackupState"/> with the path of its directory.
     /// </summary>
     /// <exception cref="InvalidOperationException">The notice is not about damage: it is <see cref="RepoOwnerNoticeKind.SessionStarted"/> or
     /// <see cref="RepoOwnerNoticeKind.HousekeepingOverdue"/>.</exception>
@@ -179,9 +203,11 @@ internal readonly struct RepoOwnerNotice
 
             case RepoOwnerNoticeKind.DamagedLostFile:
                 path = JournalDirectory.GetRelativePath(LostFile);
-                message =
-                    $"The lost file '{path}' holds damage. It is kept, and none of its lines is acted on as it stands: its transaction stays lost, and " +
-                    "the files that its well-formed lines name are indeterminate until they are resolved.";
+                message = IsLostFileDeleted
+                    ? $"The lost file '{path}' holds damage. Its transaction has committed and still has lines of its own in the journal, which the run goes " +
+                      "by. None of the lines of the lost file is acted on, and it is deleted."
+                    : $"The lost file '{path}' holds damage. It is kept, and none of its lines is acted on as it stands: its transaction stays lost, and " +
+                      "the files that its well-formed lines name are indeterminate until they are resolved.";
                 break;
 
             case RepoOwnerNoticeKind.DamagedWaitingFile:
@@ -202,6 +228,26 @@ internal readonly struct RepoOwnerNotice
 
             case RepoOwnerNoticeKind.DamagedGroup:
                 return GroupDamage!.Value.ToCorruptionInfo();
+
+            case RepoOwnerNoticeKind.MissingTargetsDirectory:
+                path = $"{BackupDirectory.DirectoryName}/{BackupDirectory.TargetsDirectoryName}";
+                message = $"The directory '{path}', which holds how far the backup of each target is, was missing. It was created again. ";
+
+                if (AreChainsKept)
+                {
+                    message +=
+                        "It was lost while the instance was running, which knows the chains of the targets and goes on with them. The state of a target is " +
+                        "written again when the target gets its next changes. If the instance ends before that, the target gets a new chain with a new full " +
+                        "backup.";
+                }
+                else
+                {
+                    message +=
+                        "A target whose state it held gets a new chain with a new full backup. The chain that it had stays on the target, is not written to " +
+                        "any more and can still be restored from.";
+                }
+
+                return new RepoCorruptionInfo(RepoCorruptionKind.MissingBackupState, path, message);
 
             default:
                 throw new InvalidOperationException($"A notice of kind {Kind} is not about damage.");

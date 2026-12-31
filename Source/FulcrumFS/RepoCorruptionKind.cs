@@ -70,6 +70,14 @@ public enum RepoCorruptionKind
     MissingFile = 7,
 
     /// <summary>
+    /// The directory in which the repository keeps how far the backup of each of its targets is was missing, although the repository had made backups. The
+    /// repository created it again. A target whose state it held gets a new chain with a new full backup, and the chain that it had is not written to any more,
+    /// unless the directory was lost while the instance was running, which then goes on with the chains that it knows.
+    /// <see cref="RepoCorruptionInfo.JournalFilePath"/> has the path of the directory, and <see cref="RepoCorruptionInfo.FileId"/> is <see langword="null"/>.
+    /// </summary>
+    MissingBackupState = 8,
+
+    /// <summary>
     /// A backup of a file has its main file at another length than the repository, or a main file that the repository does not have. A main file never changes,
     /// so one of the two is damaged, and the repository cannot tell which. The backup keeps what it has and goes on.
     /// <see cref="RepoCorruptionInfo.Message"/> gives the lengths and names the target of the backup.

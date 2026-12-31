@@ -67,8 +67,9 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
         return new RepoHousekeepingTestHarness(owners, owner, options);
     }
 
-    // A repository with a backup policy, whose owner has backup services unless the test says otherwise. A run in it stops before its cut until the test
-    // gives it something that takes its report (see RepoHousekeeping.ReportCommitter).
+    // A repository with a backup policy, whose owner has backup services unless the test says otherwise. Its runs seal what they report. The
+    // harness makes the steps of a run alone, before which no target is asked for its highest number, so no run starts the base of one (see
+    // BackupTargetWorkTestHarness for runs that do, on an owner whose work is scripted).
     public static async Task<RepoHousekeepingTestHarness> CreateUnderPolicyAsync(
         RepoHousekeepingOptions? options = null, DeletedFileRemoval? removalRule = null, IIndeterminateFileResolver? resolver = null, bool hasServices = true)
     {
@@ -276,32 +277,40 @@ internal sealed class RepoHousekeepingTestHarness : IAsyncDisposable
     public async Task<Tx> RolledBackAsync(int adds = 1)
     {
         var tx = await OpenAsync(adds);
+        await RollBackToEndAsync(tx);
+
+        return tx;
+    }
+
+    // Rolls back a transaction that no run has reported, until its groups are gone and it has ended.
+    public async Task RollBackToEndAsync(Tx tx)
+    {
         var outcome = (await Journal.RollbackAsync(tx.Transaction)).Outcome;
 
         // Something outside the process (a virus scanner, say) can hold a file of a group open for a moment after it was written. The group's move
         // then fails, and the rollback comes back unfinished, as specified, for the first step of a run to finish: that step is made until it has.
         if (outcome is JournalRollbackOutcome.Unfinished)
-        {
-            for (int attempt = 0; ; attempt++)
-            {
-                attempt.ShouldBeLessThan(10, "the rollback was never finished");
-                await Task.Delay(100);
-
-                Owner.TryEnterRun(out var run).ShouldBe(RepoRunEntry.Entered);
-
-                using (run)
-                {
-                    if ((await Journal.FinishRollbacksAsync(run!.CancellationToken)).Unfinished is 0)
-                        break;
-                }
-            }
-        }
+            await FinishRollbacksAsync();
         else
-        {
             outcome.ShouldBe(JournalRollbackOutcome.RolledBack);
-        }
+    }
 
-        return tx;
+    // Makes the first step of a run until no rollback is unfinished.
+    public async Task FinishRollbacksAsync()
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            Owner.TryEnterRun(out var run).ShouldBe(RepoRunEntry.Entered);
+
+            using (run)
+            {
+                if ((await Journal.FinishRollbacksAsync(run!.CancellationToken)).Unfinished is 0)
+                    return;
+            }
+
+            attempt.ShouldBeLessThan(10, "the rollback was never finished");
+            await Task.Delay(100);
+        }
     }
 
     // A staged transaction that a run had reported, as one does under a backup policy, and that was then rolled back: it has a B line, at the

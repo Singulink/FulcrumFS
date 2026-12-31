@@ -132,7 +132,12 @@ internal sealed partial class RepoOwner
     /// Reports a lost file that holds damage, which a run, or the reading of an enumeration's flags, found when it went to read it. The call never
     /// throws and never runs application code: it only queues the report (see <see cref="RepoOwnerNotice"/>).
     /// </summary>
-    public void ReportDamagedLostFile(JournalLostFileName name) => EnqueueFileNotice(RepoOwnerNotice.ForDamagedLostFile(name));
+    /// <param name="name">The name of the lost file.</param>
+    /// <param name="isDeleted">Whether the run deletes the file, because its transaction has committed and lines of it are in the journal.</param>
+    public void ReportDamagedLostFile(JournalLostFileName name, bool isDeleted = false)
+    {
+        EnqueueFileNotice(RepoOwnerNotice.ForDamagedLostFile(name, isDeleted));
+    }
 
     /// <summary>
     /// Reports a waiting file that holds damage, which a run found when it went to carry it out, or the reading of an enumeration's flags when it

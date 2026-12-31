@@ -110,6 +110,13 @@ public sealed class RepoHousekeepingResolutionCrashTests
         RepoHousekeepingStep.LostFilesTested or
         RepoHousekeepingStep.StagedAwaited or
         RepoHousekeepingStep.ReportCompleted or
+        RepoHousekeepingStep.ChangeSetWriting or
+        RepoHousekeepingStep.ChangeSetWritten or
+        RepoHousekeepingStep.ChangeSetFlushed or
+        RepoHousekeepingStep.ChangeSetMoved or
+        RepoHousekeepingStep.ChangeSetCommitted or
+        RepoHousekeepingStep.SequenceFileReady or
+        RepoHousekeepingStep.SequenceFileMoved or
         RepoHousekeepingStep.ReportCommitted or
         RepoHousekeepingStep.TouchedGroupTidying or
         RepoHousekeepingStep.TouchRemoving);

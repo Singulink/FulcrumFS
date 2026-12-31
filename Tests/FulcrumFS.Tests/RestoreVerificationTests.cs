@@ -325,12 +325,10 @@ public sealed class RestoreVerificationTests
     [DataRow(true, IgnoreMessage = "Waits for the restore of chains of deleted files only.")]
     public async Task AddOfALateCommit_IsReportedAgainAfterARestart(bool isTrimmed)
     {
-        var reports = new List<List<ChangeSetLine>>();
         var h = await RepoHousekeepingTestHarness.CreateUnderPolicyAsync();
 
         try
         {
-            Take(h);
             var tx = await h.LostAsync(adds: 1);
             await h.RunToCompletionAsync(RepoRunCutOff.None);
             await h.CommitLateAsync(tx);
@@ -345,11 +343,12 @@ public sealed class RestoreVerificationTests
             }
 
             h = await h.RestartAsync();
-            Take(h);
             Hold(h);
             await h.CommittedAsync(adds: 1);
             await h.RunToCompletionAsync(RepoRunCutOff.None);
 
+            // What the runs have sealed, one change set for each of them.
+            var reports = new SealedChangeSets(h).All.ConvertAll(c => c.Lines);
             string history = string.Concat(reports.Select(r => r.Where(l => l.FileGuid == tx.File).Select(l => (char)l.Kind).DefaultIfEmpty('.').Single()));
             TestContext.WriteLine($"The file in the reports of the runs: {history}");
             history.ShouldBe("IT..T");
@@ -367,17 +366,6 @@ public sealed class RestoreVerificationTests
         {
             await h.DisposeAsync();
         }
-
-        void Take(RepoHousekeepingTestHarness harness) => harness.Run.ReportCommitter = (report, _) =>
-        {
-            var lines = new List<ChangeSetLine>();
-
-            while (report.TryRead(out var line))
-                lines.Add(line);
-
-            reports.Add(lines);
-            return true;
-        };
 
         static void Hold(RepoHousekeepingTestHarness harness) => harness.Run.StepHook = (step, _) =>
         {

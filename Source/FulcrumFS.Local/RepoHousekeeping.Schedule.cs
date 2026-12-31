@@ -45,6 +45,10 @@ internal sealed partial class RepoHousekeeping
     private long _backoffUntil = long.MinValue;
     private int _backoffRuns;
 
+    // One interval after a run that ended as NotSealed or BackupNotConfigured, or long.MinValue after any other run that made its steps: no run is due before
+    // it for the size of the lines, which such a run leaves as it found them.
+    private long _sizeHeldUntil = long.MinValue;
+
     // Whether a run is inside its steps; and whether a scheduled run fell due while the instance did not hold the lock (rule 3), which keeps its due
     // time and is made after the settling time once a take has started a session.
     private bool _isRunInSteps;
@@ -431,10 +435,19 @@ internal sealed partial class RepoHousekeeping
                 case FileRepoRunOutcome.Completed or FileRepoRunOutcome.NotSealed or FileRepoRunOutcome.BackupNotConfigured:
                     _backoffRuns = 0;
                     _backoffUntil = long.MinValue;
+                    _sizeHeldUntil = long.MinValue;
 
-                    // A run that stopped at its seal can only be tried again.
+                    // These two consume nothing and clear the backoff, so a journal that is past the size would otherwise bring a run every settling time.
+                    // What was noted while the run was inside its steps is held as well: it can be the size.
+                    if (result.Outcome is not FileRepoRunOutcome.Completed)
+                    {
+                        _sizeHeldUntil = now + GetLength(Spread(Interval));
+                        _dueAt = Math.Max(_dueAt, _sizeHeldUntil);
+                    }
+
+                    // A run that stopped at its seal can only be tried again: one interval later, or for the trim.
                     candidate = result.Outcome is FileRepoRunOutcome.NotSealed
-                        ? now + GetLength(Spread(Interval))
+                        ? Math.Min(_sizeHeldUntil, now + GetLength(HousekeepingSchedule.TrimInterval))
                         : GetDueFromFindings(result, work, waitingDays, now);
                     break;
 
@@ -464,16 +477,16 @@ internal sealed partial class RepoHousekeeping
         }
     }
 
-    // What a run that made its steps found, by the rows of the plan's table that phase 1 can have. Nothing of it is read from disk.
+    // What a run that made its steps found, by the rows of the plan's table. Nothing of it is read from disk.
     private long GetDueFromFindings(FileRepoRunResult result, JournalRunWork work, List<JournalWaitingDay> waitingDays, long now)
     {
         long oneInterval = now + GetLength(Spread(Interval));
         long due = NotDue;
 
         // Rule 1, and the carry's P and Q lines: something that any run acts on, one interval later. Deletions in the carry that only a run with a
-        // cut-off acts on make no run due where the rule gives scheduled runs none.
+        // cut-off acts on make no run due where the rule gives scheduled runs none. Under a policy every run acts on them.
         if (work.SegmentHoldsLine || work.HasClosedInput || work.CarryHoldsWork ||
-            (work.CarryHoldsUnreleasedWork && _removalRule.Kind is not DeletedFileRemovalKind.Manual))
+            (work.CarryHoldsUnreleasedWork && (result.HasBackupPolicy || _removalRule.Kind is not DeletedFileRemovalKind.Manual)))
         {
             due = oneInterval;
         }
@@ -511,11 +524,22 @@ internal sealed partial class RepoHousekeeping
             due = Math.Min(due, oneInterval);
         }
 
-        // SEAM (the plan's 7.7 and 10.5, phase 3): while a policy is attached, at the latest one day later, for the trim.
-
-        // Deletions that wait in day folders, by the removal rule.
-        if (waitingDays.Count > 0)
+        if (result.HasBackupPolicy)
         {
+            // At the latest one day later, for the trim. And one interval later while there is work on a target: the run has only started it, and nothing
+            // but a run starts it again if it fails.
+            due = Math.Min(due, now + GetLength(HousekeepingSchedule.TrimInterval));
+
+            if (_owner.BackupTargets.IsRunDue)
+                due = Math.Min(due, oneInterval);
+
+            // Every waiting file is due, whatever the removal rule says.
+            if (waitingDays.Count > 0)
+                due = Math.Min(due, oneInterval);
+        }
+        else if (waitingDays.Count > 0)
+        {
+            // Deletions that wait in day folders, by the removal rule.
             switch (_removalRule.Kind)
             {
                 case DeletedFileRemovalKind.After:
@@ -593,8 +617,9 @@ internal sealed partial class RepoHousekeeping
 
         long settled = now + GetLength(HousekeepingSchedule.SettlingTime);
 
-        // A run is due by then already, or a backoff lasts longer: the look would change nothing.
-        if (Volatile.Read(ref _dueAt) <= settled || Volatile.Read(ref _backoffUntil) > settled)
+        // A run is due by then already, or a backoff lasts longer, or the last run could not consume the lines and the next is due one interval after it: the
+        // look would change nothing.
+        if (Volatile.Read(ref _dueAt) <= settled || Volatile.Read(ref _backoffUntil) > settled || Volatile.Read(ref _sizeHeldUntil) > settled)
             return;
 
         // Not before a backoff is over: runs that fail consume nothing, so the lines pass the size because of them.

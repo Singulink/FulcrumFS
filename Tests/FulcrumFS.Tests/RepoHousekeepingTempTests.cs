@@ -158,6 +158,7 @@ public sealed class RepoHousekeepingTempTests
         Should.Throw<ArgumentOutOfRangeException>(() => new RepoHousekeepingOptions { OwnershipRecheckInterval = TimeSpan.FromTicks(-1) }.Validate());
         Should.Throw<ArgumentOutOfRangeException>(() => new RepoHousekeepingOptions { FileLockWait = TimeSpan.FromSeconds(-2) }.Validate());
         Should.Throw<ArgumentOutOfRangeException>(() => new RepoHousekeepingOptions { FileLockWait = TimeSpan.FromDays(30) }.Validate());
+        Should.Throw<ArgumentOutOfRangeException>(() => new RepoHousekeepingOptions { SealFileWait = TimeSpan.FromTicks(-1) }.Validate());
         Should.Throw<ArgumentOutOfRangeException>(() => new RepoHousekeepingOptions { CarriedLineBufferSize = 0 }.Validate());
 
         Should.Throw<ArgumentOutOfRangeException>(

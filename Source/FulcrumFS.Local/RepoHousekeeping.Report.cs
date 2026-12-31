@@ -2,8 +2,8 @@ namespace FulcrumFS;
 
 /// <content>
 /// What a run under a backup policy does for its report (the plan's 7.1 and 7.2): the test of the lost files, the note of the staged transactions and the
-/// wait for them, before the cut; the feeding of the report from what the run reads; which files are left out of it; and the fifth step, in which its lines
-/// are committed.
+/// wait for them, before the cut; the feeding of the report from what the run reads; and which files are left out of it. <c>RepoHousekeeping.Seal.cs</c>
+/// has the fifth step, in which its lines are committed.
 /// </content>
 /// <remarks>
 /// <para>
@@ -29,11 +29,6 @@ namespace FulcrumFS;
 /// </remarks>
 internal sealed partial class RepoHousekeeping
 {
-    // How a run ends that cannot report, or whose report was not committed. It has consumed nothing.
-    //
-    // SEAM (the plan's 7.1 and 7.8, slice P6): this is NotSealed, which counts as a run that made its steps as well.
-    private const RepoRunStepsOutcome NotReported = RepoRunStepsOutcome.BackupNotConfigured;
-
     // The note of the staged transactions, and the report, of a run that reports. Null in every other run.
     private JournalStagedNote? _stagedNote;
     private RepoReport? _report;
@@ -48,29 +43,24 @@ internal sealed partial class RepoHousekeeping
     private readonly List<RepoGroupFile> _reportedGroup = [];
 
     /// <summary>
-    /// Gets or sets what takes the report of a run under a backup policy, in its fifth step: it reads every line, writes and commits the change set of the
-    /// run, and returns whether it was committed. The note gives the times of the reading, <c>read-from</c> and <c>read-to</c>.
+    /// Gets the watch of the adds that began after the cut of the run that is inside its steps, or <see langword="null"/> if there is none.
     /// </summary>
-    /// <remarks>
-    /// SEAM (the plan's 7.1 step 5 and 9.2, slice P6): nothing writes a change set yet, so this is <see langword="null"/> in all production use, and a run
-    /// under a policy stops before its cut. A test sets it, in an instance that has backup services. If it answers <see langword="false"/> or throws, the
-    /// run ends there and has consumed nothing.
-    /// </remarks>
-    internal Func<RepoReport, JournalStagedNote, bool>? ReportCommitter { get; set; }
-
-    // Whether something takes the report of a run. A run must not consume input whose report nobody keeps, so without this it makes no cut.
-    private bool CanReport => _owner.BackupServices is not null && ReportCommitter is not null;
+    internal JournalAddWatch? AddsSinceCut => _stagedNote?.AddsSinceCut;
 
     // 3, before the cut, under a policy. Returns how the run ends if it stops here, and null if it goes on.
     //
-    // The lost files are tested first. The run cannot report while one of them cannot be read, and if it found that out only after the cut, every run would
-    // close one more segment under a carry that is never put in place.
+    // The lost files are tested first, and then what the seal needs. The run cannot report while one of them cannot be read, and if it found that out only after
+    // the cut, every run would close one more segment under a carry that is never put in place.
     private async ValueTask<RepoRunStepsOutcome?> PrepareReportAsync()
     {
         if (!TestLostFiles())
-            return NotReported;
+            return StopForLostFile();
 
         StepHook?.Invoke(RepoHousekeepingStep.LostFilesTested, null);
+
+        if (await PrepareSealAsync().ConfigureAwait(false) is { } unprepared)
+            return unprepared;
+
         ThrowIfCanceled();
 
         // There is no note only if the session has ended. The cut takes a null note for a run without a policy, so it never gets this one.
@@ -133,8 +123,8 @@ internal sealed partial class RepoHousekeeping
 
     // Whether a lost file in the directory lists nothing that is unresolved, in a run that reports:
     //
-    // - Its transaction is committed by the lines of the input, L and C among them, and an interrupted run had written the lost file. The input reports the
-    //   transaction by its outcome, and the next run finds the lost file by the C in the carry and removes it.
+    // - Its transaction is committed by the lines of the input, L and C among them, and an interrupted run had written the lost file. The run has
+    //   read the lost file as committed, with the lines of the input, and the consume step deletes it.
     // - It was resolved, by this run or an earlier one of the session, and could not be deleted. Its answers are in a waiting file that a run reports, and
     //   nothing resolves it a second time in this session. Were it counted, each file that was kept would be reported as indeterminate, the waiting file
     //   with the answers consumed, and nothing would ever correct that. After a restart nobody remembers that it was resolved: it is then a lost file like
@@ -196,29 +186,14 @@ internal sealed partial class RepoHousekeeping
             AddToReport(RepoReportCandidateKind.BeingAdded, fileGuid);
     }
 
-    // 5. Completes the report, now that everything has been read and the map of unresolved files is whole, and hands it over. Returns false if its lines were
-    //    not committed.
+    // Where the group of a file is. It throws if it cannot tell, which ends the run with nothing sealed and nothing consumed (see FindGroupToReport).
     //
-    // The lost files that it reported are renamed by the consume step, and are noted for that only here, once the lines are committed. They are all those
-    // whose lines the report was given, also where a file of one was left out: that file is reported with the transaction that is adding it.
-    private bool CommitReport()
-    {
-        var report = _report!;
-
-        report.Complete(_map, FindReportedGroup);
-        StepHook?.Invoke(RepoHousekeepingStep.ReportCompleted, null);
-
-        if (!ReportCommitter!(report, _stagedNote!))
-            return false;
-
-        _lostReported.AddRange(_lostInReport);
-        StepHook?.Invoke(RepoHousekeepingStep.ReportCommitted, null);
-
-        return true;
-    }
-
-    // Where the group of a file is. Read without the file's lock: the groups of the files that are asked about are moved by this run alone. It throws if it
-    // cannot tell, which ends the run as a failure with nothing consumed.
+    // Read without the file's lock, on the assumption that only this run moves the groups of the files that are asked about. Whatever else comes to move or
+    // destroy a group while a run is inside its steps breaks it: the files directory is looked at first and the retained directory after it, so a group that
+    // is destroyed in between, as the reclaim does it, is found in neither, and its deletion gets no line. For the reclaim that is harmless as long as it only
+    // destroys the group of a deletion that a change set has reported and every target holds. A group that goes while it is being listed is worse: the listing
+    // fails, and the run ends with nothing sealed. So the reclaim must not move a group out of the retained directory while a run looks for groups, or this has
+    // to learn to tell a group that has gone from one that cannot be listed.
     private RepoReportGroup FindReportedGroup(Guid fileGuid)
     {
         _reportedGroup.Clear();

@@ -561,7 +561,8 @@ internal sealed partial class RepoOwner
     // wait fails the take as a volume that is away does: the instance has no session, and the next operation makes the take again. Without a policy before
     // or after there is no change to keep a commit from, and nothing is held.
     //
-    // SEAM (the plan's 5.5 step 7 and 9.2, phase 3): this step also forgets the last run number, so that the next seal takes it by the full rule.
+    // The number of the last change set is forgotten with the session as well, by the run that has it: the first seal of a session reads it from the repository
+    // (see RepoHousekeeping.GetLastSealed).
     private async ValueTask ReloadPolicyAsync(Hold hold, CancellationToken cancellationToken)
     {
         var loaded = LoadPolicy(Layout.ReadInfoFile());

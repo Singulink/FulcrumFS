@@ -42,7 +42,8 @@ public sealed partial class FileRepo
     /// A read-only instance runs no housekeeping: the call fails with an <see cref="InvalidOperationException"/>.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The call is made from inside a callback of a housekeeping run, such as the callback of the removal
-    /// rule or the resolver: the run waits for the callback, so the call would wait for itself. Or the instance is read-only.</exception>
+    /// rule or the resolver, or from inside the backup target provider while a run asks a new target something before its steps: the run waits for the
+    /// callback, so the call would wait for itself. Or the instance is read-only.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed, also when it was disposed before the run started.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     public Task<FileRepoRunResult> RunHousekeepingAsync(CancellationToken cancellationToken = default)
@@ -55,10 +56,11 @@ public sealed partial class FileRepo
 
     /// <summary>
     /// Runs the housekeeping of a repository whose removal of deleted files is <see cref="DeletedFileRemoval.Manual"/>, and removes the files whose
-    /// deletion was recorded before the specified instant. A <see langword="null"/> instant removes none, and the run does everything else.
+    /// deletion was recorded before the specified instant. A <see langword="null"/> instant removes none, and the run does everything else. Under a backup policy
+    /// the instant means nothing (see the remarks).
     /// </summary>
     /// <param name="removeDeletedBefore">The instant before which a deletion has to have been recorded for its file to be removed, or
-    /// <see langword="null"/> to remove no deleted file. An instant later than now is taken as now.</param>
+    /// <see langword="null"/> to remove no deleted file. An instant later than now is taken as now. It is not looked at under a backup policy.</param>
     /// <param name="cancellationToken">A cancellation token that ends this call's wait. The run itself is cancelled only when no caller that waits for it
     /// is left.</param>
     /// <returns>The result of the run that this call made or joined.</returns>
@@ -67,11 +69,17 @@ public sealed partial class FileRepo
     /// The time of a deletion is that of its commit, to the second, and a deletion committed at any moment of a second is taken as committed at the end
     /// of it. A file whose deletion committed while another transaction was still adding it is removed once that add has finished.</para>
     /// <para>
+    /// <b>Under a backup policy the instant is not looked at,</b> whether it is given or <see langword="null"/>. A run that reports to the backup takes every
+    /// file whose deletion has committed out of the repository's files, however long ago that was, and keeps it in the repository's storage until every target
+    /// has what it needs of it. A run that does not get as far as its report (see <see cref="FileRepoRunOutcome.BackupNotConfigured"/> and
+    /// <see cref="FileRepoRunOutcome.NotSealed"/>) removes no file from the storage either way.</para>
+    /// <para>
     /// The run behaves as one of <see cref="RunHousekeepingAsync(CancellationToken)"/> does in every other way. A call that comes while another call
     /// with the same instant waits for its turn joins it.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException"><see cref="FileRepoOptions.DeletedFileRemoval"/> is not <see cref="DeletedFileRemoval.Manual"/>; or
-    /// the call is made from inside a callback of a housekeeping run; or the instance is read-only.</exception>
+    /// the call is made from inside a callback of a housekeeping run, or from inside the backup target provider while a run asks a new target something before
+    /// its steps; or the instance is read-only.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed, also when it was disposed before the run started.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
     public Task<FileRepoRunResult> RunHousekeepingAsync(DateTimeOffset? removeDeletedBefore, CancellationToken cancellationToken = default)

@@ -83,11 +83,12 @@ internal sealed partial class RepoHousekeeping
     /// cut-off is a call with <see cref="RepoRunCutOff.None"/>, and joins one.</para>
     /// <para>
     /// <b>A call made from inside one of a run's own callbacks</b> (see <see cref="RepoOwner.IsInsideRunCallback"/>) throws, since the run waits
-    /// for that callback and the call would wait for the run. A call from a handler of an event is an ordinary one: no handler runs inside a run.
+    /// for that callback and the call would wait for the run. So does one that is made from inside the question that a run asks the backup targets before its
+    /// steps (see <see cref="RepoBackupTargets.IsInsideTargetQuestion"/>). A call from a handler of an event is an ordinary one: no handler runs inside a run.
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">A cut-off is given and the removal rule is not the manual one; or the call is made from inside
-    /// one of a run's own callbacks.</exception>
+    /// one of a run's own callbacks, or from inside the question that a run asks the backup targets.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed, also when it was disposed while the call waited for its run's
     /// turn or while the run made sure of the lock.</exception>
     /// <exception cref="OperationCanceledException">The caller's token was cancelled.</exception>
@@ -100,6 +101,13 @@ internal sealed partial class RepoHousekeeping
             throw new InvalidOperationException(
                 "Housekeeping cannot be run from inside a callback of a housekeeping run, such as the callback of the removal rule or the resolver: the " +
                 "run waits for the callback, so the call would wait for itself.");
+        }
+
+        if (_owner.BackupTargets.IsInsideTargetQuestion)
+        {
+            throw new InvalidOperationException(
+                "Housekeeping cannot be run from inside the call of the backup target provider or of a backup target that a housekeeping run makes before its " +
+                "steps: the run waits for that call, so the call would wait for itself.");
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -308,10 +316,14 @@ internal sealed partial class RepoHousekeeping
                     }
                 }
 
+                // Asked before the steps, since nothing inside them calls a target: a target that hangs holds up a run for no longer than the access wait, and
+                // nothing that waits for the steps. No target is asked if each has its chain, or if the instance does not hold the lock.
+                var highestRuns = await _owner.BackupTargets.AskHighestRunsAsync(token).ConfigureAwait(false);
+
                 long began = _time.GetTimestamp();
                 stepsBegan = began;
 
-                var steps = await RunStepsAsync(call.CutOff, token).ConfigureAwait(false);
+                var steps = await RunStepsAsync(call.CutOff, highestRuns, token).ConfigureAwait(false);
                 stepsBegan = null;
 
                 if (steps.Outcome is RepoRunStepsOutcome.RunInProgress)
@@ -334,6 +346,7 @@ internal sealed partial class RepoHousekeeping
                 result.Outcome = steps.Outcome switch
                 {
                     RepoRunStepsOutcome.Completed => FileRepoRunOutcome.Completed,
+                    RepoRunStepsOutcome.NotSealed => FileRepoRunOutcome.NotSealed,
                     RepoRunStepsOutcome.BackupNotConfigured => FileRepoRunOutcome.BackupNotConfigured,
 
                     // A called run has made sure of the lock, so the session ended between that and its entry.
@@ -375,6 +388,8 @@ internal sealed partial class RepoHousekeeping
 
         // What the steps saw first: a session start between their look and this one cannot make a run that stopped for a policy say there is none.
         result.HasBackupPolicy = result.Steps is { HasBackupPolicy: true } || _owner.HasBackupPolicy;
+
+        result.Targets = _owner.BackupTargets.GetStatuses();
 
         result.ConsecutiveFailures = result.Outcome switch
         {

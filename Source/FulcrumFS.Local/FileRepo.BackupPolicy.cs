@@ -99,9 +99,13 @@ public sealed partial class FileRepo
     /// An application that needs those files for longer attaches the policy once they have been removed, or makes a copy of the repository's volume
     /// first.</para>
     /// <para>
-    /// <b>This version of the library does not make the backups yet.</b> Under a policy its housekeeping runs end as
-    /// <see cref="FileRepoRunOutcome.BackupNotConfigured"/>, whatever services the instance has: they remove no deleted file and resolve no indeterminate
-    /// file, and the repository's records grow until a version that makes the backups opens it.</para>
+    /// <b>Under a policy a deleted file leaves the repository's files at the next housekeeping run,</b> whatever
+    /// <see cref="FileRepoOptions.DeletedFileRemoval"/> says, and is kept in the repository's storage for the targets. The housekeeping runs of an instance that
+    /// has no backup services end as <see cref="FileRepoRunOutcome.BackupNotConfigured"/>: they remove no deleted file, and the repository's records grow
+    /// until an instance that has them makes a run.</para>
+    /// <para>
+    /// <b>This version of the library does not make the backups yet.</b> Its housekeeping runs write down what has to go to the targets, in the repository, and
+    /// nothing brings it there. Both that and the deleted files stay in the repository until a version that makes the backups opens it.</para>
     /// <para>
     /// If the call fails while it writes, the repository has either the policy before or the one given, never a part of one, and the call can be made
     /// again.</para>

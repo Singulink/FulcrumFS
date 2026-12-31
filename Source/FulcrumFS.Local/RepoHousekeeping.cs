@@ -154,7 +154,42 @@ internal enum RepoHousekeepingStep
     ReportCompleted,
 
     /// <summary>
-    /// Under a backup policy, the lines of the report have been committed, and nothing has been consumed yet.
+    /// Under a backup policy, the temporary file of the change set is about to be created. Raised with its name.
+    /// </summary>
+    ChangeSetWriting,
+
+    /// <summary>
+    /// Under a backup policy, the change set has been written to its temporary file, trailer included, and has not been flushed yet.
+    /// </summary>
+    ChangeSetWritten,
+
+    /// <summary>
+    /// Under a backup policy, the change set has been flushed in its temporary file. Ownership has not been confirmed for its move yet.
+    /// </summary>
+    ChangeSetFlushed,
+
+    /// <summary>
+    /// Under a backup policy, the change set has been moved into place, and its directory has not been flushed yet.
+    /// </summary>
+    ChangeSetMoved,
+
+    /// <summary>
+    /// Under a backup policy, the change set is committed: its directory has been flushed. <c>backup/seq</c> still names the change set before it.
+    /// </summary>
+    ChangeSetCommitted,
+
+    /// <summary>
+    /// Under a backup policy, the new content of <c>backup/seq</c> has been flushed in its temporary file, which has not been moved yet. Raised at each try.
+    /// </summary>
+    SequenceFileReady,
+
+    /// <summary>
+    /// Under a backup policy, <c>backup/seq</c> has been replaced, and its directory has not been flushed yet.
+    /// </summary>
+    SequenceFileMoved,
+
+    /// <summary>
+    /// Under a backup policy, the run has sealed its change set, and nothing has been consumed yet. A run with nothing to report does not raise it.
     /// </summary>
     ReportCommitted,
 
@@ -239,7 +274,8 @@ internal enum RepoHousekeepingStep
 
     /// <summary>
     /// The touches have been listed: in a run that cuts after the flush of the closed segment and before the waiting files are listed, and in a run
-    /// that makes no cut at the start of step 7. Nothing has been tidied yet.
+    /// that makes no cut at the start of step 7. Nothing has been tidied yet. A run under a backup policy raises it once before it decides whether it
+    /// cuts as well, and lists them no second time if it does not cut.
     /// </summary>
     TouchesListed,
 
@@ -280,7 +316,8 @@ internal enum RepoHousekeepingStep
 /// at most once, and only if the journal holds something that a cut-off could release.</item>
 /// <item><b>Whether the run cuts</b> is decided here too, from that cut-off. The run has something to consume when the active segment holds a line,
 /// when the carry holds a line it can act on, or when a waiting file is due by that cut-off and the day folders that the journal holds in memory.
-/// Otherwise it makes no cut and does no I/O for the journal.</item>
+/// Under a backup policy it also cuts to report what is not in the journal: a touch that names a variant, for which it lists the touches first, or a
+/// target whose base it starts. Otherwise it makes no cut and does no I/O for the journal.</item>
 /// <item><b>Cut and read.</b> The journal directory is listed, and the temporary files and what is left over are removed. The next segment is
 /// created outside the journal lock and made the active one in the hold of the cut, which also notes the transactions that are unfinished in
 /// memory. The writer flushes the closed segment. The day folders of the waiting files are listed. The input, which is the carry that counts
@@ -290,8 +327,8 @@ internal enum RepoHousekeepingStep
 /// <item><b>Deletions.</b> The deletions of the input that the cut-off releases, the <c>P</c> lines of the carry and the lines of the waiting
 /// files that are due are carried out (see <see cref="RepoDeletions"/>). One that is not finished becomes a <c>P</c> line of the new carry.
 /// A deletion that is carried out flags the lost files that list its file.</item>
-/// <item><b>Report,</b> under a backup policy only (see <c>CommitReport</c>): the lines that the change set of the run holds. If they are not
-/// committed the run stops here, and has consumed nothing.</item>
+/// <item><b>Report,</b> under a backup policy only (see <c>CommitReport</c> and <c>Seal</c>): what the run read is sealed as a change set, if there is
+/// anything to report or the run starts the base of a target. If the change set is not committed the run stops here, and has consumed nothing.</item>
 /// <item><b>Consume,</b> in the plan's order: the carry is finished and flushed; the lost files and waiting files are flushed and moved into
 /// place; ownership is confirmed; the carry is moved into place; ownership is confirmed again; and then the input, the waiting files that
 /// were carried out and the lost files of late commits are deleted, and last the flagged lost files whose files have all gone.</item>
@@ -300,6 +337,8 @@ internal enum RepoHousekeepingStep
 /// retained is removed there. For each other file with touches the group is tidied under the file's lock alone (see <see cref="RepoGroupTidy"/>),
 /// the listed touches are removed, and a group that keeps a leftover gets the touch of the group, so that the next run tidies it again. A run
 /// that listed no touch makes no check of ownership before this step, since it does nothing by path in it.</item>
+/// <item><b>The targets,</b> under a backup policy only (see <c>StartTargetWorkAsync</c>): the work on them is started and not waited for. It goes on after
+/// the run (see <see cref="RepoBackupTargets"/>).</item>
 /// </list>
 /// <para>
 /// <b>What a run does with a transaction of its input</b> is decided from the transaction's state lines, by the table of the plan's 7.1 (see
@@ -334,20 +373,21 @@ internal enum RepoHousekeepingStep
 /// waiting file that holds damage is reported to the owner as well, which queues the report for an operation to raise (see
 /// <see cref="RepoOwnerNotice"/>): a file that cannot be read for an input or output error is not damage, and only the result counts it.</para>
 /// <para>
-/// <b>Under a backup policy</b> a run whose report nothing takes, because the instance has no backup services or because no change set is written yet
-/// (see <see cref="ReportCommitter"/>), makes the first two steps and stops (<see cref="RepoRunStepsOutcome.BackupNotConfigured"/>): it makes no cut, so
-/// nothing is consumed that was not reported, and nothing piles up but the active segment and the waiting files of its resolutions. A run whose report
-/// is taken differs from the steps above in this: every deletion is released, whatever the removal rule says; before its cut it sees that every lost
-/// file can be read, and notes the staged transactions and waits for them for a few seconds; the cut marks those that are still staged; a deleted group
-/// stays in the retained directory; and the touches go only after the report. See <c>RepoHousekeeping.Report.cs</c>.</para>
+/// <b>Under a backup policy</b> a run of an instance that has no backup services makes the first two steps and stops
+/// (<see cref="RepoRunStepsOutcome.BackupNotConfigured"/>): it makes no cut, so nothing is consumed that was not reported, and nothing piles up but the
+/// active segment and the waiting files of its resolutions. Any other run differs from the steps above in this: every deletion is released, whatever the
+/// removal rule says; before its cut it sees that every lost file can be read, and notes the staged transactions and waits for them for a few seconds; the
+/// cut marks those that are still staged; a deletion that is reported is finished once its group is in the retained directory, where the group stays, and
+/// is a <c>Q</c> line of the carry while the group is stuck; and the touches go only after the report. See <c>RepoHousekeeping.Report.cs</c> and
+/// <c>RepoHousekeeping.Seal.cs</c>.</para>
 /// <para>
 /// <b>Memory.</b> The input is read as a stream, twice, through one buffer of a fixed size. What grows is one small entry for each transaction
 /// of the input, not one for each line. The deletions that are released, the lines of the lost files and those of the waiting files are held
 /// up to a fixed number and then written out, and a waiting file is read through a buffer of a fixed size. A resolution holds one block of the
 /// resolver's files and its answers. What grows with the lost files is the map of unresolved files, which holds one small entry for each line
 /// of a lost file, and is built only by a run that has a lost file due or a deletion to carry out, or that reports. A run that reports also holds one
-/// entry for each file that a transaction which no run has reported was adding at the cut, or adds after it, and sorts its report in pieces on disk
-/// (see <see cref="RepoReport"/>).</para>
+/// entry for each file that a transaction which no run has reported was adding at the cut, or adds after it, and one for each deletion whose group is
+/// stuck, of which there are few: something holds each open. It sorts its report in pieces on disk (see <see cref="RepoReport"/>).</para>
 /// <para>
 /// <b>What it remembers between runs:</b> the waiting files, and the lost files of late commits, that a run of this session acted on while its
 /// carry came into place and that were not deleted. Their lines that are not finished are in the carry, so the next run does not read them
@@ -527,7 +567,24 @@ internal sealed partial class RepoHousekeeping
     /// The run has returned, as far as a session start and a dispose of the owner are concerned, when this call has completed.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">A cut-off is given and the removal rule is not the manual one.</exception>
-    public async ValueTask<RepoRunStepsResult> RunStepsAsync(RepoRunCutOff? cutOff, CancellationToken cancellationToken = default)
+    public ValueTask<RepoRunStepsResult> RunStepsAsync(RepoRunCutOff? cutOff, CancellationToken cancellationToken = default)
+    {
+        return RunStepsAsync(cutOff, [], cancellationToken);
+    }
+
+    /// <summary>
+    /// Makes the steps of a housekeeping run in the repository, inside one entry of the owner, with what the backup targets that have no chain answered to the
+    /// question for their highest numbers.
+    /// </summary>
+    /// <param name="cutOff">The cut-off that the caller gives the run, or <see langword="null"/>.</param>
+    /// <param name="highestRuns">The answers of the targets, which the caller asked before this, since nothing inside the steps calls a target (see
+    /// <see cref="RepoBackupTargets.AskHighestRunsAsync"/>). The run starts the base of each target that answered and still has no chain, and seals its change
+    /// set under a number above every answer.</param>
+    /// <param name="cancellationToken">A token that cancels the run for its caller.</param>
+    /// <returns>What the run did and how it ended.</returns>
+    /// <inheritdoc cref="RunStepsAsync(RepoRunCutOff?, CancellationToken)" path="/remarks|/exception"/>
+    public async ValueTask<RepoRunStepsResult> RunStepsAsync(
+        RepoRunCutOff? cutOff, IReadOnlyList<BackupTargetHighestRun> highestRuns, CancellationToken cancellationToken)
     {
         ThrowIfCutOffIsRefused(cutOff);
 
@@ -569,6 +626,7 @@ internal sealed partial class RepoHousekeeping
             _result = result;
             _run = run;
             _givenCutOff = cutOff;
+            _highestRuns = highestRuns;
             _cancellationToken = token;
             _callerToken = cancellationToken;
             _session = session;
@@ -582,6 +640,8 @@ internal sealed partial class RepoHousekeeping
 
             if (result.Outcome is not RepoRunStepsOutcome.Completed)
                 AbandonTemporaryFiles();
+            else if (result.HasBackupPolicy)
+                result.Outcome = await StartTargetWorkAsync().ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || run.CancellationToken.IsCancellationRequested)
         {
@@ -673,6 +733,9 @@ internal sealed partial class RepoHousekeeping
             _lostResolverFailed.Clear();
             _lostResolvedNotDeleted.Clear();
             _hasFlaggedEveryLostFile = false;
+            ForgetLastSealed();
+            _areTemporaryChangeSetsDeleted = false;
+            _groupNotListed = null;
             _memorySession = session;
         }
 
@@ -715,10 +778,10 @@ internal sealed partial class RepoHousekeeping
         if (!await ResolveAsync().ConfigureAwait(false))
             return GetEndedOutcome(session, result);
 
-        // Under a policy a run goes on only if something takes its report. It makes no cut otherwise: the cut would mark staged transactions, the
-        // deletion step would take files away from readers, and the segment that the cut closed would stay under a carry that is never put in place,
-        // one more for every run.
-        if (result.HasBackupPolicy && !CanReport)
+        // An instance without backup services does not go on under a policy, and makes no cut: the cut would mark staged transactions, the deletion step
+        // would take files away from readers, and the segment that the cut closed would stay under a carry that is never put in place, one more for every
+        // run.
+        if (result.HasBackupPolicy && _owner.BackupServices is null)
             return RepoRunStepsOutcome.BackupNotConfigured;
 
         // The cut-off is worked out here, after the two steps that can append lines and before the cut (the plan's 7.1 and 7.4, decision 127),
@@ -732,7 +795,15 @@ internal sealed partial class RepoHousekeeping
         // The callback of the removal rule is the one long wait before this, and a dispose can be made from inside it.
         ThrowIfCanceled();
 
-        if (!HasSomethingToConsume(work))
+        // Under a policy a run also cuts for what it has to report that is not in the journal, so that no touch which names a variant is removed without
+        // having been reported.
+        if (result.HasBackupPolicy)
+        {
+            ListTouches();
+            _basesStarted.AddRange(_owner.BackupTargets.GetBasesToStart(_highestRuns));
+        }
+
+        if (!HasSomethingToConsume(work) && !HasSomethingElseToReport())
         {
             StepHook?.Invoke(RepoHousekeepingStep.NothingToConsume, null);
 
@@ -745,16 +816,12 @@ internal sealed partial class RepoHousekeeping
             if (_lostFlagged.Count > 0 && (!ConfirmOwnership() || !DeleteFlaggedLostFiles()))
                 return GetEndedOutcome(session, result);
 
-            // SEAM (the plan's 7.1 and 7.5, slice P6): under a policy a touch is removed only once the change of its variant has been reported, and a
-            // touch that names a variant is a reason to cut, for which the run lists the touches before it decides. Until that is built, a run that
-            // makes no cut leaves every touch.
-            if (result.HasBackupPolicy)
-                return RepoRunStepsOutcome.Completed;
+            // 7. Touched groups, which a run that makes no cut tidies too. It lists the touches here, or has listed them already, and then none of them names a
+            //    variant but those of files that a transaction which no run has reported is adding, which are reported as a whole once it has finished.
+            if (!result.HasBackupPolicy)
+                ListTouches();
 
-            // 7. Touched groups, which a run that makes no cut tidies too: it lists the touches here.
-            ListTouches();
-
-            if (!await TidyTouchedGroupsAsync().ConfigureAwait(false))
+            if (!await TidyTouchedGroupsAsync().ConfigureAwait(false) || !await CatchUpSequenceFileAsync().ConfigureAwait(false))
                 return GetEndedOutcome(session, result);
 
             return RepoRunStepsOutcome.Completed;
@@ -774,7 +841,7 @@ internal sealed partial class RepoHousekeeping
 
         // 3.6. The map of unresolved files, if there are deletions to carry out or the run reports. Nothing has been acted on yet.
         if (!MapLostFilesAgain())
-            return NotReported;
+            return StopForLostFile();
 
         // 4. Deletions.
         if (!ConfirmOwnership())
@@ -792,8 +859,8 @@ internal sealed partial class RepoHousekeeping
             if (!ConfirmOwnership())
                 return GetEndedOutcome(session, result);
 
-            if (!CommitReport())
-                return NotReported;
+            if (await CommitReportAsync().ConfigureAwait(false) is { } notSealed)
+                return notSealed;
         }
 
         // 6. Consume.
@@ -810,7 +877,7 @@ internal sealed partial class RepoHousekeeping
         StepHook?.Invoke(RepoHousekeepingStep.Consumed, null);
 
         // 7. Touched groups, from the listing of the third step.
-        if (!await TidyTouchedGroupsAsync().ConfigureAwait(false))
+        if (!await TidyTouchedGroupsAsync().ConfigureAwait(false) || !await CatchUpSequenceFileAsync().ConfigureAwait(false))
             return GetEndedOutcome(session, result);
 
         return RepoRunStepsOutcome.Completed;
@@ -957,6 +1024,14 @@ internal sealed partial class RepoHousekeeping
 
         _spoolFile?.DeleteTemporaryFile();
         _answers?.DeleteTemporaryFile();
+
+        try
+        {
+            _changeSetFile?.TryDelete();
+        }
+        catch (Exception ex) when (IsFileSystemFailure(ex))
+        {
+        }
     }
 
     private void EndRun()
@@ -991,12 +1066,15 @@ internal sealed partial class RepoHousekeeping
         _pendingCount = 0;
         _spoolCount = 0;
         _spoolFile = null;
+        _reportedDeletions.ClearAndTrim();
 
         _listing = null;
 
         // The tables of the run, which grow with the journal that it read, give back what a large one made them take.
         _unfinished.ClearAndTrim();
         _lateCommits.ClearAndTrim();
+        _committedAfterLost.ClearAndTrim();
+        _committedAfterLostWithFiles.ClearAndTrim();
         _dayFolders.ClearAndTrim();
         _files.ClearAndTrim();
         _lostFiles.ClearAndTrim();
@@ -1035,6 +1113,7 @@ internal sealed partial class RepoHousekeeping
 
         EndResolutionWork();
         EndReport();
+        EndSeal();
 
         _result = null!;
         _run = null!;
