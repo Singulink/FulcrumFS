@@ -73,8 +73,8 @@ public sealed class InfoFileTests
     [DataRow(true, false, false, false, "backup-policy=true\n")]
     [DataRow(false, true, false, false, "upgrading=true\n")]
     [DataRow(false, false, true, false, "detaching=true\n")]
-    [DataRow(false, false, false, true, "backup-chain=true\n")]
-    [DataRow(true, true, true, true, "backup-policy=true\nupgrading=true\ndetaching=true\nbackup-chain=true\n")]
+    [DataRow(false, false, false, true, "")]
+    [DataRow(true, true, true, true, "backup-policy=true\nupgrading=true\ndetaching=true\n")]
     public void Flags_AreWrittenOnlyWhileSet(bool policy, bool upgrading, bool detaching, bool chain, string flagLines)
     {
         var baseDir = CreateBaseDirectory();
@@ -85,7 +85,8 @@ public sealed class InfoFileTests
 
         Write(info, baseDir);
 
-        ReadText(baseDir).ShouldBe(Header + flagLines);
+        // The mark of a chain comes before the ID.
+        ReadText(baseDir).ShouldBe((chain ? Header.Replace("id=", "backup-chain=true\nid=", StringComparison.Ordinal) : Header) + flagLines);
 
         var read = InfoFile.Read(baseDir).File.ShouldNotBeNull();
         read.IsBackupPolicyAttached.ShouldBe(policy);
@@ -288,7 +289,8 @@ public sealed class InfoFileTests
     [DataRow(Header + "created=2025-03-04T05:06:07Z\n", Header + "created=2025-03-04T05:06:07.0000000Z\n", DisplayName = "Created to the second")]
     [DataRow(Header + "created=2025-03-04T07:06:07.5+02:00\n", Header + "created=2025-03-04T05:06:07.5000000Z\n", DisplayName = "Created with an offset")]
     [DataRow(Header + "created=2025-03-04 05:06:07Z\n", Header + "created=2025-03-04T05:06:07.0000000Z\n", DisplayName = "Created with a space")]
-    [DataRow(Header + "backup-policy=TRUE\nupgrading=True\ndetaching= true \nBackup-Chain=tRUE\n", Header + "backup-policy=true\nupgrading=true\ndetaching=true\nbackup-chain=true\n", DisplayName = "Flags in any case")]
+    [DataRow(Header + "backup-policy=TRUE\nupgrading=True\ndetaching= true \n", Header + "backup-policy=true\nupgrading=true\ndetaching=true\n", DisplayName = "Flags in any case")]
+    [DataRow(Header + "Backup-Chain=tRUE\n", "version=3\nread-compat-version=3\nclean-compat-version=3\nbackup-chain=true\nid=" + Id + "\n", DisplayName = "Mark of a chain after the ID")]
     public void Read_AcceptedForm_IsReadAsTheCanonicalFile(string content, string canonical)
     {
         var result = Parse(content);
@@ -350,7 +352,12 @@ public sealed class InfoFileTests
     [DataRow(Header + "=no key\n", "Line 5 ('=no key')")]
     [DataRow(Header + "  \t= value\n", "Line 5 ('  \t= value')")]
     [DataRow("\uFEFF# comment\r\n\r\nversion=3\r\nid=" + Id + "\r\nbroken\r\n", "Line 5 ('broken')")]
-    [DataRow("version=4\nbroken\n", "Line 2 ('broken')")]
+    [DataRow("version=x\nbroken\n", "Line 2 ('broken')")]
+    [DataRow("version=2\nbroken\n", "Line 2 ('broken')")]
+
+    // One of a newer version whose repository this library would read: its form is one that this library knows.
+    [DataRow("version=4\nread-compat-version=3\nbroken\n", "Line 3 ('broken')")]
+    [DataRow("broken\nversion=4\nread-compat-version=1\nclean-compat-version=4\n", "Line 1 ('broken')")]
 
     // The versions.
     [DataRow("version=\nid=" + Id + "\n", "Line 1 ('version='): the value of 'version' is not a version")]
@@ -412,6 +419,40 @@ public sealed class InfoFileTests
 
         result.Status.ShouldBe(InfoFileReadStatus.Malformed);
         result.Problem.ShouldBe($"Line 5 ('{line[..80]}...') is not blank, a comment or key=value.");
+    }
+
+    // Nothing else is interpreted, whatever its form, where this library reads neither the info file nor the repository.
+    [TestMethod]
+    [DataRow("version=4\nbroken\n", 4)]
+    [DataRow("[later]\nversion=4\nread-compat-version=4\n", 4)]
+    [DataRow("version=5\nread-compat-version=4\nclean-compat-version=5\nlater=\uFFFF\n=\n", 4)]
+    public void Read_NewerVersionWithLinesOfAnotherForm_IsNewer(string content, int readCompat)
+    {
+        var result = Parse(content);
+        result.Status.ShouldBe(InfoFileReadStatus.NewerFormat);
+        result.Versions.ReadCompat.ShouldBe(readCompat);
+        result.File.ShouldBeNull();
+
+        // Also where the text is not valid.
+        InfoFile.Parse([.. Encoding.UTF8.GetBytes(content), 0xFF]).Status.ShouldBe(InfoFileReadStatus.NewerFormat);
+        InfoFile.Parse([.. "version=4\nread-compat-version=3\nlater="u8, 0xFF]).Status.ShouldBe(InfoFileReadStatus.Malformed);
+    }
+
+    // The mark comes before a key that is required, so a file that was cut off is that of a chain or none at all.
+    [TestMethod]
+    public void Read_InfoFileOfAChainThatWasCutOff_IsNeverThatOfARepository()
+    {
+        byte[] content = Encoding.UTF8.GetBytes(InfoFile.CreateNewForBackupChain(Guid.Parse(Id), _created).GetText());
+
+        for (int length = 0; length < content.Length; length++)
+        {
+            var result = InfoFile.Parse(content.AsSpan(0, length));
+
+            if (result.File is { } info)
+                info.IsBackupChain.ShouldBeTrue($"cut at {length}");
+        }
+
+        InfoFile.Parse(content).File.ShouldNotBeNull().IsBackupChain.ShouldBeTrue();
     }
 
     [TestMethod]

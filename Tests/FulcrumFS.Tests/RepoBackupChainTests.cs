@@ -85,6 +85,34 @@ public sealed class RepoBackupChainTests
             [FileRepoPaths.FilesDirectoryName, FileRepoPaths.InfoFileName, FileRepoPaths.RepoLockFileName]);
     }
 
+    // A chain.info says the same as the mark, and is looked for again before an info file is created or read under the lock.
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task Open_DirectoryThatGetsAChainInfoOnceTheLockFileIsOpen_IsRefusedUnderTheLock_AndNothingElseIsCreated(bool create, bool isEmpty)
+    {
+        var h = new RepoOwnerTestHarness();
+
+        if (!isEmpty)
+            InfoFile.CreateNew(h.Time.UtcNow.UtcDateTime).Write(h.BaseDirectory);
+
+        await using var owner = h.NewOwner();
+
+        owner.StepHook = step =>
+        {
+            if (step is RepoOwnerStep.LockOpened)
+                File.WriteAllText(h.BaseDirectory.CombineFile("chain.info").PathExport, string.Empty);
+        };
+
+        var ex = await Should.ThrowAsync<NotSupportedException>(() => owner.OpenAsync(create, TestContext.CancellationToken));
+        ex.Message.ShouldContain("holds a 'chain.info'");
+        ex.Message.ShouldContain("FileRepoBackup.OpenChainReadOnly");
+
+        h.BaseDirectory.GetChildEntries().Select(e => e.Name).Order(StringComparer.Ordinal).ShouldBe(
+            isEmpty ? ["chain.info", FileRepoPaths.RepoLockFileName] : ["chain.info", FileRepoPaths.InfoFileName, FileRepoPaths.RepoLockFileName]);
+    }
+
     [TestMethod]
     public async Task ReadOnlyOpen_IsRefused_WhateverOperationMakesIt_AndChangesNothing()
     {

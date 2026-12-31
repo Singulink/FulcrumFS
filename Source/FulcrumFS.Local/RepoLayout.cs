@@ -1,3 +1,5 @@
+using FulcrumFS.Backup;
+
 namespace FulcrumFS;
 
 /// <summary>
@@ -129,6 +131,11 @@ internal sealed class RepoLayout
     public bool IsRepository => InfoFilePath.Exists;
 
     /// <summary>
+    /// Gets a value indicating whether the base directory holds the <c>chain.info</c> of a backup chain, which no repository has.
+    /// </summary>
+    public bool HasChainInfo => BaseDirectory.CombineFile(BackupChainLayout.ChainInfoFileKey, PathOptions.None).Exists;
+
+    /// <summary>
     /// Gets or sets how long an info file that is missing or denied beside a lock file is looked for again (see the remarks of the type). Only the tests set
     /// it.
     /// </summary>
@@ -165,8 +172,11 @@ internal sealed class RepoLayout
     /// directory is refused.
     /// </remarks>
     /// <exception cref="InvalidOperationException">The directory is not a repository and contains content that does not belong to one.</exception>
+    /// <exception cref="NotSupportedException">The directory holds the <c>chain.info</c> of a backup chain.</exception>
     public void PrepareForCreate()
     {
+        ThrowIfBackupChain(null);
+
         if (IsRepository)
             return;
 
@@ -202,8 +212,8 @@ internal sealed class RepoLayout
     /// <para>
     /// The repository lock is what keeps two instances from creating the same repository with two different IDs.</para>
     /// </remarks>
-    /// <exception cref="NotSupportedException">The base directory holds a repository that this type cannot own (see <see cref="ReadInfoFile"/>).
-    /// </exception>
+    /// <exception cref="NotSupportedException">The base directory is a backup chain, or holds a repository that this type cannot own (see
+    /// <see cref="ReadInfoFile"/>).</exception>
     /// <exception cref="InvalidDataException">The info file is malformed.</exception>
     public void CreateOrRepair(DateTime utcNow)
     {
@@ -214,6 +224,7 @@ internal sealed class RepoLayout
         }
         else
         {
+            ThrowIfBackupChain(null);
             InfoFile.CreateNew(utcNow).Write(BaseDirectory);
         }
 
@@ -296,18 +307,32 @@ internal sealed class RepoLayout
     }
 
     /// <summary>
-    /// Throws if the info file marks the directory as a backup chain. A chain has the layout of a repository, so nothing else keeps it from being opened
-    /// as one: read-only it would serve files that the repository has deleted, and with full access it would be taken over.
+    /// Throws if the directory is a backup chain: if its info file marks it as one, or if it holds a <c>chain.info</c>, which only a chain has. A chain has
+    /// the layout of a repository, so nothing else keeps it from being opened as one: read-only it would serve files that the repository has deleted, and
+    /// with full access it would be taken over.
     /// </summary>
+    /// <param name="info">The info file, or <see langword="null"/> if there is none or it is that of a newer format version, whose mark is not read.</param>
+    /// <remarks>
+    /// The <c>chain.info</c> tells where the mark cannot: where the info file has lost it, and in a chain of a newer format version whose files this library
+    /// reads. A chain that is only half created has the mark alone.
+    /// </remarks>
     /// <exception cref="NotSupportedException">The directory is a backup chain.</exception>
-    public void ThrowIfBackupChain(InfoFile info)
+    public void ThrowIfBackupChain(InfoFile? info)
     {
-        if (!info.IsBackupChain)
-            return;
+        if (info is { IsBackupChain: true })
+        {
+            throw new NotSupportedException(
+                $"The directory '{BaseDirectory.PathDisplay}' is a backup chain of a FulcrumFS repository and cannot be opened as a repository: it still " +
+                $"holds files that the repository has deleted. To read it, open it with {nameof(FileRepoBackup)}.{nameof(FileRepoBackup.OpenChainReadOnly)}.");
+        }
 
-        throw new NotSupportedException(
-            $"The directory '{BaseDirectory.PathDisplay}' is a backup chain of a FulcrumFS repository and cannot be opened as a repository: it still " +
-            $"holds files that the repository has deleted. To read it, open it with {nameof(FileRepoBackup)}.{nameof(FileRepoBackup.OpenChainReadOnly)}.");
+        if (HasChainInfo)
+        {
+            throw new NotSupportedException(
+                $"The directory '{BaseDirectory.PathDisplay}' holds a '{BackupChainLayout.ChainInfoFileKey}', which only a backup chain of a FulcrumFS " +
+                "repository has, and cannot be opened as a repository, whatever its info file says: a chain still holds files that the repository has " +
+                $"deleted. To read it, open it with {nameof(FileRepoBackup)}.{nameof(FileRepoBackup.OpenChainReadOnly)}.");
+        }
     }
 
     /// <summary>

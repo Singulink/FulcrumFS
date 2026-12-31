@@ -14,6 +14,8 @@ namespace FulcrumFS.Backup;
 /// <para>
 /// Both keys are required. <see cref="BackupKeyReader"/> says how the file is read. A rewrite keeps the keys that are not known:
 /// <c>file with { Last = reference }</c>.</para>
+/// <para>
+/// <b>A <c>requires</c> key is not known here,</b> so it is ignored and carried over. A key that changes what the others mean needs a new version.</para>
 /// </remarks>
 internal sealed record BackupSequenceFile
 {
@@ -51,7 +53,7 @@ internal sealed record BackupSequenceFile
     public static BackupFileReadResult<BackupSequenceFile> Parse(ReadOnlySpan<byte> content)
     {
         var reader = new BackupKeyReader(content, Version, LastKey);
-        var last = reader.GetRequired<ChangeSetReference>(LastKey, BackupKeyValues.TryParseReference, "a run number and a GUID");
+        var last = reader.GetRequired<ChangeSetReference>(LastKey, BackupKeyValues.TryParseReference, BackupKeyValues.ExpectedReference);
 
         return reader.IsRefused
             ? reader.GetRefusal<BackupSequenceFile>()

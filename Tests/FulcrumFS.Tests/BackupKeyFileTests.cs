@@ -27,6 +27,8 @@ public sealed class BackupKeyFileTests
         "version=1\nchain=" + ChainIdText + "\nrepository=" + RepositoryIdText + "\ncontent=all-files\nwrite-id=" + WriteIdText + "\n";
 
     private const string ChainInfoTail = "retention=90.00:00:00\ntime-validation=reference-source\nallowed-clock-offset=00:05:00\n";
+
+    // What comes before the checksum of a chain.info.
     private const string NewChainInfoText = ChainInfoHead + "bytes=0\n" + ChainInfoTail;
 
     private const string FullChainInfoText = ChainInfoHead +
@@ -40,6 +42,10 @@ public sealed class BackupKeyFileTests
         "deleting=true\n" +
         "bytes=183421177\n" +
         ChainInfoTail;
+
+    // The checksums of the two, computed by another program.
+    private const string NewChainInfoChecksum = "crc32c=4e7d9ee6\n";
+    private const string FullChainInfoChecksum = "crc32c=f06eebcc\n";
 
     private static readonly Guid _chainId = Guid.Parse(ChainIdText);
     private static readonly Guid _repositoryId = Guid.Parse(RepositoryIdText);
@@ -58,15 +64,16 @@ public sealed class BackupKeyFileTests
         Bytes = 183421177,
     };
 
-    // Each file: a name, its canonical text, and its reader, which gives the status, the problem and what a rewrite of the file writes.
+    // Each file: a name, its canonical text, and its reader, which gives the status, the problem and what a rewrite of the file writes. For chain.info it is all
+    // about what comes before the checksum, which is made to fit.
     private static readonly (string Name, string Text, Func<byte[], Outcome> Read)[] _files =
     [
         ("policy", PolicyText, c => GetOutcome(BackupPolicyFile.Parse(c), f => f.GetContent())),
         ("seq", SequenceText, c => GetOutcome(BackupSequenceFile.Parse(c), f => f.GetContent())),
         ("cursor", CursorText, c => GetOutcome(BackupCursorFile.Parse(c), f => f.GetContent())),
         ("base", BaseText, c => GetOutcome(BackupBaseFile.Parse(c), f => f.GetContent())),
-        ("new chain.info", NewChainInfoText, c => GetOutcome(BackupChainInfoFile.Parse(c), f => f.GetContent(f.WriteId))),
-        ("full chain.info", FullChainInfoText, c => GetOutcome(BackupChainInfoFile.Parse(c), f => f.GetContent(f.WriteId))),
+        ("new chain.info", NewChainInfoText, ReadChainInfo),
+        ("full chain.info", FullChainInfoText, ReadChainInfo),
     ];
 
     [TestMethod]
@@ -76,8 +83,9 @@ public sealed class BackupKeyFileTests
         ToText(new BackupSequenceFile(BackupTestSupport.Reference).GetContent()).ShouldBe(SequenceText);
         ToText(new BackupCursorFile(_chainId, BackupTargetContent.DeletedFilesOnly, BackupTestSupport.Reference).GetContent()).ShouldBe(CursorText);
         ToText(new BackupBaseFile(_chainId, BackupTargetContent.AllFiles, BackupTestSupport.Reference).GetContent()).ShouldBe(BaseText);
-        ToText(new BackupChainInfoFile(_chainId, _repositoryId, BackupTargetContent.AllFiles, _policy).GetContent(_writeId)).ShouldBe(NewChainInfoText);
-        ToText(_fullChainInfo.GetContent(_writeId)).ShouldBe(FullChainInfoText);
+        ToText(new BackupChainInfoFile(_chainId, _repositoryId, BackupTargetContent.AllFiles, _policy).GetContent(_writeId))
+            .ShouldBe(NewChainInfoText + NewChainInfoChecksum);
+        ToText(_fullChainInfo.GetContent(_writeId)).ShouldBe(FullChainInfoText + FullChainInfoChecksum);
     }
 
     [TestMethod]
@@ -90,6 +98,9 @@ public sealed class BackupKeyFileTests
             AllowedClockOffset = TimeSpan.FromHours(1),
         };
 
+        BackupPolicyFile.Parse(new BackupPolicyFile(policy).GetContent()).File.ShouldNotBeNull().Policy.ShouldBe(policy);
+
+        policy = policy with { Retention = new TimeSpan(1, 2, 3, 4) + new TimeSpan(5), AllowedClockOffset = TimeSpan.FromMilliseconds(1500) };
         BackupPolicyFile.Parse(new BackupPolicyFile(policy).GetContent()).File.ShouldNotBeNull().Policy.ShouldBe(policy);
 
         policy = new(TimeSpan.FromDays(1), new string('z', 64), "-") { AllowedClockOffset = TimeSpan.FromSeconds(1) };
@@ -153,7 +164,6 @@ public sealed class BackupKeyFileTests
             AssertCanonical(text.ToUpperInvariant(), "upper case");
             AssertCanonical(text + text, "every key twice");
             AssertCanonical(string.Join('\n', text.TrimEnd('\n').Split('\n').Reverse()), "another order");
-            AssertCanonical(text.Replace("0000000", string.Empty, StringComparison.Ordinal), "fewer leading zeros");
 
             void AssertCanonical(string content, string what)
             {
@@ -187,6 +197,11 @@ public sealed class BackupKeyFileTests
             // Nothing else in it is interpreted.
             AssertRefused(text.Replace("version=1", "version=2", StringComparison.Ordinal), "version 2");
             AssertRefused("version=2\nanything=at all\n", "version 2");
+
+            // Not even its form, whichever line comes first.
+            AssertRefused("version=2\n[targets]\nlocal\n", "version 2");
+            AssertRefused("{\n=\nversion=3", "version 3");
+            read([.. "version=2\nx="u8, 0xFF]).Status.ShouldBe(BackupFileReadStatus.NotSupported);
 
             void AssertRefused(string content, string problem)
             {
@@ -299,18 +314,27 @@ public sealed class BackupKeyFileTests
     [DataRow("policy", "time-validation", "0")]
     [DataRow("policy", "allowed-clock-offset", "00:00:00")]
     [DataRow("policy", "allowed-clock-offset", "01:00:01")]
+    [DataRow("policy", "allowed-clock-offset", "00:1")]
+    [DataRow("policy", "allowed-clock-offset", "00:15")]
+    [DataRow("policy", "allowed-clock-offset", "0:15:00")]
+    [DataRow("policy", "allowed-clock-offset", "00:15:0")]
+    [DataRow("policy", "allowed-clock-offset", "00:15:00.")]
+    [DataRow("policy", "allowed-clock-offset", "00:15:00.500")]
     [DataRow("seq", "last", "0000000042")]
     [DataRow("seq", "last", BackupTestSupport.IdText)]
     [DataRow("seq", "last", "0000000000 " + BackupTestSupport.IdText)]
     [DataRow("seq", "last", "10000000000 " + BackupTestSupport.IdText)]
     [DataRow("seq", "last", "-1 " + BackupTestSupport.IdText)]
-    [DataRow("seq", "last", "42 00000000-0000-0000-0000-000000000000")]
+    [DataRow("seq", "last", "0000000042 00000000-0000-0000-0000-000000000000")]
+    [DataRow("seq", "last", "42 " + BackupTestSupport.IdText)]
+    [DataRow("seq", "last", "000000004 " + BackupTestSupport.IdText)]
     [DataRow("seq", "last", "none")]
     [DataRow("cursor", "chain", "00000000-0000-0000-0000-000000000000")]
     [DataRow("cursor", "chain", "")]
     [DataRow("cursor", "content", "")]
     [DataRow("cursor", "content", "all")]
     [DataRow("cursor", "as-of", "42")]
+    [DataRow("cursor", "as-of", "42 " + BackupTestSupport.IdText)]
     [DataRow("base", "chain", "chain")]
     [DataRow("base", "content", "0")]
     [DataRow("base", "run", "42")]
@@ -322,11 +346,14 @@ public sealed class BackupKeyFileTests
     [DataRow("full chain.info", "write-id", "")]
     [DataRow("full chain.info", "write-id", "00000000-0000-0000-0000-000000000000")]
     [DataRow("full chain.info", "first-restorable-run", "0")]
+    [DataRow("full chain.info", "first-restorable-run", "0000000000")]
+    [DataRow("full chain.info", "first-restorable-run", "000000001")]
     [DataRow("full chain.info", "as-of", "none")]
     [DataRow("full chain.info", "trimmed-through", "0000000020")]
     [DataRow("full chain.info", "trimmed-through", "0000000020 2026-08-11T02:00:00")]
     [DataRow("full chain.info", "sealed-before", "2026-11-12T02:00:00Z")]
-    [DataRow("full chain.info", "sealed-before", "42 9999-12-31T23:59:59.5Z")]
+    [DataRow("full chain.info", "sealed-before", "0000000042 9999-12-31T23:59:59.5Z")]
+    [DataRow("full chain.info", "sealed-before", "0000000042 02:00Z")]
     [DataRow("full chain.info", "closed", "false")]
     [DataRow("full chain.info", "closed-run", "none")]
     [DataRow("full chain.info", "closed-at", "yesterday")]
@@ -351,13 +378,10 @@ public sealed class BackupKeyFileTests
     public void Read_ValuesInOtherForms_MeanTheSame()
     {
         string text = FullChainInfoText
-            .Replace("2026-08-11T02:00:00Z", "2026-08-11T03:59:59.25+02:00", StringComparison.Ordinal)
-            .Replace("2026-11-13T02:00:00Z", "2026-11-13 02:00:00Z", StringComparison.Ordinal)
             .Replace("bytes=183421177", "bytes=+0183421177", StringComparison.Ordinal)
             .Replace(ChainIdText, "{" + ChainIdText + "}", StringComparison.Ordinal);
 
-        // A time is rounded up, to the side on which it stays true.
-        BackupChainInfoFile.Parse(Encoding.UTF8.GetBytes(text)).File.ShouldBe(_fullChainInfo);
+        BackupChainInfoFile.Parse(BackupTestSupport.WithChecksum(text)).File.ShouldBe(_fullChainInfo);
 
         var policy = BackupPolicyFile.Parse(Encoding.UTF8.GetBytes(PolicyText.Replace("local,offsite", " Offsite ,\tLOCAL", StringComparison.Ordinal)));
         policy.File.ShouldNotBeNull().Policy.ShouldBe(_policy);
@@ -377,6 +401,8 @@ public sealed class BackupKeyFileTests
             _fullChainInfo with { FirstRestorableRun = 10_000_000_000 },
             _fullChainInfo with { SealedBefore = default(BackupRunBound) },
             _fullChainInfo with { Closing = null },
+            _fullChainInfo with { Closing = new BackupChainClosing(43, null) },
+            new(_chainId, _repositoryId, BackupTargetContent.AllFiles, _policy) { Closing = new BackupChainClosing(1, null) },
         ];
 
         foreach (var file in files)
@@ -385,17 +411,62 @@ public sealed class BackupKeyFileTests
         foreach (string line in (string[])["as-of=" + ReferenceText + "\n", "first-restorable-run=0000000012\n"])
             AssertMalformed(NewChainInfoText + line, "come together");
 
-        AssertMalformed(NewChainInfoText + "trimmed-through=20 2026-08-11T02:00:00Z\n", "trimmed through");
+        AssertMalformed(NewChainInfoText + "trimmed-through=0000000020 2026-08-11T02:00:00Z\n", "trimmed through");
         AssertMalformed(FullChainInfoText.Replace("through=0000000020", "through=0000000043", StringComparison.Ordinal), "trimmed through");
         AssertMalformed(FullChainInfoText.Replace("closed=true\n", string.Empty, StringComparison.Ordinal), "without the 'closed' key");
         AssertMalformed(NewChainInfoText + "deleting=true\n", "being deleted");
 
         static void AssertMalformed(string text, string problem)
         {
-            var result = BackupChainInfoFile.Parse(Encoding.UTF8.GetBytes(text));
+            var result = BackupChainInfoFile.Parse(BackupTestSupport.WithChecksum(text));
             result.Status.ShouldBe(BackupFileReadStatus.Malformed);
             result.Problem.ShouldNotBeNull().ShouldContain(problem);
         }
+    }
+
+    // The last line is the checksum of every byte before it, in the one form in which it is written.
+    [TestMethod]
+    public void ChainInfo_WhoseLastLineIsNotItsChecksum_IsMalformed()
+    {
+        const string valid = FullChainInfoText + FullChainInfoChecksum;
+        BackupChainInfoFile.Parse(Encoding.UTF8.GetBytes(valid)).File.ShouldBe(_fullChainInfo);
+
+        AssertMalformed(FullChainInfoText, "has no 'crc32c' key");
+        AssertMalformed(FullChainInfoText + NewChainInfoChecksum, "does not end with");
+        AssertMalformed(valid + "later=1\n", "does not end with");
+        AssertMalformed(valid + "\n", "does not end with");
+        AssertMalformed(valid + "# later\n", "does not end with");
+        AssertMalformed(valid.TrimEnd('\n'), "does not end with");
+        AssertMalformed(valid.TrimEnd('\n') + "\r\n", "does not end with");
+        AssertMalformed(FullChainInfoText + " " + FullChainInfoChecksum, "does not end with");
+        AssertMalformed(FullChainInfoText + FullChainInfoChecksum.ToUpperInvariant(), "does not end with");
+        AssertMalformed(FullChainInfoText + FullChainInfoChecksum.Replace("=", "= ", StringComparison.Ordinal), "does not end with");
+        AssertMalformed("\uFEFF" + valid, "does not end with");
+        AssertMalformed(valid + FullChainInfoChecksum, "appears again");
+
+        // One more that fits, after the first.
+        AssertMalformed(valid + $"crc32c={Crc32C.Compute(Encoding.UTF8.GetBytes(valid)):x8}\n", "appears again");
+
+        // A byte that means nothing is covered as well.
+        AssertMalformed("\n" + valid, "does not end with");
+        AssertMalformed(valid.Replace("content=all-files", "content=ALL-files", StringComparison.Ordinal), "does not end with");
+
+        static void AssertMalformed(string text, string problem)
+        {
+            var result = BackupChainInfoFile.Parse(Encoding.UTF8.GetBytes(text));
+            result.Status.ShouldBe(BackupFileReadStatus.Malformed, text);
+            result.Problem.ShouldNotBeNull().ShouldContain(problem);
+        }
+    }
+
+    [TestMethod]
+    public void ChainInfo_LinesThatAreNotKnown_ComeBeforeTheChecksum()
+    {
+        byte[] content = BackupTestSupport.WithChecksum(FullChainInfoText + "later=1\n# later\n");
+        ToText(BackupChainInfoFile.Parse(content).File.ShouldNotBeNull().GetContent(_writeId)).ShouldBe(ToText(content));
+
+        // In the other files the key is not known.
+        BackupPolicyFile.Parse(Encoding.UTF8.GetBytes(PolicyText + "crc32c=00000000\n")).File.ShouldNotBeNull().UnknownLines.ShouldBe(["crc32c=00000000"]);
     }
 
     [TestMethod]
@@ -414,8 +485,8 @@ public sealed class BackupKeyFileTests
         var changed = _fullChainInfo.WithPolicyValues(policy);
 
         changed.ShouldNotBe(_fullChainInfo);
-        ToText(changed.GetContent(_writeId)).ShouldBe(FullChainInfoText.Replace(
-            ChainInfoTail, "retention=365.00:00:00\ntime-validation=system-clock\nallowed-clock-offset=00:01:00\n", StringComparison.Ordinal));
+        changed.GetContent(_writeId).ShouldBe(BackupTestSupport.WithChecksum(FullChainInfoText.Replace(
+            ChainInfoTail, "retention=365.00:00:00\ntime-validation=system-clock\nallowed-clock-offset=00:01:00\n", StringComparison.Ordinal)));
         changed.WithPolicyValues(_policy).ShouldBe(_fullChainInfo);
     }
 
@@ -455,8 +526,8 @@ public sealed class BackupKeyFileTests
         var file = new BackupChainInfoFile(_chainId, _repositoryId, BackupTargetContent.DeletedFilesOnly, _policy);
         string text = NewChainInfoText.Replace("content=all-files", "content=deleted-files-only", StringComparison.Ordinal);
 
-        ToText(file.GetContent(_writeId)).ShouldBe(text);
-        BackupChainInfoFile.Parse(Encoding.UTF8.GetBytes(text)).File.ShouldNotBeNull().Content.ShouldBe(BackupTargetContent.DeletedFilesOnly);
+        file.GetContent(_writeId).ShouldBe(BackupTestSupport.WithChecksum(text));
+        BackupChainInfoFile.Parse(BackupTestSupport.WithChecksum(text)).File.ShouldNotBeNull().Content.ShouldBe(BackupTargetContent.DeletedFilesOnly);
         file.ShouldNotBe(new BackupChainInfoFile(_chainId, _repositoryId, BackupTargetContent.AllFiles, _policy));
 
         // The values of a policy leave it as it is.
@@ -468,12 +539,12 @@ public sealed class BackupKeyFileTests
     [TestMethod]
     public void ChainInfo_EveryWrite_IsGivenAnIdOfItsOwn()
     {
-        var file = BackupChainInfoFile.Parse(Encoding.UTF8.GetBytes(FullChainInfoText)).File.ShouldNotBeNull();
+        var file = BackupChainInfoFile.Parse(BackupTestSupport.WithChecksum(FullChainInfoText)).File.ShouldNotBeNull();
         var writeId = Guid.NewGuid();
         byte[] content = file.GetContent(writeId);
 
         // The ID that was read is not written again, and nothing else is changed.
-        ToText(content).ShouldBe(FullChainInfoText.Replace(WriteIdText, writeId.ToString("D"), StringComparison.Ordinal));
+        content.ShouldBe(BackupTestSupport.WithChecksum(FullChainInfoText.Replace(WriteIdText, writeId.ToString("D"), StringComparison.Ordinal)));
         BackupChainInfoFile.Parse(content).File.ShouldBe(file with { WriteId = writeId });
 
         Should.Throw<ArgumentException>(() => file.GetContent(Guid.Empty));
@@ -498,6 +569,19 @@ public sealed class BackupKeyFileTests
         Should.Throw<ArgumentException>(() => new BackupBaseFile(_chainId, (BackupTargetContent)2, BackupTestSupport.Reference));
         Should.Throw<ArgumentException>(() => new BackupChainInfoFile(Guid.Empty, _repositoryId, BackupTargetContent.AllFiles, _policy));
         Should.Throw<ArgumentException>(() => new BackupChainInfoFile(_chainId, Guid.Empty, BackupTargetContent.AllFiles, _policy));
+    }
+
+    // The outcome for the lines before the checksum, which is made to fit. A rewrite must have one that does.
+    private static Outcome ReadChainInfo(byte[] body)
+    {
+        return GetOutcome(BackupChainInfoFile.Parse(BackupTestSupport.WithChecksum(body)), f =>
+        {
+            byte[] content = f.GetContent(f.WriteId);
+            int length = content.AsSpan().LastIndexOf("crc32c="u8);
+            content.ShouldBe(BackupTestSupport.WithChecksum(content[..length]));
+
+            return content[..length];
+        });
     }
 
     private static string ToText(byte[] content) => Encoding.UTF8.GetString(content);

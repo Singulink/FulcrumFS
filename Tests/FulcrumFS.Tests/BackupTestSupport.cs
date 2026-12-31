@@ -39,6 +39,21 @@ internal static class BackupTestSupport
         return [.. bytes, .. Encoding.ASCII.GetBytes($"END {count} {Crc32C.Compute(bytes):x8}\n")];
     }
 
+    // The content of a chain.info with the checksum that belongs to it, in the place of the one that it ends with if it has one, so that a test of a refusal
+    // does not meet the checksum first.
+    public static byte[] WithChecksum(byte[] content)
+    {
+        int lastLine = content.AsSpan().TrimEnd((byte)'\n').LastIndexOf((byte)'\n') + 1;
+        byte[] body = content.AsSpan(lastLine).StartsWith("crc32c="u8) ? content[..lastLine] : content;
+
+        if (body is [.., not (byte)'\n'])
+            body = [.. body, (byte)'\n'];
+
+        return [.. body, .. Encoding.ASCII.GetBytes($"crc32c={Crc32C.Compute(body):x8}\n")];
+    }
+
+    public static byte[] WithChecksum(string content) => WithChecksum(Encoding.UTF8.GetBytes(content));
+
     // A stream that gives what it holds in pieces of at most a number of bytes and cannot seek, as one from a network does.
     public sealed class PieceStream(byte[] content, int pieceLength) : Stream
     {

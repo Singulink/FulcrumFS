@@ -5,9 +5,14 @@ using Singulink.Collections;
 namespace FulcrumFS.Backup;
 
 /// <summary>
-/// The values in the <c>key=value</c> files of the backup: how each is written, and what is accepted for it when it is read, which is any form that can only
-/// mean one thing, as in the info file.
+/// The values in the <c>key=value</c> files of the backup: how each is written, and what is accepted for it when it is read.
 /// </summary>
+/// <remarks>
+/// A form other than the one that is written is accepted if it can only mean one thing, as in the info file: an ID in any form of a GUID, words in any case.
+/// What a value has lost must not leave another value, so <b>a run has all of its ten digits, a time has its date and its zone, and a time span has its hours,
+/// minutes and seconds</b>, each with all of its digits. A number of bytes and a list of targets have no such form. The first is only in <c>chain.info</c>,
+/// which has a checksum, and the second is followed by keys that a file must have.
+/// </remarks>
 internal static class BackupKeyValues
 {
     /// <summary>
@@ -25,6 +30,11 @@ internal static class BackupKeyValues
     /// </summary>
     public const string ExpectedContent = $"'{AllFiles}' or '{DeletedFilesOnly}'";
 
+    /// <summary>
+    /// What <see cref="TryParseReference"/> accepts, for the problem of a value that it does not.
+    /// </summary>
+    public const string ExpectedReference = "a run number of ten digits and a GUID";
+
     // Between the ID of a target and what its chain holds. No ID has the character.
     private const char ContentSeparator = ':';
 
@@ -33,8 +43,12 @@ internal static class BackupKeyValues
     private const string ReferenceSource = "reference-source";
     private const string SystemClock = "system-clock";
 
-    // The constant format of a time span, [d.]hh:mm:ss[.fffffff], in which hours are less than 24, so that "48:00:00" is refused and not read as 48 days.
+    // The constant format of a time span, [d.]hh:mm:ss[.fffffff], in which hours are less than 24.
     private const string TimeSpanFormat = "c";
+
+    // The same, for reading. The constant format itself also reads shorter forms: "00:1" as a minute and "90" as 90 days.
+    private static readonly string[] _timeSpanReadFormats =
+        [@"hh\:mm\:ss", @"hh\:mm\:ss\.fffffff", @"d\.hh\:mm\:ss", @"d\.hh\:mm\:ss\.fffffff"];
 
     /// <summary>
     /// Returns the text of a whole number.
@@ -92,9 +106,9 @@ internal static class BackupKeyValues
     }
 
     /// <summary>
-    /// Parses a run number, with any number of leading zeros.
+    /// Parses a run number, which has ten digits.
     /// </summary>
-    public static bool TryParseRun(string s, out long run) => TryParseRun(s.AsSpan(), out run);
+    public static bool TryParseRun(string s, out long run) => BackupText.TryParseRun(s, out run);
 
     /// <summary>
     /// Parses an ID in any form that the GUID parser reads, except the empty GUID.
@@ -111,10 +125,9 @@ internal static class BackupKeyValues
     }
 
     /// <summary>
-    /// Parses a time in any form that the invariant culture parses, as long as it names its time zone. The time is rounded up to the second, as every time in
-    /// these files is one by which something had happened (see <see cref="BackupTime"/>).
+    /// Parses a time in the one form in which it is written, <c>2026-11-11T02:00:00Z</c> (see <see cref="BackupTime"/>).
     /// </summary>
-    public static bool TryParseTime(string s, out DateTime time) => TryParseTime(s.AsSpan(), out time);
+    public static bool TryParseTime(string s, out DateTime time) => BackupTime.TryParse(s, out time);
 
     /// <summary>
     /// Parses a run number and the ID of its change set, separated by blanks.
@@ -123,7 +136,7 @@ internal static class BackupKeyValues
     {
         reference = default;
 
-        if (!TrySplit(s, out var first, out var second) || !TryParseRun(first, out long run) || !TryParseId(second, out var id))
+        if (!TrySplit(s, out var first, out var second) || !BackupText.TryParseRun(first, out long run) || !TryParseId(second, out var id))
             return false;
 
         reference = new ChangeSetReference(run, id);
@@ -137,7 +150,7 @@ internal static class BackupKeyValues
     {
         bound = default;
 
-        if (!TrySplit(s, out var first, out var second) || !TryParseRun(first, out long run) || !TryParseTime(second, out var time))
+        if (!TrySplit(s, out var first, out var second) || !BackupText.TryParseRun(first, out long run) || !BackupTime.TryParse(second, out var time))
             return false;
 
         bound = new BackupRunBound(run, time);
@@ -219,31 +232,14 @@ internal static class BackupKeyValues
         return true;
     }
 
-    private static bool TryParseRun(ReadOnlySpan<char> s, out long run)
-    {
-        return long.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out run) && run is > 0 and <= BackupText.MaxRun;
-    }
-
     private static bool TryParseId(ReadOnlySpan<char> s, out Guid id) => Guid.TryParse(s, CultureInfo.InvariantCulture, out id) && id != Guid.Empty;
 
-    private static bool TryParseTime(ReadOnlySpan<char> s, out DateTime time)
+    private static bool TryParseTimeSpan(string s, out TimeSpan value)
     {
-        time = default;
-
-        // A time without a zone could be any of 24 hours, and is refused.
-        if (!DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed) || parsed.Kind is DateTimeKind.Unspecified ||
-            !DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.None, out var instant) || !BackupTime.CanRoundUp(instant.UtcDateTime))
-        {
-            return false;
-        }
-
-        time = BackupTime.RoundUp(instant.UtcDateTime);
-        return true;
+        return TimeSpan.TryParseExact(s, _timeSpanReadFormats, CultureInfo.InvariantCulture, out value);
     }
 
-    private static bool TryParseTimeSpan(string s, out TimeSpan value) => TimeSpan.TryParseExact(s, TimeSpanFormat, CultureInfo.InvariantCulture, out value);
-
-    // Splits a value at its first blank. What follows it can hold blanks, as a time can.
+    // Splits a value at its first blanks.
     private static bool TrySplit(ReadOnlySpan<char> s, out ReadOnlySpan<char> first, out ReadOnlySpan<char> second)
     {
         int blank = s.IndexOfAny(' ', '\t');

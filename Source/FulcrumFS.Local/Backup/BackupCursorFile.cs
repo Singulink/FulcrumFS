@@ -20,6 +20,8 @@ namespace FulcrumFS.Backup;
 /// <see cref="BackupChainInfoFile"/>), with which the cursor is compared. A cursor whose <c>content</c> is not that of the target in the policy is a leftover
 /// (the plan's 9.1). <see cref="BackupKeyReader"/> says how the file is read. A rewrite keeps the keys that are not known:
 /// <c>file with { AsOf = reference }</c>.</para>
+/// <para>
+/// <b>A <c>requires</c> key is not known here,</b> so it is ignored and carried over. A key that changes what the others mean needs a new version.</para>
 /// </remarks>
 internal sealed record BackupCursorFile
 {
@@ -88,7 +90,7 @@ internal sealed record BackupCursorFile
         var reader = new BackupKeyReader(content, Version, ChainKey, ContentKey, AsOfKey);
         var chainId = reader.GetRequired<Guid>(ChainKey, BackupKeyValues.TryParseId, "a GUID");
         var chainContent = reader.GetRequired<BackupTargetContent>(ContentKey, BackupKeyValues.TryParseContent, BackupKeyValues.ExpectedContent);
-        var asOf = reader.GetRequired<ChangeSetReference>(AsOfKey, BackupKeyValues.TryParseReference, "a run number and a GUID");
+        var asOf = reader.GetRequired<ChangeSetReference>(AsOfKey, BackupKeyValues.TryParseReference, BackupKeyValues.ExpectedReference);
 
         return reader.IsRefused
             ? reader.GetRefusal<BackupCursorFile>()

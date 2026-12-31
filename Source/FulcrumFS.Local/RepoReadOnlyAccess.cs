@@ -249,14 +249,12 @@ internal sealed class RepoReadOnlyAccess
 
     private string What => _chain is null ? "repository" : "backup chain";
 
-    // Reads the info file, and refuses a backup chain. Nothing can be said of a directory of a newer format version, whose info file is not read beyond
-    // its versions.
+    // Reads the info file, and refuses a backup chain. One of a newer format version, whose info file is not read beyond its versions, is told by its
+    // chain.info alone.
     private InfoFileReadResult ReadInfoFile()
     {
         var result = Layout.ReadInfoFileOfAnyVersion();
-
-        if (result.File is { } info)
-            Layout.ThrowIfBackupChain(info);
+        Layout.ThrowIfBackupChain(result.File);
 
         return result;
     }
@@ -290,6 +288,9 @@ internal sealed class RepoReadOnlyAccess
 
         if (!result.File!.IsBackupChain)
         {
+            if (Layout.HasChainInfo)
+                throw new InvalidDataException($"The info file of the backup chain at '{path}' is damaged: it does not mark the directory as a chain.");
+
             throw new InvalidOperationException(
                 $"The directory '{path}' is a FulcrumFS repository and not a backup chain of one. To read it, open it with " +
                 $"{nameof(FileRepo)}.{nameof(FileRepo.OpenReadOnly)}.");

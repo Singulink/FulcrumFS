@@ -210,12 +210,13 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
         return objects;
     }
 
-    // The same without the write ID, which is another one each time, so that two chains can be compared.
+    // The same without the write ID, which is another one each time, and the checksum, which covers it, so that two chains can be compared.
     public async Task<string> DescribeChainAsync()
     {
         var chain = await ReadChainAsync();
         string info = chain[BackupChainLayout.ChainInfoFileKey];
-        chain[BackupChainLayout.ChainInfoFileKey] = string.Join('\n', info.Split('\n').Where(l => !l.StartsWith("write-id=", StringComparison.Ordinal)));
+        chain[BackupChainLayout.ChainInfoFileKey] = string.Join(
+            '\n', info.Split('\n').Where(l => !l.StartsWith("write-id=", StringComparison.Ordinal) && !l.StartsWith("crc32c=", StringComparison.Ordinal)));
 
         return string.Join("\n", chain.Select(o => $"[{o.Key}] {o.Value}"));
     }

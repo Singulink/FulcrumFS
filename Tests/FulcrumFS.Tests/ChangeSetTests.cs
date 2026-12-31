@@ -455,12 +455,10 @@ public sealed class ChangeSetTests
     {
         var last = new DateTime(9999, 12, 31, 23, 59, 59, DateTimeKind.Utc);
 
-        BackupTime.CanRoundUp(last).ShouldBeTrue();
         BackupTime.RoundUp(last).ShouldBe(last);
         BackupTime.RoundUp(last.AddTicks(-1)).ShouldBe(last);
         BackupTime.RoundDown(DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc)).ShouldBe(last);
 
-        BackupTime.CanRoundUp(last.AddTicks(1)).ShouldBeFalse();
         Should.Throw<ArgumentOutOfRangeException>(() => BackupTime.RoundUp(last.AddTicks(1)));
     }
 

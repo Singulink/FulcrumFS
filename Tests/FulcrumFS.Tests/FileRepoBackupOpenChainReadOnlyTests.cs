@@ -133,7 +133,7 @@ public sealed class FileRepoBackupOpenChainReadOnlyTests
         await ShouldBeRefusedAsync<InvalidOperationException>(chain, file, "FileRepo.OpenReadOnly");
     }
 
-    // Also with everything else that a chain has: the mark decides.
+    // With everything else that a chain has, it is a damaged chain and not a repository, which the other entry point says as well.
     [TestMethod]
     public async Task Open_ChainWithoutTheMark_IsRefused()
     {
@@ -143,7 +143,10 @@ public sealed class FileRepoBackupOpenChainReadOnlyTests
         await CreateAsync(chain, NewInfo(chain), file);
         InfoFile.Read(chain.Directory).File!.WithBackupChain(false).Write(chain.Directory);
 
-        await ShouldBeRefusedAsync<InvalidOperationException>(chain, file, "FileRepo.OpenReadOnly");
+        await ShouldBeRefusedAsync<InvalidDataException>(chain, file, "does not mark");
+
+        await using var reader = FileRepo.OpenReadOnly(chain.Directory);
+        (await Should.ThrowAsync<NotSupportedException>(async () => await reader.GetAsync(file, Token))).Message.ShouldContain("holds a 'chain.info'");
     }
 
     // Even if its files could be read, as those of a repository are then: nothing says whether it is a chain.
@@ -214,7 +217,8 @@ public sealed class FileRepoBackupOpenChainReadOnlyTests
         await File.WriteAllTextAsync(path, text[..^10], Token);
         await ShouldBeRefusedAsync<InvalidDataException>(chain, file, chain.Address.ToString());
 
-        await File.WriteAllTextAsync(path, text.Replace(chain.Address.ChainId.ToString("D"), Guid.NewGuid().ToString("D"), StringComparison.Ordinal), Token);
+        string other = text.Replace(chain.Address.ChainId.ToString("D"), Guid.NewGuid().ToString("D"), StringComparison.Ordinal);
+        await File.WriteAllBytesAsync(path, BackupTestSupport.WithChecksum(other), Token);
         await ShouldBeRefusedAsync<InvalidDataException>(chain, file, "another chain");
 
         await File.WriteAllTextAsync(path, text.Replace("version=1\n", "version=2\n", StringComparison.Ordinal), Token);

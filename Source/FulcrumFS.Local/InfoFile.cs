@@ -13,18 +13,20 @@ namespace FulcrumFS;
 /// <remarks>
 /// <para>
 /// This type writes the file as UTF-8 text without a byte order mark, one <c>key=value</c> line per key, each ended by a line feed, as follows, with the
-/// four flags present only while they are set and the lines it does not know carried over after them, in the order they were read:</para>
+/// four flags present only while they are set and the lines it does not know carried over last, in the order they were read:</para>
 /// <code>
 /// version=3
 /// read-compat-version=3
 /// clean-compat-version=3
+/// backup-chain=true
 /// id=0f8fad5b-d9cb-469f-a165-70867728950e
 /// created=2026-11-12T10:20:30.1234567Z
 /// backup-policy=true
 /// upgrading=true
 /// detaching=true
-/// backup-chain=true
 /// </code>
+/// <para>
+/// <c>backup-chain</c> comes before <c>id</c>, which is required, so that no part of the info file of a chain, cut off anywhere, is that of a repository.</para>
 /// <para>
 /// Reading is tolerant in form and strict in meaning, with the same rules for every format version. Tolerant, so that libraries of different versions keep
 /// reading each other's files as the format grows, and so that a file someone has repaired by hand still opens. Strict, so that a damaged line is never
@@ -60,10 +62,12 @@ namespace FulcrumFS;
 /// are not allowed in a file of an earlier version, which no library writes.</para>
 /// <para>
 /// A backup chain has the layout of a repository, its info file included, with files in it that the repository has deleted. The flag
-/// <c>backup-chain</c> is what tells the two apart, and a directory that has it is refused wherever a repository is opened (see
-/// <see cref="RepoLayout.ThrowIfBackupChain"/>).</para>
+/// <c>backup-chain</c> tells the two apart, and a directory that has it, or that holds the <c>chain.info</c> of a chain, is refused wherever a repository is
+/// opened (see <see cref="RepoLayout.ThrowIfBackupChain"/>).</para>
 /// <para>
-/// A file of a newer format version is not interpreted beyond its versions: a newer library may have changed what any other key means.</para>
+/// A file of a newer format version is not interpreted beyond its versions: a newer library may have changed what any other key means, and the form of the
+/// lines too. So it is of a newer version and not malformed whatever its other lines are, unless its <c>read-compat-version</c> says that this library reads
+/// the repository: then its form is one that this library knows, and a line that has another is damage.</para>
 /// <para>
 /// An instance holds the content of a file and does not change. The members that change something return a new instance, which <see cref="Write"/> puts
 /// on disk. The file is rewritten only on an upgrade, an attach and a detach, so nothing here is on a hot path.</para>
@@ -352,27 +356,25 @@ internal sealed class InfoFile
         if (!known.ContainsKey(VersionKey))
             return InfoFileReadResult.NotAnInfoFile($"The file has no '{VersionKey}' key.");
 
-        if (!isValidUtf8)
-            return InfoFileReadResult.Malformed("The file is not valid UTF-8 text.");
-
-        if (lineProblem is not null)
-            return InfoFileReadResult.Malformed(lineProblem);
-
+        // Reported only once the versions have been judged.
+        string? formProblem = isValidUtf8 ? lineProblem : "The file is not valid UTF-8 text.";
         string? problem;
 
-        if (!TryGetValue(known, VersionKey, _parseVersion, "a version", out int format, out _, out problem))
-            return InfoFileReadResult.Malformed(problem);
-
-        if (!TryGetCompatVersion(known, ReadCompatVersionKey, format, out int readCompat, out problem) ||
+        if (!TryGetValue(known, VersionKey, _parseVersion, "a version", out int format, out _, out problem) ||
+            !TryGetCompatVersion(known, ReadCompatVersionKey, format, out int readCompat, out problem) ||
             !TryGetCompatVersion(known, CleanCompatVersionKey, format, out int cleanCompat, out problem))
         {
-            return InfoFileReadResult.Malformed(problem);
+            return InfoFileReadResult.Malformed(formProblem ?? problem);
         }
 
         var versions = new InfoFileVersions(format, readCompat, cleanCompat);
 
-        if (format > SupportedVersion)
+        // A damaged file is never passed on as one of a newer format whose repository this library reads.
+        if (format > SupportedVersion && (formProblem is null || readCompat > SupportedVersion))
             return InfoFileReadResult.NewerFormat(versions);
+
+        if (formProblem is not null)
+            return InfoFileReadResult.Malformed(formProblem);
 
         if (!TryGetValue(known, CreatedKey, _parseCreated, "a time with a time zone", out var created, out bool hasCreated, out problem))
             return InfoFileReadResult.Malformed(problem);
@@ -483,6 +485,11 @@ internal sealed class InfoFile
         AppendLine(text, VersionKey, Versions.Format.ToString(CultureInfo.InvariantCulture));
         AppendLine(text, ReadCompatVersionKey, Versions.ReadCompat.ToString(CultureInfo.InvariantCulture));
         AppendLine(text, CleanCompatVersionKey, Versions.CleanCompat.ToString(CultureInfo.InvariantCulture));
+
+        // Before the ID, without which the file is none (see the remarks of the type).
+        if (IsBackupChain)
+            AppendLine(text, BackupChainKey, FlagValue);
+
         AppendLine(text, RepositoryIdKey, RepositoryId.GetValueOrDefault().ToString(RepositoryIdFormat));
 
         if (Created is { } created)
@@ -496,9 +503,6 @@ internal sealed class InfoFile
 
         if (IsDetaching)
             AppendLine(text, DetachingKey, FlagValue);
-
-        if (IsBackupChain)
-            AppendLine(text, BackupChainKey, FlagValue);
 
         foreach (string line in UnknownLines)
             text.Append(line).Append('\n');

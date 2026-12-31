@@ -51,11 +51,6 @@ internal static class BackupTime
     }
 
     /// <summary>
-    /// Returns <see langword="true"/> if <see cref="RoundUp"/> can round the UTC time.
-    /// </summary>
-    public static bool CanRoundUp(DateTime time) => time.Ticks <= MaxTicks;
-
-    /// <summary>
     /// Returns the text of a time that is a whole second.
     /// </summary>
     public static string ToText(DateTime time) => time.ToString(Format, CultureInfo.InvariantCulture);

@@ -346,8 +346,9 @@ public sealed class BackupChainCheckTests
         await h.MakeBaseAsync();
         h.Seal();
 
-        string text = Encoding.UTF8.GetString((await h.ReadInfoAsync()).GetContent(Guid.NewGuid()));
-        h.Fake.SetObject(h.Address, BackupChainLayout.ChainInfoFileKey, Encoding.UTF8.GetBytes(text + "later=yes\n"));
+        string text = (await h.ReadChainAsync())[BackupChainLayout.ChainInfoFileKey];
+        text = text.Insert(text.LastIndexOf("crc32c=", StringComparison.Ordinal), "later=yes\n");
+        h.Fake.SetObject(h.Address, BackupChainLayout.ChainInfoFileKey, BackupTestSupport.WithChecksum(text));
 
         (await h.ApplyAllAsync())[BackupChainLayout.ChainInfoFileKey].ShouldContain("later=yes");
     }

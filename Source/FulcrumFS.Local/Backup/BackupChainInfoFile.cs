@@ -20,27 +20,38 @@ namespace FulcrumFS.Backup;
 /// sealed-before=0000000042 2026-11-12T02:00:00Z
 /// closed=true
 /// closed-run=0000000042
-/// closed-at=2026-11-12T02:00:00Z
+/// closed-at=2026-11-13T02:00:00Z
 /// deleting=true
 /// bytes=183421177
 /// retention=90.00:00:00
 /// time-validation=reference-source      or: system-clock
 /// allowed-clock-offset=00:05:00
+/// crc32c=f06eebcc
 /// </code>
 /// <para>
-/// <c>version</c>, <c>chain</c>, <c>repository</c>, <c>content</c>, <c>write-id</c>, <c>bytes</c> and the three keys of the policy are required. The others are
-/// there only once they have a value:</para>
+/// <c>version</c>, <c>chain</c>, <c>repository</c>, <c>content</c>, <c>write-id</c>, <c>bytes</c>, the three keys of the policy and <c>crc32c</c> are required.
+/// The others are there only once they have a value:</para>
 /// <list type="bullet">
 /// <item><c>first-restorable-run</c> and <c>as-of</c> come together, when the base completes.</item>
 /// <item><c>trimmed-through</c> comes with the first trim that removes something. Its run is not after that of <c>as-of</c>.</item>
-/// <item><c>sealed-before</c> is there once a trim has found that the newest runs have no validated time.</item>
-/// <item><c>closed</c> is a flag. <c>closed-run</c> and <c>closed-at</c> are only there with it, and each only if there is one to record.</item>
+/// <item><c>sealed-before</c> is there once a trim has found that the newest runs have no validated time. Its run is the newest run of the chain, whose
+/// manifest an apply or a base commits before it writes this file: so it can be after that of <c>as-of</c>, and a chain whose base was interrupted between
+/// its manifest and this file has one with no <c>as-of</c> at all.</item>
+/// <item><c>closed</c> is a flag. <c>closed-run</c> and <c>closed-at</c> are only there with it, and each only if there is one to record. The run is never after
+/// that of <c>as-of</c>, which is the one that a close records.</item>
 /// <item><c>deleting</c> is a flag as well: the removal of the chain has begun, and some of what it held may be gone. Only a closed chain can have it.</item>
 /// </list>
 /// <para>
 /// <b><c>write-id</c> is a random value that is new for every write</b> (the plan's 10.1). The file is replaced by a commit under its tag, and a writer whose
 /// commit lost its answer knows by the ID whether what is there is its own. So <see cref="GetContent"/> asks for it, and the value that was read is only for
 /// that comparison.</para>
+/// <para>
+/// <b><c>crc32c</c> is the last line,</b> after the lines that are not known, and holds the CRC-32C of everything before it (see
+/// <see cref="BackupKeyReader.ChecksumKey"/>). Without it a damaged key would be one that is not known, and the record that it named, such as the run the chain
+/// is trimmed through, would be gone with nothing to tell.</para>
+/// <para>
+/// <b>A new value of a key,</b> such as another <c>content</c>, is damage to the versions that do not know it, unless its writer lists a made-up key in
+/// <c>requires</c>, which makes them say that the file is of a newer version.</para>
 /// <para>
 /// <see cref="BackupKeyReader"/> says how the file is read, what a <c>requires</c> key does, and what becomes of keys that are not known. The file is
 /// changed as a value: <c>file with { AsOf = reference, Bytes = bytes }</c>. What has to hold between the values is checked when the file is read and when
@@ -242,25 +253,25 @@ internal sealed record BackupChainInfoFile
     public static BackupFileReadResult<BackupChainInfoFile> Parse(ReadOnlySpan<byte> content)
     {
         const string ExpectedFlag = $"'{BackupKeyValues.FlagValue}'";
-        const string ExpectedRun = "a run number";
-        const string ExpectedBound = "a run number and a time with a time zone";
+        const string ExpectedRun = "a run number of ten digits";
+        const string ExpectedBound = "a run number of ten digits and a time as yyyy-MM-ddTHH:mm:ssZ";
 
         var reader = new BackupKeyReader(
             content, Version, BackupKeyReader.RequiresKey, ChainKey, RepositoryKey, ContentKey, WriteIdKey, FirstRestorableRunKey, AsOfKey,
             TrimmedThroughKey, SealedBeforeKey, ClosedKey, ClosedRunKey, ClosedAtKey, DeletingKey, BytesKey, BackupPolicyFile.RetentionKey,
-            BackupPolicyFile.TimeValidationKey, BackupPolicyFile.AllowedClockOffsetKey);
+            BackupPolicyFile.TimeValidationKey, BackupPolicyFile.AllowedClockOffsetKey, BackupKeyReader.ChecksumKey);
 
         var chainId = reader.GetRequired<Guid>(ChainKey, BackupKeyValues.TryParseId, "a GUID");
         var repositoryId = reader.GetRequired<Guid>(RepositoryKey, BackupKeyValues.TryParseId, "a GUID");
         var chainContent = reader.GetRequired<BackupTargetContent>(ContentKey, BackupKeyValues.TryParseContent, BackupKeyValues.ExpectedContent);
         var writeId = reader.GetRequired<Guid>(WriteIdKey, BackupKeyValues.TryParseId, "a GUID");
         long? firstRestorableRun = reader.GetOptional<long>(FirstRestorableRunKey, BackupKeyValues.TryParseRun, ExpectedRun);
-        var asOf = reader.GetOptional<ChangeSetReference>(AsOfKey, BackupKeyValues.TryParseReference, "a run number and a GUID");
+        var asOf = reader.GetOptional<ChangeSetReference>(AsOfKey, BackupKeyValues.TryParseReference, BackupKeyValues.ExpectedReference);
         var trimmedThrough = reader.GetOptional<BackupRunBound>(TrimmedThroughKey, BackupKeyValues.TryParseBound, ExpectedBound);
         var sealedBefore = reader.GetOptional<BackupRunBound>(SealedBeforeKey, BackupKeyValues.TryParseBound, ExpectedBound);
         bool isClosed = reader.GetOptional<bool>(ClosedKey, BackupKeyValues.TryParseFlag, ExpectedFlag) ?? false;
         long? closedRun = reader.GetOptional<long>(ClosedRunKey, BackupKeyValues.TryParseRun, ExpectedRun);
-        var closedAt = reader.GetOptional<DateTime>(ClosedAtKey, BackupKeyValues.TryParseTime, "a time with a time zone");
+        var closedAt = reader.GetOptional<DateTime>(ClosedAtKey, BackupKeyValues.TryParseTime, "a time as yyyy-MM-ddTHH:mm:ssZ");
         bool isBeingDeleted = reader.GetOptional<bool>(DeletingKey, BackupKeyValues.TryParseFlag, ExpectedFlag) ?? false;
         long bytes = reader.GetRequired<long>(BytesKey, BackupKeyValues.TryParseBytes, "a number of bytes");
         var retention = reader.GetRequired<TimeSpan>(BackupPolicyFile.RetentionKey, BackupKeyValues.TryParseRetention, BackupPolicyFile.ExpectedRetention);
@@ -355,7 +366,7 @@ internal sealed record BackupChainInfoFile
         writer.Write(BackupPolicyFile.TimeValidationKey, BackupKeyValues.ToText(TimeValidation));
         writer.Write(BackupPolicyFile.AllowedClockOffsetKey, BackupKeyValues.ToText(AllowedClockOffset));
 
-        return writer.Complete(UnknownLines);
+        return writer.Complete(UnknownLines, hasChecksum: true);
     }
 
     // What has to hold between the values, whichever way they were set, and what a value that was read has passed already.
@@ -379,6 +390,10 @@ internal sealed record BackupChainInfoFile
         if (TrimmedThrough is { } trimmed && (AsOf is not { } asOf || trimmed.Run > asOf.Run))
             return $"The chain is trimmed through a run after the one it is as of ('{TrimmedThroughKey}', '{AsOfKey}').";
 
+        if (Closing?.Run is { } closedRun && (AsOf is not { } last || closedRun > last.Run))
+            return $"The chain was closed at a run after the one it is as of ('{ClosedRunKey}', '{AsOfKey}').";
+
+        // SealedBefore is not held to AsOf: its run can be after that of as-of, and there can be none (see the remarks of the type).
         return null;
     }
 }

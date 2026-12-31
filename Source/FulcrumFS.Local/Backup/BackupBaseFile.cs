@@ -19,6 +19,8 @@ namespace FulcrumFS.Backup;
 /// All four keys are required, and <c>chain</c> and <c>content</c> mean the same in <c>chain.info</c> (see <see cref="BackupChainInfoFile"/>). A file whose
 /// <c>content</c> is not that of the target in the policy is a leftover (the plan's 9.1). The file is written once and then removed, never rewritten.
 /// <see cref="BackupKeyReader"/> says how it is read.</para>
+/// <para>
+/// <b>A <c>requires</c> key is not known here,</b> so it is ignored. A key that changes what the others mean needs a new version.</para>
 /// </remarks>
 internal sealed record BackupBaseFile
 {
@@ -90,7 +92,7 @@ internal sealed record BackupBaseFile
         var reader = new BackupKeyReader(content, Version, ChainKey, ContentKey, RunKey);
         var chainId = reader.GetRequired<Guid>(ChainKey, BackupKeyValues.TryParseId, "a GUID");
         var chainContent = reader.GetRequired<BackupTargetContent>(ContentKey, BackupKeyValues.TryParseContent, BackupKeyValues.ExpectedContent);
-        var run = reader.GetRequired<ChangeSetReference>(RunKey, BackupKeyValues.TryParseReference, "a run number and a GUID");
+        var run = reader.GetRequired<ChangeSetReference>(RunKey, BackupKeyValues.TryParseReference, BackupKeyValues.ExpectedReference);
 
         return reader.IsRefused
             ? reader.GetRefusal<BackupBaseFile>()

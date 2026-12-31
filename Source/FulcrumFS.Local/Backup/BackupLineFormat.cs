@@ -12,6 +12,10 @@ namespace FulcrumFS.Backup;
 /// was not written to its end.</para>
 /// <para>
 /// <b>Reading is strict:</b> a file has exactly the bytes that a writer gives for its content, and anything else is refused.</para>
+/// <para>
+/// <b>So nothing can be added within a version.</b> The formats have no way to say that an older version may read a file that has something new, as the
+/// <c>key=value</c> files have (see <see cref="BackupKeyReader"/>). Every addition, a kind of line or a header line included, is a new version of the format,
+/// which the versions before it refuse.</para>
 /// </remarks>
 internal static class BackupLineFormat
 {

@@ -15,10 +15,25 @@ namespace FulcrumFS.Backup;
 /// meaning, and keys that are not known, which are kept (<see cref="GetUnknownLines"/>). Refused, with the line named: a line that is none of those, and a
 /// known key with a value that cannot be right or that is repeated with another meaning.</para>
 /// <para>
-/// <b>Every file has a <see cref="VersionKey"/> key.</b> A file of a newer version than its reader supports is not interpreted beyond that.</para>
+/// <b>Every file has a <see cref="VersionKey"/> key.</b> A file of a newer version than its reader supports is not interpreted beyond that, so it is reported
+/// as one whatever the form of its other lines.</para>
 /// <para>
 /// <b>The policy and <c>chain.info</c> can have a <see cref="RequiresKey"/> key as well,</b> a list of names of keys separated by commas (decision 82). A
 /// library that does not know one of them refuses the file. Every other key that it does not know is harmless to it. No version writes the key yet.</para>
+/// <para>
+/// <b>What a later version has to know before it adds something:</b></para>
+/// <list type="bullet">
+/// <item>In the cursor, the base file and the last number a <see cref="RequiresKey"/> key means nothing: it is carried over like any key that is not known. A
+/// key that changes what the others mean needs a new version of the file there.</item>
+/// <item>The key names keys and not values. A new value of a key that is known already (another <c>content</c>) is reported as damage by the versions before
+/// it, unless its writer also makes up a key and lists that one in <see cref="RequiresKey"/>.</item>
+/// </list>
+/// <para>
+/// <b><c>chain.info</c> ends with a <see cref="ChecksumKey"/> key,</b> which must be the last line and there once. Its value is the CRC-32C of every byte
+/// before that line, a byte order mark included, as eight lowercase hex digits: the same as in the trailer of a change set (see
+/// <see cref="BackupLineFormat"/>). The line has exactly the form in which it is written, its line feed included, and nothing follows it, so no part of a file
+/// reads as a whole one. The tolerance in form above is of no use to a person who changes such a file by hand, who would have to compute the checksum
+/// too. In a file whose reader does not ask for the checksum the key is one that is not known.</para>
 /// <para>
 /// The first problem is the one that is kept. A caller asks for every value that it needs and looks at <see cref="IsRefused"/> once, before it uses them: a
 /// value that could not be read is the default value.</para>
@@ -40,6 +55,11 @@ internal sealed class BackupKeyReader
     /// </summary>
     public const string RequiresKey = "requires";
 
+    /// <summary>
+    /// The key of the checksum of everything before it, which is the last line of a file that has one.
+    /// </summary>
+    public const string ChecksumKey = "crc32c";
+
     // What is trimmed around a line, a key and a value, and what starts a comment.
     private const string Blanks = " \t";
     private const char CommentChar = '#';
@@ -57,7 +77,7 @@ internal sealed class BackupKeyReader
     /// <param name="content">The content of the file.</param>
     /// <param name="supportedVersion">The newest version of the file's format that the caller reads.</param>
     /// <param name="knownKeys">The keys the caller knows, in lower case, without <see cref="VersionKey"/>. With <see cref="RequiresKey"/> among them, the
-    /// file can list keys that must be known.</param>
+    /// file can list keys that must be known. With <see cref="ChecksumKey"/> among them, the file must end with its checksum.</param>
     public BackupKeyReader(ReadOnlySpan<byte> content, int supportedVersion, params string[] knownKeys)
     {
         _knownKeys = knownKeys;
@@ -68,21 +88,25 @@ internal sealed class BackupKeyReader
             return;
         }
 
-        if (content.StartsWith("\uFEFF"u8))
-            content = content["\uFEFF"u8.Length..];
+        var text = content.StartsWith("\uFEFF"u8) ? content["\uFEFF"u8.Length..] : content;
 
-        if (!Utf8.IsValid(content))
-        {
-            Refuse("The file is not valid UTF-8 text.");
-            return;
-        }
+        // Text that is not valid is decoded with replacement characters, for the version to be judged before anything else is.
+        string? problem = ReadLines(Encoding.UTF8.GetString(text));
 
-        ReadLines(Encoding.UTF8.GetString(content));
+        if (!Utf8.IsValid(text))
+            problem = "The file is not valid UTF-8 text.";
 
-        int version = GetRequired<int>(VersionKey, BackupKeyValues.TryParseVersion, "a version");
-
-        if (!IsRefused && version > supportedVersion)
+        if (TryGet<int>(VersionKey, BackupKeyValues.TryParseVersion, "a version", out int version) && version > supportedVersion)
             Refuse($"The file has version {version}, which is newer than this version of FulcrumFS supports ({supportedVersion}).", isSupported: false);
+
+        if (problem is not null)
+            Refuse(problem);
+
+        if (!HasKey(VersionKey))
+            Refuse($"The file has no '{VersionKey}' key.");
+
+        if (IsKnownKey(ChecksumKey))
+            CheckChecksum(content);
 
         RequiredKeys = GetRequiredKeys();
     }
@@ -160,8 +184,10 @@ internal sealed class BackupKeyReader
         _status = isSupported ? BackupFileReadStatus.Malformed : BackupFileReadStatus.NotSupported;
     }
 
-    private void ReadLines(ReadOnlySpan<char> text)
+    // Reads the lines and returns what is wrong with the first that is none of those a file can have, or null if there is no such line.
+    private string? ReadLines(ReadOnlySpan<char> text)
     {
+        string? problem = null;
         int lineNumber = 0;
 
         foreach (var range in text.Split('\n'))
@@ -188,7 +214,7 @@ internal sealed class BackupKeyReader
 
             if (key.IsEmpty)
             {
-                Refuse($"{DescribeLine(lineNumber, rawLine)} is not blank, a comment or key=value.");
+                problem ??= $"{DescribeLine(lineNumber, rawLine)} is not blank, a comment or key=value.";
                 continue;
             }
 
@@ -206,6 +232,32 @@ internal sealed class BackupKeyReader
             {
                 _unknownLines.Add(string.Concat(key, "=", value));
             }
+        }
+
+        return problem;
+    }
+
+    // Makes sure that the file ends with exactly the line of the checksum that a writer gives for what is before it, and has the key nowhere else.
+    private void CheckChecksum(ReadOnlySpan<byte> content)
+    {
+        if (!_known.TryGetValue(ChecksumKey, out var entries))
+        {
+            Refuse($"The file has no '{ChecksumKey}' key.");
+            return;
+        }
+
+        if (entries.Count > 1)
+        {
+            Refuse($"{DescribeLine(entries[1].Line, entries[1].Text)}: the key '{ChecksumKey}' appears again.");
+            return;
+        }
+
+        int start = content.TrimEnd((byte)'\n').LastIndexOf((byte)'\n') + 1;
+        uint checksum = Crc32C.Compute(content[..start]);
+
+        if (!content[start..].SequenceEqual(BackupKeyWriter.GetChecksumLine(checksum)))
+        {
+            Refuse($"The file does not end with the '{ChecksumKey}' key and the checksum of what is before it, which is {checksum:x8} up to the last line.");
         }
     }
 

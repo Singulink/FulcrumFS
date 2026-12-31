@@ -8,9 +8,9 @@ namespace FulcrumFS.Backup;
 /// of nothing, and is where a computation starts.
 /// </summary>
 /// <remarks>
-/// Change sets, manifests, the checksum markers of a chain (the plan's 10.6) and the contract of a backup target (<see cref="BackupContent"/>) use it. It is
-/// another polynomial than the <c>Crc32</c> of <c>FulcrumFS.Local</c>, which is only for the delete journals of format version 2. A copy of the value holds the
-/// checksum up to that point and can be continued on its own.
+/// Change sets, manifests, <c>chain.info</c>, the checksum markers of a chain (the plan's 10.6) and the contract of a backup target
+/// (<see cref="BackupContent"/>) use it. It is another polynomial than the <c>Crc32</c> of <c>FulcrumFS.Local</c>, which is only for the delete journals of
+/// format version 2. A copy of the value holds the checksum up to that point and can be continued on its own.
 /// </remarks>
 internal struct Crc32C
 {
