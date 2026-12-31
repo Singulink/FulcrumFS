@@ -147,16 +147,26 @@ internal sealed class BackupTargetPass
     }
 
     /// <summary>
-    /// Writes the base file of the target, inside the gate, before the chain is created on the target.
+    /// Writes the base file of the target, inside the gate: before the chain is created on the target, and again before each write of its <c>chain.info</c> until the
+    /// target has a cursor (see <see cref="BackupBaseFile"/>).
     /// </summary>
     /// <exception cref="ArgumentException">The file is of another content kind than the target.</exception>
-    /// <exception cref="InvalidOperationException">The target has a chain already.</exception>
+    /// <exception cref="InvalidOperationException">The target has a cursor, or the base of another chain or at another run is under way.</exception>
     /// <exception cref="IOException">The file could not be written.</exception>
     /// <exception cref="OperationCanceledException">The pass was cancelled.</exception>
     public ValueTask WriteBaseAsync(BackupBaseFile file)
     {
-        if (!StartsBase || !Position.HasNoChain)
+        var position = Position;
+
+        if (position is { Cursor: null, Base: { } begun })
+        {
+            if ((begun.ChainId, begun.Content, begun.Run) != (file.ChainId, file.Content, file.Run))
+                throw new InvalidOperationException("The base of another chain is under way.");
+        }
+        else if (!StartsBase || !position.HasNoChain)
+        {
             throw new InvalidOperationException("The base of a new chain can only begin in the pass that starts it.");
+        }
 
         if (file.Content != Target.Content)
             throw new ArgumentException("The base is not one with the content of the target.", nameof(file));

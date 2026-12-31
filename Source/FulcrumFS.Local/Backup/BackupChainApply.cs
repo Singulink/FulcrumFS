@@ -1,8 +1,9 @@
 namespace FulcrumFS.Backup;
 
 /// <summary>
-/// One pass over a chain whose base is complete, through the writer that is open on it: the check of the chain, the values of the policy, and the apply of every
-/// change set after the cursor up to the last one of the pass (the plan's 10.3).
+/// One pass over a chain, through the writer that is open on it: the check of the chain, the values of the policy, and the apply of every change set after the
+/// cursor up to the last one of the pass (the plan's 10.3). For a target that has no cursor yet the base of its chain is made first (see
+/// <see cref="MakeBaseAsync"/>).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -49,7 +50,7 @@ internal sealed partial class BackupChainApply
     /// <param name="target">The target.</param>
     /// <param name="pass">The pass.</param>
     /// <param name="writer">The writer of the chain, which the caller disposes.</param>
-    /// <param name="cursor">The cursor of the target.</param>
+    /// <param name="cursor">The cursor of the target, or the one that the base of its chain is to leave, for a pass that makes it.</param>
     /// <param name="cancellationToken">The token of the pass.</param>
     public BackupChainApply(
         BackupTargetWork work, RepoOwner owner, BackupTarget target, BackupTargetPass pass, BackupChainWriter writer, BackupCursorFile cursor,
@@ -65,7 +66,7 @@ internal sealed partial class BackupChainApply
     }
 
     /// <summary>
-    /// Makes the pass.
+    /// Makes the pass over a chain whose base is complete.
     /// </summary>
     /// <exception cref="BackupTargetStoppedException">The chain failed the check, or holds a manifest or a plan that is not this repository's.</exception>
     /// <exception cref="BackupTargetException">A call to the target failed. What was done is gone on with by the next pass.</exception>
@@ -128,8 +129,15 @@ internal sealed partial class BackupChainApply
         var info = await BackupChainInfoObject.TryOpenAsync(_writer, address, _cancellationToken).ConfigureAwait(false) ??
             throw Stop($"The chain '{_cursor.ChainId}' has no '{BackupChainLayout.ChainInfoFileKey}'.");
 
-        var file = info.File;
+        CheckIsOpen(info.File);
 
+        return info.File.AsOf is not null
+            ? info
+            : throw Stop($"The chain '{_cursor.ChainId}' has no complete base, although the repository has a cursor for it.");
+    }
+
+    private void CheckIsOpen(BackupChainInfoFile file)
+    {
         if (file.IsBeingDeleted)
             throw Stop($"The chain '{file.ChainId}' is being deleted.");
 
@@ -138,8 +146,6 @@ internal sealed partial class BackupChainApply
 
         if (file.Content != _pass.Target.Content)
             throw Stop($"The chain holds the content '{file.Content}', and the policy gives the target '{_pass.Target.Content}'.");
-
-        return file.AsOf is not null ? info : throw Stop($"The chain '{file.ChainId}' has no complete base, although the repository has a cursor for it.");
     }
 
     // The headers of the change sets after the cursor up to the last one of the pass, each of which follows the one before it. Each is read to its end, so that

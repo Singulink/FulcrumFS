@@ -51,7 +51,8 @@ public enum BackupTargetState
     /// <para>
     /// <b>After a repository was set back to an earlier state,</b> as from an image of its volume or its machine, every target needs a new chain, also one that is
     /// not stopped. A chain that is ahead of the repository is found and stopped. But if the state is from after a housekeeping run had recorded its changes and
-    /// from before the chain had them all, the chain can hold other content of a variant than the repository, and nothing can detect it.</para>
+    /// from before the chain had them all, or from while the first full backup of the target was being made, the chain can hold other content of a variant than the
+    /// repository, and nothing can detect it. The main file of each file is right in either case.</para>
     /// </remarks>
     Stopped,
 

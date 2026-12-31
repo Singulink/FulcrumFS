@@ -6,6 +6,18 @@ namespace FulcrumFS;
 internal sealed partial class RepoOwner
 {
     /// <summary>
+    /// Gets or sets what knows which files of the journal the runs of this session have acted on and could not delete, which the housekeeping of the instance sets
+    /// itself as; <see langword="null"/> if the owner has none.
+    /// </summary>
+    public IRepoActedOnFiles? ActedOnFiles { get; set; }
+
+    /// <summary>
+    /// Gets or sets the test hook that the reading of the journal for the base of a backup calls once runs are held off and before anything is read (see
+    /// <see cref="BackupBaseJournal"/>). <see langword="null"/> in all production use.
+    /// </summary>
+    internal Action? BaseJournalReadingHook { get; set; }
+
+    /// <summary>
     /// Gets the workers of the targets of the backup policy. There are none while no policy is attached.
     /// </summary>
     /// <remarks>
@@ -46,7 +58,7 @@ internal sealed partial class RepoOwner
     /// Waits for the backup targets, as the public call does (see <see cref="FileRepo.WaitForTargetsAsync"/>). It takes the lock as every operation does.
     /// </summary>
     /// <exception cref="InvalidOperationException">The policy does not name the target; or the call is made from inside a call of the provider, of a target or of the
-    /// reference time source, or from inside a callback of a run whose session has ended.</exception>
+    /// reference time source, or from inside a callback of a run.</exception>
     /// <exception cref="IOException">The session ended while the call waited.</exception>
     /// <exception cref="TimeoutException">The repository lock could not be had within the usual access wait.</exception>
     /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
@@ -58,6 +70,14 @@ internal sealed partial class RepoOwner
             throw new InvalidOperationException(
                 "The backup targets cannot be waited for from inside the backup target provider, a backup target or the reference time source: the work on the " +
                 "targets waits for that call, and the call would wait for the work.");
+        }
+
+        // A base waits for the run that is inside its steps (see BackupBaseJournal), and the run waits for its callback.
+        if (IsInsideRunCallback)
+        {
+            throw new InvalidOperationException(
+                "The backup targets cannot be waited for from inside a callback of a housekeeping run, such as the resolver: the run waits for the callback, and " +
+                "the first full backup of a target waits for the run.");
         }
 
         while (true)

@@ -295,22 +295,22 @@ public sealed class RepoBackupTargetsWaitTests
         }
     }
 
+    // A base waits for the run, and the run waits for its callback. It is refused with nothing to wait for as well, so that it does not work until there is a base.
     [TestMethod]
-    public async Task Wait_FromInsideACallbackOfARun_IsMade()
+    public async Task Wait_FromInsideACallbackOfARun_IsRefused()
     {
         await using var h = await OpenWithChainsAsync("local");
-        h.Work.Script("local", _ => throw new IOException("The target cannot be reached."));
         h.CompleteRun(2);
-        await h.WaitForStateAsync("local", BackupTargetState.Failed);
-        h.Work.Script("local", null);
-
         h.Owner.TryEnterRun(out var run).ShouldBe(RepoRunEntry.Entered);
 
         using (run)
         {
-            var statuses = await run!.CallOutAsync(
-                async (_, token) => await h.WaitAsync(cancellationToken: token), 0, TestContext.CancellationToken);
-            statuses.ShouldHaveSingleItem().AppliedThroughRun.ShouldBe(2);
+            var failure = await run!.CallOutAsync(
+                async (_, token) => await Should.ThrowAsync<InvalidOperationException>(() => h.WaitAsync(cancellationToken: token)), 0, TestContext.CancellationToken);
+            failure.Message.ShouldContain("callback of a housekeeping run");
+
+            // Beside the callback it is made.
+            (await h.WaitAsync()).ShouldHaveSingleItem().AppliedThroughRun.ShouldBe(2);
         }
     }
 

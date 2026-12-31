@@ -154,6 +154,14 @@ internal sealed class BackupKeyReader
     }
 
     /// <summary>
+    /// Returns the values of a key that the file can have and that lists some, or none if it does not have it.
+    /// </summary>
+    public EquatableArray<T> GetOptionalList<T>(string key, TryParseValue<EquatableArray<T>> parse, string expected)
+    {
+        return TryGet(key, parse, expected, out var values) ? values : [];
+    }
+
+    /// <summary>
     /// Returns the lines that are not known, in the order they were read, as a rewrite writes them: a key and its value trimmed, and a comment trimmed.
     /// </summary>
     public EquatableArray<string> GetUnknownLines() => EquatableArray.Create(_unknownLines.ToImmutable());

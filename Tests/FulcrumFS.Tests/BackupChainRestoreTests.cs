@@ -158,14 +158,18 @@ public sealed class BackupChainRestoreTests
         }
     }
 
-    private static async Task<List<RestoreFileResult>> EvaluateAsync(
-        BackupApplyTestHarness h, SortedDictionary<string, string> chain, RestoreSpan span)
+    internal static Task<List<RestoreFileResult>> EvaluateAsync(BackupApplyTestHarness h, SortedDictionary<string, string> chain, RestoreSpan span)
     {
-        var directory = h.Repo.Root.CombineDirectory("restore", PathOptions.None);
+        return EvaluateAsync(h.Address.ChainId, h.Repo.Root.CombineDirectory("restore", PathOptions.None), chain, span);
+    }
+
+    internal static async Task<List<RestoreFileResult>> EvaluateAsync(
+        Guid chainId, IAbsoluteDirectoryPath directory, SortedDictionary<string, string> chain, RestoreSpan span)
+    {
         directory.Create();
 
         using var evaluator = new RestoreEvaluator(
-            h.Address.ChainId, span, (await h.ReadInfoAsync()).TrimmedThrough?.Run, MarkersOf(chain), directory,
+            chainId, span, ParseInfo(chain[BackupChainLayout.ChainInfoFileKey]).TrimmedThrough?.Run, MarkersOf(chain), directory,
             new RestoreEvaluatorOptions { MaxOpenManifests = 3 }, CancellationToken.None);
 
         foreach (var (key, text) in chain.Where(o => o.Key.EndsWith(".manifest", StringComparison.Ordinal)))

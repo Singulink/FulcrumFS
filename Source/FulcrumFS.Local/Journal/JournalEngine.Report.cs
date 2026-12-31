@@ -64,6 +64,22 @@ internal sealed partial class JournalEngine
     }
 
     /// <summary>
+    /// Adds the IDs of the transactions that a run has reported while they were staged and that have not been committed or rolled back since: those that are
+    /// still staged, and those that have become lost and have no lost file yet. The base of a backup marks their files as indeterminate.
+    /// </summary>
+    public void GetReportedTransactions(HashSet<JournalTransactionId> transactions)
+    {
+        using (_lock.EnterGuard())
+        {
+            foreach (var transaction in _registry.Transactions)
+            {
+                if (transaction is { IsReported: true, State: JournalTransactionState.Staged or JournalTransactionState.Lost })
+                    transactions.Add(transaction.TransactionId);
+            }
+        }
+    }
+
+    /// <summary>
     /// Waits until each noted transaction that no earlier run has marked has finished, by whatever way, or until <see cref="StagedWait"/> has passed
     /// since the note.
     /// </summary>

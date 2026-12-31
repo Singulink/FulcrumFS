@@ -95,7 +95,7 @@ public sealed partial class FileRepo
 
             // A missing files directory throws rather than yielding nothing: a recovery tool would otherwise conclude that every file is gone. Each
             // listing is materialized before anything is yielded, so that no directory handle stays open while the caller processes entries.
-            var firstLevelShards = _layout.FilesDirectory.GetChildDirectories().Where(d => IsShardName(d.Name)).ToList();
+            var firstLevelShards = _layout.FilesDirectory.GetChildDirectories().Where(d => RepoGroupWalk.IsShardName(d.Name)).ToList();
             var groups = new List<(FileId FileId, DateTime CreationTimeUtc, IAbsoluteDirectoryPath Path)>();
 
             foreach (var shard1 in firstLevelShards)
@@ -173,15 +173,13 @@ public sealed partial class FileRepo
         }
     }
 
-    private static bool IsShardName(string name) => name.Length is 2 && char.IsAsciiHexDigitLower(name[0]) && char.IsAsciiHexDigitLower(name[1]);
-
     private List<IAbsoluteDirectoryPath> GetChildShardDirectories(IAbsoluteDirectoryPath shard1)
     {
         for (int attempt = 1; ; attempt++)
         {
             try
             {
-                return shard1.GetChildDirectories().Where(d => IsShardName(d.Name)).ToList();
+                return shard1.GetChildDirectories().Where(d => RepoGroupWalk.IsShardName(d.Name)).ToList();
             }
             catch (DirectoryNotFoundException)
             {
@@ -216,13 +214,8 @@ public sealed partial class FileRepo
             {
                 foreach (var info in shard2.GetChildDirectoriesInfo())
                 {
-                    string name = info.Path.Name;
-
-                    if (FileId.TryParseUnsafe(name, out var fileId) && name.AsSpan(9, 2).SequenceEqual(shard1Name.AsSpan()) &&
-                        name.AsSpan(11, 2).SequenceEqual(shard2Name.AsSpan()))
-                    {
+                    if (RepoGroupWalk.TryParseGroupName(info.Path.Name, shard1Name, shard2Name, out var fileId))
                         groups.Add((fileId, info.CreationTimeUtc, info.Path));
-                    }
                 }
 
                 return;

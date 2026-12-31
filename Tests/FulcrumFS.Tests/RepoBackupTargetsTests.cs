@@ -320,7 +320,15 @@ public sealed class RepoBackupTargetsTests
         await pass.WriteBaseAsync(new BackupBaseFile(chain, BackupTargetContent.AllFiles, ChangeSet(2)));
         pass.Position.Base!.ChainId.ShouldBe(chain);
         await Should.ThrowAsync<InvalidOperationException>(
-            () => pass.WriteBaseAsync(new BackupBaseFile(chain, BackupTargetContent.AllFiles, ChangeSet(2))).AsTask());
+            () => pass.WriteBaseAsync(new BackupBaseFile(Guid.NewGuid(), BackupTargetContent.AllFiles, ChangeSet(2))).AsTask());
+        await Should.ThrowAsync<InvalidOperationException>(
+            () => pass.WriteBaseAsync(new BackupBaseFile(chain, BackupTargetContent.AllFiles, ChangeSet(1))).AsTask());
+
+        // The same base again, with the ID of a write.
+        var rewritten = new BackupBaseFile(chain, BackupTargetContent.AllFiles, ChangeSet(2)) { WriteId = Guid.NewGuid() };
+        await pass.WriteBaseAsync(rewritten);
+        pass.Position.Base.ShouldBe(rewritten);
+        BackupTargetPosition.Read(h.Repo.Layout.Backup, pass.Target).Base.ShouldBe(rewritten);
 
         await ShouldRefuseAsync(new BackupCursorFile(Guid.NewGuid(), BackupTargetContent.AllFiles, ChangeSet(2)));
         await ShouldRefuseAsync(new BackupCursorFile(chain, BackupTargetContent.DeletedFilesOnly, ChangeSet(2)));
@@ -328,6 +336,7 @@ public sealed class RepoBackupTargetsTests
 
         var cursor = new BackupCursorFile(chain, BackupTargetContent.AllFiles, ChangeSet(2));
         await pass.WriteCursorAsync(cursor);
+        await Should.ThrowAsync<InvalidOperationException>(() => pass.WriteBaseAsync(rewritten).AsTask());
         await ShouldRefuseAsync(cursor with { AsOf = ChangeSet(1) });
         await ShouldRefuseAsync(new BackupCursorFile(Guid.NewGuid(), BackupTargetContent.AllFiles, ChangeSet(2)));
         h.CursorOnDisk("local").ShouldBe(cursor);

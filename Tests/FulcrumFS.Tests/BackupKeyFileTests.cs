@@ -21,7 +21,11 @@ public sealed class BackupKeyFileTests
 
     private const string SequenceText = "version=1\nlast=" + ReferenceText + "\n";
     private const string CursorText = "version=1\nchain=" + ChainIdText + "\ncontent=deleted-files-only\nas-of=" + ReferenceText + "\n";
-    private const string BaseText = "version=1\nchain=" + ChainIdText + "\ncontent=all-files\nrun=" + ReferenceText + "\n";
+    private const string BaseHead = "version=1\nchain=" + ChainIdText + "\ncontent=all-files\n";
+    private const string BaseText = BaseHead + "run=" + ReferenceText + "\n";
+    private const string PreviousWriteIdsText = "b8d1f2a6-05c3-4e97-9a7b-6c2e8d4f1035,5e3a7c10-92d4-4f6b-8b1e-0d7c6a95f428";
+    private const string BegunBaseText =
+        BaseHead + "write-id=" + WriteIdText + "\nprevious-write-id=" + PreviousWriteIdsText + "\nrun=" + ReferenceText + "\n";
 
     private const string ChainInfoHead =
         "version=1\nchain=" + ChainIdText + "\nrepository=" + RepositoryIdText + "\ncontent=all-files\nwrite-id=" + WriteIdText + "\n";
@@ -52,6 +56,12 @@ public sealed class BackupKeyFileTests
     private static readonly Guid _writeId = Guid.Parse(WriteIdText);
     private static readonly BackupPolicy _policy = new(TimeSpan.FromDays(90), "offsite", "local");
 
+    private static readonly BackupBaseFile _begunBase = new(_chainId, BackupTargetContent.AllFiles, BackupTestSupport.Reference)
+    {
+        WriteId = _writeId,
+        PreviousWriteIds = [.. PreviousWriteIdsText.Split(',').Select(Guid.Parse)],
+    };
+
     private static readonly BackupChainInfoFile _fullChainInfo = new(_chainId, _repositoryId, BackupTargetContent.AllFiles, _policy)
     {
         WriteId = _writeId,
@@ -72,6 +82,7 @@ public sealed class BackupKeyFileTests
         ("seq", SequenceText, c => GetOutcome(BackupSequenceFile.Parse(c), f => f.GetContent())),
         ("cursor", CursorText, c => GetOutcome(BackupCursorFile.Parse(c), f => f.GetContent())),
         ("base", BaseText, c => GetOutcome(BackupBaseFile.Parse(c), f => f.GetContent())),
+        ("begun base", BegunBaseText, c => GetOutcome(BackupBaseFile.Parse(c), f => f.GetContent())),
         ("new chain.info", NewChainInfoText, ReadChainInfo),
         ("full chain.info", FullChainInfoText, ReadChainInfo),
     ];
@@ -83,6 +94,7 @@ public sealed class BackupKeyFileTests
         ToText(new BackupSequenceFile(BackupTestSupport.Reference).GetContent()).ShouldBe(SequenceText);
         ToText(new BackupCursorFile(_chainId, BackupTargetContent.DeletedFilesOnly, BackupTestSupport.Reference).GetContent()).ShouldBe(CursorText);
         ToText(new BackupBaseFile(_chainId, BackupTargetContent.AllFiles, BackupTestSupport.Reference).GetContent()).ShouldBe(BaseText);
+        ToText(_begunBase.GetContent()).ShouldBe(BegunBaseText);
         ToText(new BackupChainInfoFile(_chainId, _repositoryId, BackupTargetContent.AllFiles, _policy).GetContent(_writeId))
             .ShouldBe(NewChainInfoText + NewChainInfoChecksum);
         ToText(_fullChainInfo.GetContent(_writeId)).ShouldBe(FullChainInfoText + FullChainInfoChecksum);
@@ -121,6 +133,14 @@ public sealed class BackupKeyFileTests
                 (cursor.Content, baseFile.Content).ShouldBe((content, content));
             }
         }
+
+        foreach (var begun in (BackupBaseFile[])[_begunBase, _begunBase with { PreviousWriteIds = [_writeId] }, _begunBase with { PreviousWriteIds = [] }])
+            BackupBaseFile.Parse(begun.GetContent()).File.ShouldBe(begun);
+
+        // Nothing writes this one: a base that has begun one write has begun the write before it too, or there was none.
+        var outcome = BackupBaseFile.Parse((_begunBase with { WriteId = null }).GetContent());
+        outcome.Status.ShouldBe(BackupFileReadStatus.Malformed);
+        outcome.Problem.ShouldBe("The file has a 'previous-write-id' key without a 'write-id' key.");
 
         var largest = new BackupRunBound(9_999_999_999, new DateTime(9999, 12, 31, 23, 59, 59, DateTimeKind.Utc));
 
@@ -287,6 +307,10 @@ public sealed class BackupKeyFileTests
                 if (name is "full chain.info" && optional.Contains(key))
                     continue;
 
+                // RoundTrip_GivesAnEqualValue has these.
+                if (name is "begun base" && key is "write-id" or "previous-write-id")
+                    continue;
+
                 var outcome = read(Encoding.UTF8.GetBytes(string.Join('\n', lines.Where((_, index) => index != i))));
                 outcome.Status.ShouldBe(BackupFileReadStatus.Malformed, $"{name} without {key}");
                 outcome.Problem.ShouldBe($"The file has no '{key}' key.");
@@ -338,6 +362,11 @@ public sealed class BackupKeyFileTests
     [DataRow("base", "chain", "chain")]
     [DataRow("base", "content", "0")]
     [DataRow("base", "run", "42")]
+    [DataRow("begun base", "write-id", "")]
+    [DataRow("begun base", "write-id", "00000000-0000-0000-0000-000000000000")]
+    [DataRow("begun base", "previous-write-id", "none")]
+    [DataRow("begun base", "previous-write-id", "")]
+    [DataRow("begun base", "previous-write-id", "3f0c9d5e-7a41-4c88-b2d6-1e9f5a7b3c20,")]
     [DataRow("full chain.info", "repository", "x")]
     [DataRow("full chain.info", "content", "")]
     [DataRow("full chain.info", "content", "everything")]
@@ -372,6 +401,43 @@ public sealed class BackupKeyFileTests
         var outcome = read(Encoding.UTF8.GetBytes(string.Join('\n', lines)));
         outcome.Status.ShouldBe(BackupFileReadStatus.Malformed);
         outcome.Problem.ShouldNotBeNull().ShouldStartWith($"Line {index + 1} ('{lines[index]}'): the value of '{key}' is not ");
+    }
+
+    // What chain.info can have as long as nothing has changed it: what was found, and each write that was begun since.
+    [TestMethod]
+    public void BaseFile_NamesEveryWriteThatCanStillArrive_AndNoOther()
+    {
+        const int Max = BackupBaseFile.MaxPreviousWriteIds;
+        Guid[] ids = [.. Enumerable.Range(0, Max + 10).Select(_ => Guid.NewGuid())];
+        var file = new BackupBaseFile(_chainId, BackupTargetContent.AllFiles, BackupTestSupport.Reference);
+        file.IsOwnWrite(ids[0]).ShouldBeFalse();
+
+        // Without a chain.info.
+        file = file.WithWrite(ids[0], null);
+        (file.WriteId, file.PreviousWriteIds.Length).ShouldBe((ids[0], 0));
+        file = file.WithWrite(ids[1], null).WithWrite(ids[2], null);
+        file.PreviousWriteIds.ShouldBe([ids[0], ids[1]]);
+        ids[..4].Select(file.IsOwnWrite).ShouldBe([true, true, true, false]);
+
+        // The second one has arrived, so the others cannot any more. Then the last one that was begun.
+        file = file.WithWrite(ids[3], ids[1]);
+        file.PreviousWriteIds.ShouldBe([ids[1]]);
+        file = file.WithWrite(ids[4], ids[3]);
+        file.PreviousWriteIds.ShouldBe([ids[3]]);
+
+        // None arrives. The one that was found stays, and the oldest of the others go.
+        for (int i = 5; i < ids.Length; i++)
+        {
+            file = file.WithWrite(ids[i], ids[3]);
+            file.PreviousWriteIds.ShouldBe([ids[3], .. ids[Math.Max(4, i - Max + 1)..i]]);
+        }
+
+        file.PreviousWriteIds.Length.ShouldBe(Max);
+        BackupBaseFile.Parse(file.GetContent()).File.ShouldBe(file);
+
+        // Where none is found, the oldest of all goes.
+        var last = file.WithWrite(Guid.NewGuid(), null);
+        last.PreviousWriteIds.ShouldBe([.. file.PreviousWriteIds.Skip(1), ids[^1]]);
     }
 
     [TestMethod]

@@ -104,8 +104,8 @@ public sealed partial class FileRepo
     /// has no backup services end as <see cref="FileRepoRunOutcome.BackupNotConfigured"/>: they remove no deleted file, and the repository's records grow
     /// until an instance that has them makes a run.</para>
     /// <para>
-    /// <b>This version of the library does not make the backups yet.</b> Its housekeeping runs write down what has to go to the targets, in the repository, and
-    /// nothing brings it there. Both that and the deleted files stay in the repository until a version that makes the backups opens it.</para>
+    /// <b>This version of the library makes no backups to a target for deleted files only yet</b> (see <see cref="BackupPolicyTarget.Content"/>). The changes for such a
+    /// target and all deleted files stay in the repository until a version that makes them opens it.</para>
     /// <para>
     /// If the call fails while it writes, the repository has either the policy before or the one given, never a part of one, and the call can be made
     /// again.</para>
@@ -182,13 +182,14 @@ public sealed partial class FileRepo
     /// <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/> since, is not waited for: nothing can be started for the target until it returns, and the status
     /// says so (see <see cref="BackupTargetStatus.Failure"/>).</para>
     /// <para>
-    /// <b>This version of the library does not make the backups yet,</b> so every target is behind and the call returns at once.</para>
+    /// <b>The call cannot be made from inside a callback of a housekeeping run,</b> such as the resolver: the run waits for the callback, and the first full backup
+    /// of a target can wait for the run.</para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="throughRun"/> is not a positive number.</exception>
     /// <exception cref="ArgumentException"><paramref name="targetId"/> cannot be the ID of a target (see <see cref="BackupPolicyTarget.Id"/>).</exception>
     /// <exception cref="InvalidOperationException">The backup policy names no target with the ID <paramref name="targetId"/>, or no longer does; or the call is made
-    /// from inside the backup target provider while the instance works on a target, or from inside the reference time source while it is asked; or the instance is
-    /// read-only.</exception>
+    /// from inside the backup target provider while the instance works on a target, from inside the reference time source while it is asked, or from inside a
+    /// callback of a housekeeping run; or the instance is read-only.</exception>
     /// <exception cref="TimeoutException">The repository's lock could not be had within the access wait.</exception>
     /// <exception cref="IOException">The instance lost the repository while the call waited.</exception>
     /// <exception cref="OperationCanceledException">The token was cancelled.</exception>

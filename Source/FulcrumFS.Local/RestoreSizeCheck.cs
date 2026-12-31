@@ -17,7 +17,8 @@ public enum RestoreSizeCheck
 
     /// <summary>
     /// The chain holds more than it records. Something was put into it, or the record of an expired run is gone while files that were deleted in it are still
-    /// there. It says nothing about a loss: one of fewer bytes than the chain has too many is hidden by them.
+    /// there. Or the first full backup of the chain was complete but for its last step in the repository, and was interrupted when it was made again: what that
+    /// had copied is not recorded yet. It says nothing about a loss: one of fewer bytes than the chain has too many is hidden by them.
     /// </summary>
     MoreThanRecorded,
 

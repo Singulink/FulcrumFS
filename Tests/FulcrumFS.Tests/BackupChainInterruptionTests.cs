@@ -423,7 +423,7 @@ public sealed class BackupChainInterruptionTests
         h.Base.ShouldContainKey(untouched);
     }
 
-    private static void End(BackupApplyTestHarness h, FakeBackupCall call, string what)
+    internal static void End(BackupApplyTestHarness h, FakeBackupCall call, string what)
     {
         switch (what)
         {
@@ -506,7 +506,7 @@ public sealed class BackupChainInterruptionTests
         }
     }
 
-    private static void CheckAliases(Dictionary<Guid, BackupGroupModel> groups, string at)
+    internal static void CheckAliases(Dictionary<Guid, BackupGroupModel> groups, string at)
     {
         foreach (var group in groups.Values)
         {

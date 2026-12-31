@@ -103,6 +103,10 @@ public static partial class FileRepoBackup
     /// the application's database references it, and no later backup has settled it. It also gives every file as indeterminate that a backup which has not
     /// completed was to add to the chain, settled or not, since only the complete backup tells which are. No file is pending deletion.</para>
     /// <para>
+    /// <b>A chain whose first full backup has not completed</b> can be opened as well, and shows what has been copied so far. It can lack any file of the repository,
+    /// and gives files as settled of which only a completed backup would say whether they are, so it tells nothing about what the application's database
+    /// references. <see cref="BackupChainInfo.FirstRestorableRun"/> is <see langword="null"/> for such a chain.</para>
+    /// <para>
     /// <b>It takes no lock, and creates and changes nothing in the chain.</b> Backups can be written to the chain meanwhile. What a backup has copied so far can
     /// be seen before it is complete: a file that was just copied can lack variants, and a variant that is being replaced can be missing for a moment. <b>This
     /// stays so if the backup fails or is interrupted,</b> until a later one completes it, and for good if the chain is closed before that. An enumeration reads

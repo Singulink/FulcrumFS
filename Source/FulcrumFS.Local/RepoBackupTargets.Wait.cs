@@ -32,6 +32,9 @@ internal sealed partial class RepoBackupTargets
     /// has no chain yet, or there is nothing that provides it. Nor is one whose cancelled pass has not returned within the access wait: no pass can start
     /// before it does, and its call to the target may hang for ever.</para>
     /// <para>
+    /// <b>A pass can wait for a run,</b> which one that makes a base does. So the call must not be made from inside a callback of a run (see
+    /// <see cref="RepoOwner.WaitForTargetsAsync"/>).</para>
+    /// <para>
     /// Several waits share the passes: each finds the one that another has started.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The policy does not name the target, or no longer does.</exception>

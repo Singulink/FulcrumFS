@@ -47,19 +47,43 @@ internal sealed class BackupChainInfoObject
     }
 
     /// <summary>
+    /// Commits the object of a new chain, which is its first commit, under a write ID that no other write has, on the condition that there is none.
+    /// </summary>
+    /// <exception cref="BackupTargetException">The object could not be put. With <see cref="BackupTargetErrorKind.Conflict"/> somebody else has put one.
+    /// </exception>
+    public static async ValueTask<BackupChainInfoObject> CreateAsync(
+        BackupChainWriter writer, BackupChainAddress address, BackupChainInfoFile file, Guid writeId, CancellationToken cancellationToken)
+    {
+        var info = new BackupChainInfoObject(writer, address, file, string.Empty);
+        await info.CommitAsync(file, writeId, BackupCondition.MustNotExist, cancellationToken).ConfigureAwait(false);
+
+        return info;
+    }
+
+    /// <summary>
     /// Replaces the object, under a new write ID, and makes everything that the writer has put and deleted before durable first.
     /// </summary>
     /// <exception cref="BackupTargetException">The object could not be replaced. With <see cref="BackupTargetErrorKind.Conflict"/> somebody else has written it,
     /// and nothing more may be done with the chain.</exception>
-    public async ValueTask CommitAsync(BackupChainInfoFile file, CancellationToken cancellationToken)
+    public ValueTask CommitAsync(BackupChainInfoFile file, CancellationToken cancellationToken) => CommitAsync(file, Guid.NewGuid(), cancellationToken);
+
+    /// <summary>
+    /// Replaces the object as <see cref="CommitAsync(BackupChainInfoFile, CancellationToken)"/> does, under a write ID that the caller has made for it and that no
+    /// other write has.
+    /// </summary>
+    /// <inheritdoc cref="CommitAsync(BackupChainInfoFile, CancellationToken)" path="/exception"/>
+    public ValueTask CommitAsync(BackupChainInfoFile file, Guid writeId, CancellationToken cancellationToken)
     {
-        var writeId = Guid.NewGuid();
+        return CommitAsync(file, writeId, BackupCondition.MustMatch(_tag), cancellationToken);
+    }
+
+    private async ValueTask CommitAsync(BackupChainInfoFile file, Guid writeId, BackupCondition condition, CancellationToken cancellationToken)
+    {
         var content = BackupContent.FromBytes(file.GetContent(writeId));
 
         try
         {
-            _tag = await _writer.CommitOrRepeatAsync(BackupChainLayout.ChainInfoFileKey, content, BackupCondition.MustMatch(_tag), cancellationToken)
-                .ConfigureAwait(false);
+            _tag = await _writer.CommitOrRepeatAsync(BackupChainLayout.ChainInfoFileKey, content, condition, cancellationToken).ConfigureAwait(false);
         }
         catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.Conflict)
         {

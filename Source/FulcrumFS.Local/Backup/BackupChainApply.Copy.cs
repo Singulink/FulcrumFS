@@ -280,20 +280,21 @@ internal sealed partial class BackupChainApply
         }
     }
 
-    // Lists the group in the repository, under the file's lock, and in the chain, and decides what the chain is to get. A group of which a file has gone
-    // while it was compared is listed again.
+    // Lists the group in the repository, under the file's lock, and in the chain, and decides what the chain is to get.
     private async ValueTask<BackupGroupCopyPlan> DecideAsync(BackupChangedFile file)
+    {
+        await _source.ReadSourceAsync(_owner, file.FileGuid, _owner.AccessWait, _cancellationToken).ConfigureAwait(false);
+        return await DecideAsync(file, await ListChainGroupAsync(file.FileGuid).ConfigureAwait(false)).ConfigureAwait(false);
+    }
+
+    // Decides by the last listing of the group in the repository and what the chain holds of it. A group of which a file has gone while it was compared is listed
+    // again, on both sides.
+    private async ValueTask<BackupGroupCopyPlan> DecideAsync(BackupChangedFile file, List<RepoGroupFile> held)
     {
         string prefix = BackupChainLayout.GetGroupKey(file.FileGuid) + "/";
 
         for (int round = 1; ; round++)
         {
-            await _source.ReadSourceAsync(_owner, file.FileGuid, _owner.AccessWait, _cancellationToken).ConfigureAwait(false);
-            var held = new List<RepoGroupFile>();
-
-            await foreach (var info in _writer.ListAsync(prefix, _cancellationToken).ConfigureAwait(false))
-                held.Add(new RepoGroupFile(info.Key[prefix.Length..], info.Length));
-
             _chain.Load(file.FileGuid, held);
             var plan = BackupGroupCopyPlan.Create(_source, _chain, file.VariantIds);
 
@@ -305,7 +306,21 @@ internal sealed partial class BackupChainApply
 
             if (round is MaxRounds)
                 throw CreateNeverSteadyException(file);
+
+            await _source.ReadSourceAsync(_owner, file.FileGuid, _owner.AccessWait, _cancellationToken).ConfigureAwait(false);
+            held = await ListChainGroupAsync(file.FileGuid).ConfigureAwait(false);
         }
+    }
+
+    private async ValueTask<List<RepoGroupFile>> ListChainGroupAsync(Guid fileGuid)
+    {
+        string prefix = BackupChainLayout.GetGroupKey(fileGuid) + "/";
+        var held = new List<RepoGroupFile>();
+
+        await foreach (var info in _writer.ListAsync(prefix, _cancellationToken).ConfigureAwait(false))
+            held.Add(new RepoGroupFile(info.Key[prefix.Length..], info.Length));
+
+        return held;
     }
 
     private static IOException CreateNeverSteadyException(BackupChangedFile file)

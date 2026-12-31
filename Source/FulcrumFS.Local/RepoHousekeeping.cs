@@ -397,7 +397,7 @@ internal enum RepoHousekeepingStep
 /// One run is inside its steps at a time, which the entry sees to, so the type keeps the working state of the run in its fields. The calls of
 /// the contract may be made from any thread at any time; nothing else of the type is thread-safe.</para>
 /// </remarks>
-internal sealed partial class RepoHousekeeping
+internal sealed partial class RepoHousekeeping : IRepoActedOnFiles
 {
     // The most files whose carried deletion is remembered in a run, so that a second deletion of the same file is not acted on and not written
     // again. A file gets a second line when a waiting file is carried out once more, or when an interrupted run filed its deletions and the
@@ -494,6 +494,7 @@ internal sealed partial class RepoHousekeeping
         _schedule = owner.Schedule;
 
         Deletions = new RepoDeletions(owner);
+        owner.ActedOnFiles = this;
 
         if (!_schedule.IsManual)
         {
@@ -526,6 +527,10 @@ internal sealed partial class RepoHousekeeping
     /// Gets the number of waiting files and lost files that are remembered as acted on and not deleted, which the next run does not read again.
     /// </summary>
     internal int FilesLeftAfterActing => _waitingLeftAfterActing.Count + _lostLeftAfterActing.Count;
+
+    bool IRepoActedOnFiles.IsActedOn(JournalWaitingFileName name) => _waitingLeftAfterActing.Contains(name);
+
+    bool IRepoActedOnFiles.IsActedOn(JournalLostFileName name) => _lostLeftAfterActing.Contains(name) || _lostResolvedNotDeleted.Contains(name);
 
     /// <summary>
     /// Gets or sets the test hook that is called at each <see cref="RepoHousekeepingStep"/> with the name of the file concerned, or

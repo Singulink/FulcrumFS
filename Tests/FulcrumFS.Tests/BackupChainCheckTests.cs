@@ -345,33 +345,26 @@ public sealed class BackupChainCheckTests
 
     // --- What cannot be done yet, and a lease that is held ---
 
-    // The base and the chains of deleted files only are built by later slices. Until then such a pass fails without a call to the target, and holds the gate.
+    // The chains of deleted files only are built by a later slice. Until then such a pass fails without a call to the target and holds the gate. The base has
+    // begun, which keeps every further run from sealing for it.
     [TestMethod]
-    [DataRow("no cursor")]
-    [DataRow("base under way")]
-    [DataRow("deleted files only")]
-    public async Task TargetThatNeedsWhatIsNotBuilt_FailsBeforeTheTargetIsAskedForAnything(string what)
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task TargetForDeletedFilesOnly_FailsBeforeTheTargetIsAskedForAnything(bool hasCursor)
     {
+        const BackupTargetContent Content = BackupTargetContent.DeletedFilesOnly;
+
         await using var h = await CreateAsync();
         await h.MakeBaseAsync();
         h.Layout.Backup.GetCursorFile(TargetId).Delete();
 
-        if (what is "base under way")
+        h.Repo.AttachPolicyOnDisk(new BackupPolicy(TimeSpan.FromDays(30), new BackupPolicyTarget(TargetId) { Content = Content })
         {
-            var file = new BackupBaseFile(h.Address.ChainId, BackupTargetContent.AllFiles, Reference(1));
-            BackupKeyFile.Write(h.Layout.Backup.GetBaseFile(TargetId), file.GetContent());
-        }
-        else if (what is "deleted files only")
-        {
-            const BackupTargetContent Content = BackupTargetContent.DeletedFilesOnly;
-            var policy = new BackupPolicy(TimeSpan.FromDays(30), new BackupPolicyTarget(TargetId) { Content = Content })
-            {
-                TimeValidation = BackupTimeValidation.SystemClock,
-            };
+            TimeValidation = BackupTimeValidation.SystemClock,
+        });
 
-            h.Repo.AttachPolicyOnDisk(policy);
+        if (hasCursor)
             BackupKeyFile.Write(h.Layout.Backup.GetCursorFile(TargetId), new BackupCursorFile(h.Address.ChainId, Content, Reference(1)).GetContent());
-        }
 
         int calls = 0;
 
@@ -389,7 +382,8 @@ public sealed class BackupChainCheckTests
 
         h.Status.Failure.ShouldBeOfType<NotSupportedException>();
         calls.ShouldBe(0);
-        BackupPolicyTestSupport.TargetFiles(h.Layout).ShouldBe(files);
+        BackupPolicyTestSupport.TargetFiles(h.Layout).ShouldBe(hasCursor ? files : [TargetId + ".base"]);
+        h.Owner.BackupTargets.ReadGate().DestroyableThrough.ShouldBe(hasCursor ? Reference(1) : null);
     }
 
     [TestMethod]

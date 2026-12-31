@@ -239,10 +239,9 @@ public sealed class FileRepoBackupPolicyTests
         BackupEntries(owners.Layout).ShouldBe(["changes/", "changes/0000000001.changes", "changes/0000000002.changes", "policy", "seq", "targets/"]);
     }
 
-    // SEAM (the plan's 10.3, slice T4): the work on a target cannot make a base yet. Until it can, every run starts the base of a target that answers, seals a
-    // change set for it, and the pass fails with nothing written. After that only the first run does.
+    // The first run starts the base of a target that answers, and seals a change set for it although it has nothing to report. After that no run does.
     [TestMethod]
-    public async Task Run_UnderAPolicy_WhoseTargetAnswers_SealsForItsBase_WithNothingToReport_AndThePassFails()
+    public async Task Run_UnderAPolicy_WhoseTargetAnswers_SealsForItsBase_WithNothingToReport_AndOnlyOnce()
     {
         var owners = new RepoOwnerTestHarness();
         await using var repo = NewRepo(owners);
@@ -254,16 +253,17 @@ public sealed class FileRepoBackupPolicyTests
         for (int run = 1; run <= 2; run++)
         {
             var result = await repo.RunHousekeepingAsync(TestContext.CancellationToken);
-            (result.Outcome, result.SealedRun).ShouldBe((FileRepoRunOutcome.Completed, run));
+            (result.Outcome, result.SealedRun).ShouldBe((FileRepoRunOutcome.Completed, run is 1 ? 1 : null));
             changeSets.Last.ShouldBeEmpty();
 
-            var status = (await repo.WaitForTargetsAsync(cancellationToken: TestContext.CancellationToken)).ShouldHaveSingleItem();
-            (status.State, status.AppliedThroughRun).ShouldBe((BackupTargetState.Failed, null));
-            status.Failure.ShouldBeOfType<NotSupportedException>().Message.ShouldContain("no complete base");
+            // The wait returns once the target has the run, which is a moment before the work on it ends.
+            (await repo.WaitForTargetsAsync(cancellationToken: TestContext.CancellationToken)).ShouldHaveSingleItem().AppliedThroughRun.ShouldBe(1);
+            await RepoOwnerTestHarness.WaitUntilAsync(() => repo.Owner.BackupTargets.GetStatuses().Single().State is BackupTargetState.UpToDate);
         }
 
         changeSets.ShouldMakeOneRow();
-        BackupEntries(owners.Layout).ShouldBe(["changes/", "changes/0000000001.changes", "changes/0000000002.changes", "policy", "seq", "targets/"]);
+        BackupEntries(owners.Layout).ShouldContain("targets/local");
+        BackupEntries(owners.Layout).ShouldNotContain("targets/local.base");
     }
 
     [TestMethod]

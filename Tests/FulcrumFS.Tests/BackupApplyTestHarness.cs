@@ -7,7 +7,8 @@ namespace FulcrumFS;
 // yet, so the test writes what a run leaves: the change sets, the groups in the files directory and the retained directory, and the cursor.
 //
 // The base is what the groups were at the run 1, and the change sets follow it. The chain and what the repository knows of it can be put back to the base, so
-// that one history is applied again and again, with something going wrong in another place each time.
+// that one history is applied again and again, with something going wrong in another place each time. The tests of the base itself have the work make it (see
+// SealBase and ClearBase).
 internal sealed class BackupApplyTestHarness : IAsyncDisposable
 {
     public const string TargetId = "local";
@@ -50,6 +51,9 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
     public long MaxBatchBytes { get; set; } = 256L << 20;
 
     public TimeSpan? AccessWait { get; set; }
+
+    // Whether the work does not get to know that its pass was cancelled, as in the moment before the token says so.
+    public bool HasLateToken { get; set; }
 
     // On a fake target, or on one in a directory of its own.
     public static async Task<BackupApplyTestHarness> CreateAsync(bool isFileSystem = false)
@@ -154,6 +158,41 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
         return BackupCursorFile.Parse(File.ReadAllBytes(Layout.Backup.GetCursorFile(TargetId).PathExport)).File.ShouldNotBeNull();
     }
 
+    // --- A base that the work makes ---
+
+    // Writes the change set of the run 1, at which the base begins.
+    public void SealBase(params IEnumerable<ChangeSetLine> lines) => WriteChangeSet(new ChangeSetHeader(Reference(1), null, Times(1)), lines);
+
+    // Takes the target back to where it has no chain, or a base that has begun in the chain of the harness and got nowhere.
+    public void ClearBase(BackupTarget target, bool hasBegun)
+    {
+        Target = target;
+        Layout.Backup.GetCursorFile(TargetId).TryDelete();
+        Layout.Backup.GetBaseFile(TargetId).TryDelete();
+
+        if (hasBegun)
+            WriteBase();
+    }
+
+    // With the ID of the last write of chain.info that the base has begun, if there was one.
+    public void WriteBase(ChangeSetReference? run = null, BackupTargetContent content = BackupTargetContent.AllFiles, Guid? writeId = null)
+    {
+        var file = new BackupBaseFile(Address.ChainId, content, run ?? Reference(1)) { WriteId = writeId };
+        BackupKeyFile.Write(Layout.Backup.GetBaseFile(TargetId), file.GetContent());
+    }
+
+    public bool HasBase => Layout.Backup.GetBaseFile(TargetId).Exists;
+
+    public bool HasCursor => Layout.Backup.GetCursorFile(TargetId).Exists;
+
+    public BackupBaseFile ReadBase()
+    {
+        return BackupBaseFile.Parse(File.ReadAllBytes(Layout.Backup.GetBaseFile(TargetId).PathExport)).File.ShouldNotBeNull();
+    }
+
+    // Goes by the chain that the repository names from here on, which is the one that a pass has begun.
+    public void FollowChain() => Address = Address with { ChainId = HasCursor ? ReadCursor().ChainId : ReadBase().ChainId };
+
     // --- The chain ---
 
     // The target for what a test arranges in the chain, which no rule of the target stands in the way of.
@@ -217,10 +256,12 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
     }
 
     // Every object of the chain, as text.
-    public async Task<SortedDictionary<string, string>> ReadChainAsync()
+    public Task<SortedDictionary<string, string>> ReadChainAsync() => ReadChainAsync(Target, Address);
+
+    public static async Task<SortedDictionary<string, string>> ReadChainAsync(BackupTarget target, BackupChainAddress address)
     {
         var objects = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        await using var reader = await Target.OpenReaderAsync(Address, default);
+        await using var reader = await target.OpenReaderAsync(address, default);
 
         await foreach (var info in reader.ListAsync(string.Empty, default))
         {
@@ -299,7 +340,7 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
         if (_owner is not null)
             await _owner.DisposeAsync();
 
-        var work = new LateWork();
+        var work = new LateWork { HasLateToken = HasLateToken };
         var services = new FileRepoBackupServices(BackupTargetProvider.Create((_, _) => new(Target)), null);
         _owner = Repo.NewOwner(accessWait: AccessWait, backupServices: services, backupTargetWork: withDefaultWork ? null : work);
         work.Work = new BackupTargetWork(_owner, Repo.Time) { MaxBatchGroups = MaxBatchGroups, MaxBatchBytes = MaxBatchBytes };
@@ -320,23 +361,24 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
     }
 
     // Makes a run complete, or the newest one again as a run does that had nothing to seal, and waits until its pass has ended.
-    public async Task<BackupTargetStatus> PassAsync(long? run = null)
+    public async Task<BackupTargetStatus> PassAsync(long? run = null, bool startsBase = false)
     {
-        CompleteRun(run ?? _changeSets.Count + 1);
+        CompleteRun(run ?? _changeSets.Count + 1, startsBase);
         await WaitForTheEndAsync();
 
         return Status;
     }
 
-    // The limit only ends a test whose pass hangs. A pass flushes many files, each of which can take seconds on a disk that is busy.
     public async Task WaitForTheEndAsync()
     {
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-
-        while (Status.State is BackupTargetState.ApplyRunning)
+        try
         {
-            stopwatch.Elapsed.ShouldBeLessThan(TimeSpan.FromMinutes(5), "the pass did not end");
-            await Task.Delay(10);
+            await RepoOwnerTestHarness.WaitUntilAsync(
+                () => Status.State is not (BackupTargetState.ApplyRunning or BackupTargetState.BaseRunning), RepoOwnerTestHarness.LongTimeout);
+        }
+        catch (ShouldAssertException ex)
+        {
+            throw new ShouldAssertException($"The pass is still {Status.State}, with the cursor {(HasCursor ? ReadCursor().AsOf : null)}.", ex);
         }
     }
 
@@ -386,13 +428,15 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
     }
 
     // The work needs the owner that it is given to.
-    private sealed class LateWork : IBackupTargetWork
+    public sealed class LateWork : IBackupTargetWork
     {
         public BackupTargetWork Work { get; set; } = null!;
 
+        public bool HasLateToken { get; init; }
+
         public Task MakePassAsync(BackupTarget target, BackupTargetPass pass, CancellationToken cancellationToken)
         {
-            return Work.MakePassAsync(target, pass, cancellationToken);
+            return Work.MakePassAsync(target, pass, HasLateToken ? CancellationToken.None : cancellationToken);
         }
 
         public Task<long> GetHighestRunAsync(BackupTarget target, BackupTargetRequest request, CancellationToken cancellationToken)

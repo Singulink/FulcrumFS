@@ -4,8 +4,8 @@ using System.Runtime.CompilerServices;
 namespace FulcrumFS.Backup;
 
 /// <summary>
-/// The work on the targets of a repository: the check of a chain and the apply of change sets to it (see <see cref="BackupChainApply"/>), the highest run that a
-/// target holds, and the closing of a chain.
+/// The work on the targets of a repository: the base of a new chain, the check of a chain and the apply of change sets to it (see
+/// <see cref="BackupChainApply"/>), the highest run that a target holds, and the closing of a chain.
 /// </summary>
 internal sealed class BackupTargetWork : IBackupTargetWork
 {
@@ -39,30 +39,50 @@ internal sealed class BackupTargetWork : IBackupTargetWork
     /// <inheritdoc/>
     public async Task MakePassAsync(BackupTarget target, BackupTargetPass pass, CancellationToken cancellationToken)
     {
-        // SEAM (the plan's 10.12, slice X1): the apply to a chain that holds deleted files only. Until it is built the pass fails before the target is asked
-        // for anything, and the gate holds.
+        // Without a cursor the chain has no complete base. It is made first, and leaves the cursor at its run.
+        bool makesBase = pass.Position.Cursor is null;
+        var cursor = pass.Position.Cursor ?? await GetCursorOfBaseAsync(pass).ConfigureAwait(false);
+
+        // SEAM (the plan's 10.12, slice X1): the base of a chain that holds deleted files only, and the apply to it. Until they are built the pass fails before
+        // the target is asked for anything, and the gate holds. The base has begun all the same, so that no further run seals an empty change set for it.
         if (pass.Target.Content is not BackupTargetContent.AllFiles)
             throw new NotSupportedException($"This version of FulcrumFS cannot make backups to a target with the content '{pass.Target.Content}' yet.");
 
-        // SEAM (the plan's 10.3, slice T4): the base of a new chain, begun if pass.StartsBase is set and gone on with otherwise. It ends with the cursor at the
-        // run of the base, and what follows here then removes the base file and applies the change sets that were sealed while the base was made. Until it is
-        // built the pass fails before the target is asked for anything, and nothing is written, so a later version begins with a target that is as it was.
-        if (pass.Position.Cursor is not { } cursor)
-            throw new NotSupportedException("The backup target has no complete base, and this version of FulcrumFS cannot make one yet.");
-
+        // A chain whose base is not complete can have been made in part, or not at all, or have gone: it is made again under the same ID.
+        var mode = makesBase ? BackupChainOpenMode.CreateIfMissing : BackupChainOpenMode.Existing;
         BackupChainWriter writer;
 
         try
         {
-            writer = await target.OpenWriterAsync(new(pass.RepositoryId, cursor.ChainId), BackupChainOpenMode.Existing, cancellationToken).ConfigureAwait(false);
+            writer = await target.OpenWriterAsync(new(pass.RepositoryId, cursor.ChainId), mode, cancellationToken).ConfigureAwait(false);
         }
-        catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.NotFound)
+        catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.NotFound && !makesBase)
         {
             throw new BackupTargetStoppedException($"The chain '{cursor.ChainId}' is not on the target.", ex);
         }
 
         await using (writer.ConfigureAwait(false))
-            await new BackupChainApply(this, _owner, target, pass, writer, cursor, cancellationToken).RunAsync().ConfigureAwait(false);
+        {
+            var apply = new BackupChainApply(this, _owner, target, pass, writer, cursor, cancellationToken);
+
+            if (makesBase)
+                await apply.MakeBaseAsync().ConfigureAwait(false);
+
+            await apply.RunAsync().ConfigureAwait(false);
+        }
+    }
+
+    // The cursor that the target gets once its base is complete: that of the base that is under way, or of a new one, whose file is written here, before the
+    // target is asked for anything. So whatever fails on the target, a later pass goes on with the same chain and the same run, and no run has to seal again.
+    private static async ValueTask<BackupCursorFile> GetCursorOfBaseAsync(BackupTargetPass pass)
+    {
+        if (pass.Position.Base is not { } begun)
+        {
+            begun = new BackupBaseFile(Guid.NewGuid(), pass.Target.Content, pass.Through);
+            await pass.WriteBaseAsync(begun).ConfigureAwait(false);
+        }
+
+        return new BackupCursorFile(begun.ChainId, begun.Content, begun.Run);
     }
 
     /// <inheritdoc/>

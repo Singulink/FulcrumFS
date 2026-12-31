@@ -395,14 +395,17 @@ internal sealed class RepoOwnerTestHarness
         owner.IsLockHeld.ShouldBeFalse();
     }
 
+    // The same for what flushes many files one after another, such as a whole backup: on a machine whose disk is busy each flush can take a good part of a second.
+    public static readonly TimeSpan LongTimeout = TimeSpan.FromMinutes(5);
+
     // Waits, in real time, until something that another thread brings about has come about.
-    public static async Task WaitUntilAsync(Func<bool> condition)
+    public static async Task WaitUntilAsync(Func<bool> condition, TimeSpan? timeout = null)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
 
         while (!condition())
         {
-            stopwatch.Elapsed.ShouldBeLessThan(Timeout, "the condition was never met");
+            stopwatch.Elapsed.ShouldBeLessThan(timeout ?? Timeout, "the condition was never met");
             await Task.Delay(10);
         }
     }

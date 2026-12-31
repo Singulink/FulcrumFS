@@ -10,8 +10,8 @@ namespace FulcrumFS.Backup;
 /// <remarks>
 /// A form other than the one that is written is accepted if it can only mean one thing, as in the info file: an ID in any form of a GUID, words in any case.
 /// What a value has lost must not leave another value, so <b>a run has all of its ten digits, a time has its date and its zone, and a time span has its hours,
-/// minutes and seconds</b>, each with all of its digits. A number of bytes and a list of targets have no such form. The first is only in <c>chain.info</c>,
-/// which has a checksum, and the second is followed by keys that a file must have.
+/// minutes and seconds</b>, each with all of its digits. A number of bytes and a list have no such form. The first is only in <c>chain.info</c>, which has a
+/// checksum, and a list, of targets or of IDs, is followed by keys that a file must have.
 /// </remarks>
 internal static class BackupKeyValues
 {
@@ -66,6 +66,11 @@ internal static class BackupKeyValues
     public static string ToText(Guid id) => id.ToString("D");
 
     /// <summary>
+    /// Returns the text of a list of IDs, separated by commas.
+    /// </summary>
+    public static string ToText(IEnumerable<Guid> ids) => string.Join(ListSeparator, ids.Select(ToText));
+
+    /// <summary>
     /// Returns the text of a time span, such as <c>90.00:00:00</c> for 90 days and <c>00:05:00</c> for 5 minutes.
     /// </summary>
     public static string ToText(TimeSpan value) => value.ToString(TimeSpanFormat, CultureInfo.InvariantCulture);
@@ -114,6 +119,26 @@ internal static class BackupKeyValues
     /// Parses an ID in any form that the GUID parser reads, except the empty GUID.
     /// </summary>
     public static bool TryParseId(string s, out Guid id) => TryParseId(s.AsSpan(), out id);
+
+    /// <summary>
+    /// Parses a list of IDs separated by commas, with blanks around them trimmed, in the order of the list. There is at least one.
+    /// </summary>
+    public static bool TryParseIds(string s, out EquatableArray<Guid> ids)
+    {
+        var parsed = new List<Guid>();
+        ids = [];
+
+        foreach (string name in s.Split(ListSeparator, StringSplitOptions.TrimEntries))
+        {
+            if (!TryParseId(name, out var id))
+                return false;
+
+            parsed.Add(id);
+        }
+
+        ids = [.. parsed];
+        return true;
+    }
 
     /// <summary>
     /// Parses a flag, which has no other value than <see cref="FlagValue"/>, in any case.

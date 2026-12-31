@@ -367,6 +367,8 @@ public sealed class BackupFormatMutationTests
                 c => Get(BackupCursorFile.Parse(c), f => f.GetContent())),
             ("base", new BackupBaseFile(chain, BackupTargetContent.AllFiles, BackupTestSupport.Reference).GetContent(),
                 c => Get(BackupBaseFile.Parse(c), f => f.GetContent())),
+            ("begun base", new BackupBaseFile(chain, BackupTargetContent.AllFiles, BackupTestSupport.Reference) { WriteId = chain, PreviousWriteIds = [chain, chain] }.GetContent(),
+                c => Get(BackupBaseFile.Parse(c), f => f.GetContent())),
             ("chain.info", _chainInfo.GetContent(chain), c => Get(BackupChainInfoFile.Parse(c), f => f.GetContent(f.WriteId))),
 
             // The checksum is made to fit, so that only the rules for the lines are left. What was cut off is not missed then unless it is required.
