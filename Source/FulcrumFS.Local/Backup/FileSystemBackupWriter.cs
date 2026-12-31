@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using System.Text;
 
 namespace FulcrumFS.Backup;
 
@@ -18,6 +19,9 @@ namespace FulcrumFS.Backup;
 /// <b>A commit</b> makes such a flush first, tests its condition, writes and flushes the object under <c>temp/</c>, renames it into place and flushes the
 /// directory. <b>A deletion</b> is made at once, and the next flush makes it durable.</para>
 /// <para>
+/// <b>A replacement</b> is announced to whoever reads: from before the rename until the end of the call the key is named in a file under <c>temp/</c>, since
+/// the file of the key can look as if it was missing meanwhile (see <see cref="FileSystemBackupChain"/>).</para>
+/// <para>
 /// <b>On Windows a directory cannot be flushed.</b> There each flush ends with one of the lock file, which writes the log of the volume (see
 /// <see cref="FileSystemBackupLease.FlushVolumeLog"/>).</para>
 /// <para>
@@ -30,7 +34,6 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
 {
     private const int CopyBufferSize = 128 * 1024;
     private const int MaxOpenAttempts = 5;
-    private const int MaxDeniedAttempts = 3;
 
     private readonly FileSystemBackupChain _chain;
     private readonly FileSystemBackupLease _lease;
@@ -45,6 +48,9 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
 
     // The directories with changes that are not durable yet. Used with the gate only.
     private readonly HashSet<IAbsoluteDirectoryPath> _changedDirectories = [];
+
+    // The file that names the keys whose files the call is replacing, if there are any. Used with the gate only.
+    private FileStream? _replacing;
 
     // Guards what follows.
     private readonly Lock _sync = new();
@@ -388,6 +394,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
                 }
                 finally
                 {
+                    EndReplacements();
                     _gate.Release();
                 }
             },
@@ -641,13 +648,12 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         }
 
         var written = await WriteTempFileAsync(content, keepsChecksum: false, isCommit: true, cancellationToken).ConfigureAwait(false);
-        var file = _chain.GetFile(key);
         bool isMoved = false;
 
         try
         {
             ThrowIfLeaseIsLost();
-            isMoved = await TryMoveAsync(written.File, file, condition.Kind is not BackupConditionKind.MustNotExist, cancellationToken).ConfigureAwait(false);
+            isMoved = await TryMoveAsync(written.File, key, condition.Kind is not BackupConditionKind.MustNotExist, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -676,10 +682,10 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
 
         if (!put.IsPlaced)
         {
-            if (!await TryMoveAsync(put.File, file, overwrite: false, cancellationToken).ConfigureAwait(false))
+            if (!await TryMoveAsync(put.File, key, overwrite: false, cancellationToken).ConfigureAwait(false))
             {
                 await DeleteMarkersAsync(key, cancellationToken).ConfigureAwait(false);
-                await TryMoveAsync(put.File, file, overwrite: true, cancellationToken).ConfigureAwait(false);
+                await TryMoveAsync(put.File, key, overwrite: true, cancellationToken).ConfigureAwait(false);
             }
 
             put.IsPlaced = true;
@@ -704,19 +710,25 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         }
     }
 
-    // Moves a file into place, trying again for the access wait while something is in the way. Returns false if a file is there that is not to be replaced.
-    private async Task<bool> TryMoveAsync(IAbsoluteFilePath source, IAbsoluteFilePath file, bool overwrite, CancellationToken cancellationToken)
+    // Moves a file into the place of a key, trying again for the access wait while something is in the way. Returns false if a file is there that is not to be
+    // replaced.
+    private async Task<bool> TryMoveAsync(IAbsoluteFilePath source, string key, bool overwrite, CancellationToken cancellationToken)
     {
+        var file = _chain.GetFile(key);
         var retry = new FileSystemBackupRetry(_chain.AccessWait);
         bool hasCreatedDirectory = false;
-        int deniedCount = 0;
+        bool isAnnounced = !overwrite;
 
         while (true)
         {
-            bool isInUse;
-
             try
             {
+                if (!isAnnounced)
+                {
+                    AnnounceReplacement(key);
+                    isAnnounced = true;
+                }
+
                 var result = source.TryMoveToExclusive(file, overwrite);
 
                 switch (result.Status)
@@ -738,30 +750,34 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
                             BackupTargetErrorKind.Unsupported,
                             $"The directory '{file.ParentDirectory.PathDisplay}' is on another volume than its backup chain.");
 
-                    case FileMoveStatus.SourceInUse or FileMoveStatus.DestinationDeletePending:
-                        isInUse = true;
+                    case FileMoveStatus.SourceInUse or FileMoveStatus.DestinationDeletePending when retry.CanRetry():
                         break;
+
+                    case FileMoveStatus.SourceInUse or FileMoveStatus.DestinationDeletePending:
+                        throw GetInUseException(file);
 
                     default:
                         result.ThrowIfFailed();
                         throw new InvalidOperationException($"The move ended with the status {result.Status}.");
                 }
             }
-            catch (UnauthorizedIOAccessException ex) when (OperatingSystem.IsWindows())
+            catch (UnauthorizedIOAccessException) when (OperatingSystem.IsWindows() && retry.CanRetry())
             {
-                // Windows also denies access if somebody holds the file open that is to be replaced, or has just closed it.
-                isInUse = IsHeldOpen(file);
-
-                if (!isInUse && ++deniedCount >= MaxDeniedAttempts)
-                    throw GetException(ex);
+                // Windows also denies access if somebody holds the file open that is to be replaced. Whoever did can have closed it by now, so this cannot be
+                // told from access that is really denied, unless it goes on.
+            }
+            catch (UnauthorizedIOAccessException) when (OperatingSystem.IsWindows() && IsHeldOpen(file))
+            {
+                throw GetInUseException(file);
+            }
+            catch (Exception ex) when (FileSystemBackupErrors.IsInUse(ex) && retry.CanRetry())
+            {
+                // Somebody still reads the file in which an earlier call has named its keys.
             }
             catch (Exception ex) when (FileSystemBackupErrors.IsFileSystemError(ex))
             {
                 throw GetException(ex);
             }
-
-            if (isInUse && !retry.CanRetry())
-                throw GetInUseException(file);
 
             await FileSystemBackupRetry.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -770,6 +786,26 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         {
             return FileSystemBackupErrors.Create($"The file '{file.PathDisplay}' of the backup chain could not be put in its place.", ex);
         }
+    }
+
+    // Names a key whose file is about to be replaced, for whoever finds it missing meanwhile. It stays named until the call that has the gate ends, and not
+    // only until the rename has ended, so that a listing that has just missed the file still finds the key.
+    private void AnnounceReplacement(string key)
+    {
+        _replacing ??= _chain.ReplacingFile.OpenStream(FileMode.Create, FileAccess.Write, FileShare.Read | FileShare.Delete, bufferSize: 0);
+        _replacing.Write(Encoding.UTF8.GetBytes(key + "\n"));
+    }
+
+    private void EndReplacements()
+    {
+        if (_replacing is null)
+            return;
+
+        _replacing.Dispose();
+        _replacing = null;
+
+        if (!_isAbandoned)
+            DeleteTempFile(_chain.ReplacingFile);
     }
 
     private static bool IsHeldOpen(IAbsoluteFilePath file)

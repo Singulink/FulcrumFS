@@ -26,4 +26,9 @@ internal struct FileSystemBackupRetry(TimeSpan wait)
     /// Waits for as long as there is between two attempts.
     /// </summary>
     public static Task WaitAsync(CancellationToken cancellationToken) => Task.Delay(_delay, cancellationToken);
+
+    /// <summary>
+    /// Waits for as long as there is between two attempts, in a call that has no other way.
+    /// </summary>
+    public static void Wait() => Thread.Sleep(_delay);
 }

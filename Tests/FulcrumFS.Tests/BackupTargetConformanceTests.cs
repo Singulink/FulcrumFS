@@ -980,6 +980,98 @@ public abstract class BackupTargetConformanceTests
         }
     }
 
+    [TestMethod]
+    public async Task Replacement_NeverMakesAKeyOrAChainLookMissing_AndIsReadWhole()
+    {
+        const int Count = 50;
+
+        await using var host = await CreateHostAsync();
+        var target = host.GetTarget();
+        var chain = NewChain();
+        string key = NewVariantKey();
+        string planKey = BackupChainLayout.GetPlanKey(1);
+        string[] allKeys = Sorted(key, planKey, BackupChainLayout.ChainInfoFileKey);
+
+        await using var writer = await CreateChainAsync(target, chain);
+        await writer.PutAsync(key, Content(GetContent(1)), Token);
+        await writer.CommitAsync(planKey, Content(GetContent(1)), BackupCondition.MustNotExist, Token);
+
+        var replacing = Task.Run(async () =>
+        {
+            for (int length = 2; length <= Count; length++)
+            {
+                await RepeatAsync(async () => await writer.PutAsync(key, Content(GetContent(length)), Token));
+                await RepeatAsync(async () => await writer.FlushAsync(Token));
+                await RepeatAsync(async () => await writer.CommitAsync(planKey, Content(GetContent(length)), BackupCondition.None, Token));
+                await RepeatAsync(async () => await writer.CommitAsync(BackupChainLayout.ChainInfoFileKey, ChainInfo(chain), BackupCondition.None, Token));
+            }
+        });
+
+        // Whoever reads holds no lease.
+        var reading = Enumerable.Range(0, 3).Select(_ => Task.Run(async () =>
+        {
+            await using var reader = await target.OpenReaderAsync(chain, Token);
+
+            while (!replacing.IsCompleted)
+            {
+                foreach (string replaced in (string[])[key, planKey])
+                {
+                    await using (var stream = await reader.OpenReadAsync(replaced, 0, Token))
+                    {
+                        ShouldBeOneContent(stream.Info);
+                        (await ReadToEndAsync(stream)).ShouldBe(GetContent((int)stream.Info.Length));
+                    }
+
+                    ShouldBeOneContent((await reader.TryGetInfoAsync(replaced, Token)).ShouldNotBeNull());
+                }
+
+                (await reader.TryGetInfoAsync(BackupChainLayout.ChainInfoFileKey, Token)).ShouldNotBeNull();
+                var infos = new List<BackupObjectInfo>();
+
+                await foreach (var info in reader.ListAsync(string.Empty, Token))
+                    infos.Add(info);
+
+                infos.Select(i => i.Key).ShouldBe(allKeys);
+
+                foreach (var info in infos.Where(i => i.Key is not BackupChainLayout.ChainInfoFileKey))
+                    ShouldBeOneContent(info);
+
+                (await ListChainsAsync(target, chain.RepositoryId)).ShouldBe([chain]);
+                await Task.Delay(1, Token);
+            }
+        }));
+
+        await Task.WhenAll([replacing, .. reading]);
+        (await ReadAsync(writer, key)).ShouldBe(GetContent(Count));
+
+        // The length says which content it is.
+        static byte[] GetContent(int length) => [.. Enumerable.Repeat((byte)length, length)];
+
+        static void ShouldBeOneContent(BackupObjectInfo info)
+        {
+            info.Length.ShouldBeInRange(1, Count);
+
+            if (info.Crc32C is { } checksum)
+                checksum.ShouldBe(Crc32C.Compute(GetContent((int)info.Length)));
+        }
+
+        // A target on which an open file stands in the way of its replacement can give up after a time.
+        static async Task RepeatAsync(Func<Task> call)
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    await call();
+                    return;
+                }
+                catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.Unreachable && attempt < 20)
+                {
+                }
+            }
+        }
+    }
+
     // --- Keys ---
 
     [TestMethod]

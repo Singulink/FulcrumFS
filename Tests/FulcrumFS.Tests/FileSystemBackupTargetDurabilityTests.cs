@@ -69,6 +69,31 @@ public sealed class FileSystemBackupTargetDurabilityTests
     }
 
     [TestMethod]
+    public async Task Replacement_IsAnnouncedUntilItIsDurable()
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        await using var writer = await chain.CreateAsync();
+        string key = chain.GroupKey + "a.jpg";
+        var replacing = chain.GetFile("temp/replacing");
+
+        string GetState() => replacing.Exists ? ReadText(replacing) : string.Empty;
+
+        // What is new cannot be missed.
+        await writer.PutAsync(key, Content("before"), default);
+        (await ObserveCallAsync(chain, () => writer.FlushAsync(default), GetState)).ShouldAllBe(f => f.State == string.Empty);
+
+        await writer.PutAsync(key, Content("after"), default);
+        await writer.PutAsync(chain.GroupKey + "b.jpg", Content("new"), default);
+        (await ObserveCallAsync(chain, () => writer.FlushAsync(default), GetState)).ShouldAllBe(f => f.State == key + "\n");
+        replacing.Exists.ShouldBeFalse();
+
+        var flushes = await ObserveCallAsync(
+            chain, async () => await writer.CommitAsync("chain.info", chain.NewChainInfo(), BackupCondition.None, default), GetState);
+        flushes[^1].State.ShouldBe("chain.info\n");
+        replacing.Exists.ShouldBeFalse();
+    }
+
+    [TestMethod]
     public async Task Commit_ComesAfterEverythingBeforeIt_AndIsDurableWhenItReturns()
     {
         await using var chain = new FileSystemBackupTestChain();

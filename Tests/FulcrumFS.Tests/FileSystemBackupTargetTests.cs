@@ -458,6 +458,115 @@ public sealed class FileSystemBackupTargetTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Replacement_ThatIsDenied_IsTriedAgain_AndIsAnErrorOnlyIfItGoesOn(bool endsInTime)
+    {
+        RepoOwnerTestHarness.RequireWindows("A file that is read-only cannot be replaced");
+
+        await using var chain = new FileSystemBackupTestChain(accessWait: endsInTime ? TimeSpan.FromSeconds(30) : TimeSpan.FromMilliseconds(200));
+        await using var writer = await chain.CreateAsync();
+        string key = chain.NewVariantKey();
+        await PutAsync(writer, (key, "before"));
+
+        // Access is denied as it is for a file that is open, and whoever looks for somebody that holds it open finds nobody.
+        chain.GetFile(key).IsReadOnly = true;
+        await writer.PutAsync(key, Content("after"), default);
+        var flush = writer.FlushAsync(default).AsTask();
+
+        if (endsInTime)
+        {
+            await Task.Delay(500);
+            flush.IsCompleted.ShouldBeFalse();
+            chain.GetFile(key).IsReadOnly = false;
+            await flush;
+        }
+        else
+        {
+            await ShouldFailAsync(BackupTargetErrorKind.AccessDenied, () => flush);
+            (await ReadAsync(writer, key)).ShouldBe("before");
+            chain.GetFile(key).IsReadOnly = false;
+            await writer.FlushAsync(default);
+        }
+
+        (await ReadAsync(writer, key)).ShouldBe("after");
+        chain.TempFiles.ShouldBeEmpty();
+    }
+
+    // Windows takes a name away for a moment while its file is replaced. That moment is held here: the file is away, and its key is named where a writer names
+    // what it replaces.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Reading_OfAFileThatIsAwayWhileItIsReplaced_WaitsForIt(bool hasChecksums)
+    {
+        await using var chain = new FileSystemBackupTestChain(
+            hasChecksums ? BackupChecksum.Crc32C : BackupChecksum.None, accessWait: TimeSpan.FromSeconds(30));
+        string key = chain.GroupKey + "a.jpg";
+        string otherKey = chain.GroupKey + "b.jpg";
+
+        await using var writer = await chain.CreateAsync();
+        await PutAsync(writer, (key, "text"), (otherKey, "other"));
+
+        await using var reader = await chain.OpenReaderAsync();
+        var files = ((string[])[key, "chain.info"]).Select(chain.GetFile).ToArray();
+        var replacing = chain.GetFile("temp/replacing");
+        await File.WriteAllTextAsync(replacing.PathExport, $"{key}\nchain.info\n");
+
+        foreach (var file in files)
+            file.MoveTo(GetPlaceAway(file));
+
+        // What is not being replaced is read at once, and is missing at once.
+        (await ReadAsync(reader, otherKey)).ShouldBe("other");
+        (await reader.TryGetInfoAsync(chain.GroupKey + "c.jpg", default)).ShouldBeNull();
+        await ShouldFailAsync(BackupTargetErrorKind.NotFound, () => ReadAsync(reader, chain.GroupKey + "c.jpg"));
+
+        var read = Task.Run(() => ReadAsync(reader, key));
+        var info = Task.Run(async () => await reader.TryGetInfoAsync(key, default));
+        var chainInfo = Task.Run(async () => await reader.TryGetInfoAsync("chain.info", default));
+        var list = Task.Run(() => ListAsync(reader));
+        var listOfGroup = Task.Run(() => ListAsync(reader, chain.GroupKey));
+        var listOfChains = Task.Run(() => ListChainsAsync(chain.Target));
+        var open = Task.Run(() => ShouldFailAsync(BackupTargetErrorKind.LeaseHeld, () => chain.OpenWriterAsync()));
+
+        await Task.Delay(300);
+
+        foreach (var task in (Task[])[read, info, chainInfo, list, listOfGroup, listOfChains, open])
+            task.IsCompleted.ShouldBeFalse();
+
+        foreach (var file in files)
+            GetPlaceAway(file).MoveTo(file);
+
+        (await read).ShouldBe("text");
+        (await info).ShouldNotBeNull().Length.ShouldBe(4);
+        (await chainInfo).ShouldNotBeNull().Tag.ShouldNotBeNull();
+        (await list).ShouldBe(["chain.info", key, otherKey]);
+        (await listOfGroup).ShouldBe([key, otherKey]);
+        (await listOfChains).ShouldBe([chain.Address]);
+        await open;
+
+        IAbsoluteFilePath GetPlaceAway(IAbsoluteFilePath file) => chain.Host.Directory.CombineFile(file.Name + ".away");
+    }
+
+    [TestMethod]
+    public async Task Reading_OfAKeyThatAnInterruptedWriterWasReplacing_EndsAfterTheAccessWait()
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        string key = chain.NewVariantKey();
+        await (await chain.CreateAsync()).DisposeAsync();
+        await File.WriteAllTextAsync(chain.GetFile("temp/replacing").PathExport, $"{key}\n{key[..^1]}");
+
+        await using var reader = await chain.OpenReaderAsync();
+        (await reader.TryGetInfoAsync(key, default)).ShouldBeNull();
+        await ShouldFailAsync(BackupTargetErrorKind.NotFound, () => ReadAsync(reader, key));
+        (await ListAsync(reader)).ShouldBe(["chain.info"]);
+
+        // The next writer clears it.
+        await using var writer = await chain.OpenWriterAsync();
+        chain.TempFiles.ShouldBeEmpty();
+    }
+
+    [TestMethod]
     public async Task Deletion_OfAFileThatAReaderHoldsOpen_TakesTheNameAwayAtOnce()
     {
         await using var chain = new FileSystemBackupTestChain();

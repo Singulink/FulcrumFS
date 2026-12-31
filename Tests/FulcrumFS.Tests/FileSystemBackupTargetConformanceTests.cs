@@ -29,8 +29,8 @@ internal sealed class FileSystemBackupTargetTestHost : BackupTargetTestHost
 
     public IAbsoluteDirectoryPath Directory { get; }
 
-    // A short wait for a file that a test itself holds open.
-    public TimeSpan AccessWait { get; init; } = TimeSpan.FromMilliseconds(200);
+    // A short wait for a file that a test itself holds open, with time for a replacement to find a moment in which none of several readers has the file open.
+    public TimeSpan AccessWait { get; init; } = TimeSpan.FromSeconds(2);
 
     // The size of the buffer that content is copied with.
     public override int PartLength => 128 * 1024;
