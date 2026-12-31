@@ -487,11 +487,23 @@ public sealed class RepoHousekeepingReportModelTests
                     if (files.Count is 0)
                         return null;
 
-                    Log("obstacleGroup");
-
                     // Not moved meanwhile: the access could not be given back at the place that it was taken from.
                     var id = files[_random.Next(files.Count)].Id;
-                    return new Both(_h.HoldGroup(id), JournalTestSupport.DenyAccess(_h.Layout.GetGroupDirectory(id)));
+                    var hold = _h.HoldGroup(id);
+
+                    try
+                    {
+                        var denial = JournalTestSupport.DenyAccess(_h.Layout.GetGroupDirectory(id));
+                        Log("obstacleGroup");
+
+                        return new Both(hold, denial);
+                    }
+                    catch (AssertInconclusiveException)
+                    {
+                        // A process that the denial does not hold for goes without this obstacle, and has the others.
+                        hold.Dispose();
+                        return null;
+                    }
 
                 default:
                     return null;

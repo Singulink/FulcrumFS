@@ -530,6 +530,7 @@ public sealed class RestoreModelReviewTests
 
     // 60 manifests of 30,000 lines each. What is held is a buffer for each open manifest, and nothing for each line.
     [TestMethod]
+    [DoNotParallelize] // What it measures is the memory of the process, and so that of a test beside it too.
     public async Task Memory_DoesNotGrowWithTheLines()
     {
         const int Manifests = 60;
