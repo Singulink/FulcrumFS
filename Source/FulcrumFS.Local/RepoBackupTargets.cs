@@ -28,6 +28,10 @@ namespace FulcrumFS;
 /// inside such a call would wait for itself, and is refused (<see cref="IsInsideTargetCall"/>). A dispose, an operation, a run and a change of the policy that are
 /// made from there are not: none of them waits for a pass.</para>
 /// <para>
+/// <b>A target that is given up,</b> by its removal, a new chain or a detach (the plan's 9.1), goes through <see cref="CloseForAsync"/>: its pass is cancelled
+/// and nothing of it writes in the repository any more. The chain gets no more backups and is closed where that can be done
+/// (<see cref="CloseChainsAsync"/>), which waits for a cancelled pass to return first, since such a pass can still be creating the chain.</para>
+/// <para>
 /// <b>The reclaim</b> is made beside the passes. It looks at the chain of each target between two passes for that target, so the next one waits for that look to
 /// return, as for a pass that was cancelled. The end of a session and a change of the policy cancel it, and wait for no more than what it has inside the gate.
 /// </para>
@@ -99,7 +103,7 @@ internal sealed partial class RepoBackupTargets
     /// Gets a value indicating whether a run should make its step 8 although it has consumed nothing: a target is behind, its base is under way, its last pass
     /// did not succeed, it may lack the values of the policy, or a chain is left to be closed, which stays a reason for as long as it cannot be; or every target
     /// has something that is still to be reclaimed. A target that has no chain is not a reason: a run that starts its base seals (see
-    /// <see cref="AskHighestRunsAsync"/>).
+    /// <see cref="AskHighestRunsAsync"/>). Without a policy only the chains that are left to be closed are one, as a detach leaves them.
     /// </summary>
     public bool IsWorkDue
     {
@@ -310,7 +314,8 @@ internal sealed partial class RepoBackupTargets
 
     /// <summary>
     /// Cancels the passes of the targets that a change of the policy takes away, closes the gate to them, and waits for what is inside, so that no cursor and no
-    /// base file is written for them once their files are removed. A new chain for a target and a detach are to do the same (the plan's 9.1).
+    /// base file is written for them once their files are removed. A new chain for a target does the same for that target, and a detach for all of them (the
+    /// plan's 9.1).
     /// </summary>
     /// <param name="targetIds">The IDs of the targets. For none this does nothing.</param>
     /// <param name="cancellationToken">A token that ends the wait.</param>
@@ -360,6 +365,32 @@ internal sealed partial class RepoBackupTargets
         {
             closing.Dispose();
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Goes by a target that has no chain any more, once its files are gone and while the gate is closed to it (see <see cref="CloseForAsync"/>). How the last
+    /// work on it ended is forgotten, and a pass of the chain before that has not returned yet says nothing about the target any more. The next run starts the
+    /// base of its new chain.
+    /// </summary>
+    public void StartNewChain(string targetId)
+    {
+        lock (_sync)
+        {
+            _workers.Find(w => w.Target.Id == targetId)?.ForgetChain();
+            NotifyLocked();
+        }
+    }
+
+    /// <summary>
+    /// Goes by how far a target is, as it was read again while the gate was closed to it, after its files could not all be removed.
+    /// </summary>
+    public void ReloadPosition(string targetId, BackupTargetPosition position)
+    {
+        lock (_sync)
+        {
+            _workers.Find(w => w.Target.Id == targetId)?.Load(position);
+            NotifyLocked();
         }
     }
 
@@ -415,7 +446,10 @@ internal sealed partial class RepoBackupTargets
 
             _completed = newest;
             _workStarts++;
-            _newestSealed = Math.Max(_newestSealed, newest.Run);
+
+            // The run knows the last one: it has read the repository, or this session has sealed it. What a session start took from a name alone can have been a
+            // file that the repository did not write and that is gone since, and must not keep every target behind.
+            _newestSealed = newest.Run;
 
             bool startsPass = false;
 
@@ -442,12 +476,7 @@ internal sealed partial class RepoBackupTargets
             if (!startsPass)
                 TryStartReclaimLocked();
 
-            if (_chainsToClose.Exists(c => c.Attempt is null))
-            {
-                var session = _session!;
-                _ = RunDetachedAsync(() => CloseChainsOfRunAsync(session));
-            }
-
+            StartClosingLocked();
             NotifyLocked();
         }
     }
@@ -753,6 +782,9 @@ internal sealed partial class RepoBackupTargets
         // Whether the target gets no base because of the number that it answered to the last question.
         public bool IsNumberRefused { get; set; }
 
+        // The chains of the repository that were open on the target when it was asked before its base.
+        public IReadOnlyList<BackupChainInfo> OtherOpenChains { get; set; } = [];
+
         // A stop stands until a pass has completed that began after it was noted: a failure to reach the target says nothing about its chain, and a pass that
         // was under way may have looked at the chain before.
         public bool IsStopped => LastEnd is PassEnd.Stopped;
@@ -788,6 +820,19 @@ internal sealed partial class RepoBackupTargets
 
             if (position.Problem is { } problem)
                 End(problem is IOException ? PassEnd.Failed : PassEnd.Stopped, problem);
+        }
+
+        // The target has given its chain up. Whatever is still under way for that chain, or was cancelled with it, is not the new one's.
+        public void ForgetChain()
+        {
+            if (Slot.Pass is { } pass)
+                pass.IsOfFormerChain = true;
+
+            (LastEnd, Failure, _stoppedDuring) = (PassEnd.None, null, null);
+            IsPassPending = false;
+            OtherOpenChains = [];
+
+            Load(BackupTargetPosition.None);
         }
 
         // Notes how a pass, which is given if it is one, a question or a check has ended.

@@ -24,6 +24,7 @@ public sealed class BackupTargetWorkTests
         (await AskAsync()).ShouldBe(0);
 
         await h.MakeBaseAsync();
+        Guid[] openChains = [];
         (await AskAsync()).ShouldBe(1);
 
         // A manifest that is one run ahead, and one that a trim has removed.
@@ -37,20 +38,30 @@ public sealed class BackupTargetWorkTests
         await h.CommitAsync(BackupChainLayout.GetPlanKey(20), RestoreTestHarness.Write(header, [], isPlan: true));
         await AddChainAsync(new(Guid.NewGuid(), Guid.NewGuid()), 30, isClosed: false);
         (await AskAsync()).ShouldBe(12);
+        openChains.ShouldBe([h.Address.ChainId]);
 
         // Another chain of the repository does, also one that is closed.
         await AddChainAsync(new(h.Address.RepositoryId, Guid.NewGuid()), 15, isClosed: true);
         (await AskAsync()).ShouldBe(15);
+        openChains.ShouldBe([h.Address.ChainId]);
+        var open = new BackupChainAddress(h.Address.RepositoryId, Guid.NewGuid());
+        await AddChainAsync(open, 14, isClosed: false);
+        (await AskAsync()).ShouldBe(15);
+        openChains.ShouldBe([h.Address.ChainId, open.ChainId], ignoreOrder: true);
 
         // A chain whose chain.info cannot be read holds up no new chain.
         await h.CommitAsync(BackupChainLayout.ChainInfoFileKey, "something"u8.ToArray());
         await h.CommitAsync(BackupChainLayout.GetManifestKey(16), RestoreTestHarness.Write(header, []));
         (await AskAsync()).ShouldBe(16);
+        openChains.ShouldBe([open.ChainId]);
 
-        Task<long> AskAsync()
+        async Task<long> AskAsync()
         {
-            var work = new BackupTargetWork(h.Owner, h.Repo.Time);
-            return work.GetHighestRunAsync(h.Target, new BackupTargetRequest(TargetId, h.Address.RepositoryId), TestContext.CancellationToken);
+            var request = new BackupTargetRequest(TargetId, h.Address.RepositoryId);
+            var holdings = await new BackupTargetWork(h.Owner, h.Repo.Time).GetHoldingsAsync(h.Target, request, TestContext.CancellationToken);
+            openChains = [.. holdings.OpenChains.Select(c => c.ChainId)];
+
+            return holdings.HighestRun;
         }
 
         async Task AddChainAsync(BackupChainAddress address, long run, bool isClosed)
@@ -86,7 +97,8 @@ public sealed class BackupTargetWorkTests
         };
 
         var request = new BackupTargetRequest(TargetId, h.Address.RepositoryId);
-        (await new BackupTargetWork(h.Owner, h.Repo.Time).GetHighestRunAsync(h.Target, request, TestContext.CancellationToken)).ShouldBe(0);
+        var holdings = await new BackupTargetWork(h.Owner, h.Repo.Time).GetHoldingsAsync(h.Target, request, TestContext.CancellationToken);
+        (holdings.HighestRun, holdings.OpenChains.Count).ShouldBe((0, 0));
         h.Fake.Calling.ShouldBeNull();
     }
 

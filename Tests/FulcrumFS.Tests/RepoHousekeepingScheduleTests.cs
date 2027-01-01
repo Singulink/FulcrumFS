@@ -1221,6 +1221,42 @@ public sealed class RepoHousekeepingScheduleTests
         f.Results[^1].NextRunDue.ShouldBe(f.Time.UtcNow + TimeSpan.FromDays(1));
     }
 
+    // Without a policy there is no daily run, and nothing else that is due. A chain that the detach could not close brings one until it is closed, and so does a detach
+    // that is not finished.
+    [TestMethod]
+    public async Task Detach_ThatIsInterrupted_OrLeavesAChainOpen_BringsARun_UntilNothingIsLeftOfIt()
+    {
+        var work = new ScriptedBackupTargetWork();
+        await using var f = await Fixture.OpenUnderPolicyAsync(work: work);
+        await f.AdvanceAsync(Settling);
+        await f.WaitUntilTargetHasEverythingAsync();
+
+        work.Closing = (_, _) => throw new IOException("The target is away.");
+        PolicyCallTestSupport.InterruptAt(f.Owner, RepoOwnerStep.DetachInputDeleted);
+        await Should.ThrowAsync<PolicyCallTestSupport.InterruptedException>(() => f.Owner.RemoveBackupPolicyAsync(CancellationToken.None));
+        f.Owner.IsDetaching.ShouldBeTrue();
+        f.Run.NextRunDue.ShouldNotBeNull().ShouldBeLessThan(f.Time.UtcNow + (2 * Interval));
+
+        // One that fails is followed by another, as every run that fails.
+        PolicyCallTestSupport.InterruptAt(f.Owner, RepoOwnerStep.DetachCut);
+        await f.AdvanceToNextRunAsync();
+        (f.Results[^1].Outcome, f.Owner.IsDetaching).ShouldBe((FileRepoRunOutcome.Failed, true));
+        ShouldBeSpread(f.Results[^1].NextRunDue, f.Time.UtcNow, Interval);
+
+        await f.AdvanceToNextRunAsync();
+        (f.Results[^1].Outcome, f.Results[^1].HasBackupPolicy, f.Owner.IsDetaching).ShouldBe((FileRepoRunOutcome.Completed, false, false));
+        await RepoOwnerTestHarness.WaitUntilAsync(() => f.Owner.BackupTargets.GetChainsToClose() is [{ Failure: not null }]);
+        ShouldBeSpread(f.Results[^1].NextRunDue, f.Time.UtcNow, Interval);
+
+        work.Closing = (_, _) => Task.CompletedTask;
+        await f.AdvanceToNextRunAsync();
+        await RepoOwnerTestHarness.WaitUntilAsync(() => f.Owner.BackupTargets.GetChainsToClose().Count is 0);
+
+        // The run had only begun to close it.
+        await f.AdvanceToNextRunAsync();
+        f.Results[^1].NextRunDue.ShouldBeNull();
+    }
+
     // Nothing but a change on the target ends that, so it brings no run by itself.
     [TestMethod]
     public async Task Run_WhoseTargetIsRefusedForItsNumber_IsFollowedByOneADayLater()

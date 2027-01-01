@@ -7,14 +7,14 @@ namespace FulcrumFS;
 /// </content>
 public sealed partial class FileRepo
 {
-    // SEAM (the plan's 9.1 and 7.8, phase 3): RemoveBackupPolicyAsync and StartNewBackupChainAsync go here.
-
     /// <summary>
     /// Gets the backup policy that is attached to the repository, or <see langword="null"/> if it has none.
     /// </summary>
     /// <remarks>
     /// The policy belongs to the repository and not to the instance. This is the one that the instance read when it last opened the repository, or that a call
-    /// of <see cref="SetBackupPolicyAsync"/> has set since.
+    /// of <see cref="SetBackupPolicyAsync"/> has set since. A policy whose removal has begun (see <see cref="RemoveBackupPolicyAsync"/>) is not returned any more, also
+    /// if the removal was interrupted and is still to be finished. <see langword="null"/> does not tell the two apart. <see cref="RemoveBackupPolicyAsync"/> does: it
+    /// finishes such a removal, and returns with <see cref="BackupPolicyChangeResult.Changed"/> set to <see langword="false"/> if there was nothing left to finish.
     /// </remarks>
     /// <exception cref="InvalidOperationException">The repository has not been opened yet: no open has returned and no operation has run. Or the instance is
     /// read-only.</exception>
@@ -40,14 +40,18 @@ public sealed partial class FileRepo
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Such a chain is one of a target that the policy no longer names, or names with other content. The instance tries to close it, and tries again at each
-    /// later housekeeping run for as long as it cannot: the target cannot be reached, the target provider does not know it, or something else is working on the
-    /// chain. A chain that stays open can be restored from, but its backups never expire, so it takes up its space for good.</para>
+    /// Such a chain is one of a target that the policy no longer names, or names with other content, or for which a new chain was started; or one of a policy that was
+    /// removed. The instance tries to close it, and tries again at each later housekeeping run for as long as it cannot: the target cannot be reached, the target
+    /// provider does not know it, or something else is working on the chain. A chain that stays open can be restored from, but its backups never expire, so it
+    /// takes up its space for good.</para>
     /// <para>
     /// <see cref="BackupChainLeftOpen.Failure"/> says what the last attempt failed with.</para>
     /// <para>
     /// <b>The instance remembers these chains in memory only.</b> One that is here when the application ends stays open and is not tried again, so an
-    /// application that is about to end notes them, and closes them itself.</para>
+    /// application that is about to end notes them, and closes them itself later with <see cref="FileRepoBackup.CloseChainAsync"/>.</para>
+    /// <para>
+    /// A chain that the instance does not know, because the file of the repository that names it cannot be read, is not here. The call that gave it up returns it
+    /// (see <see cref="BackupChainLeftOpen.ChainId"/>).</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The instance is read-only.</exception>
     public IReadOnlyList<BackupChainLeftOpen> BackupChainsToClose
@@ -76,8 +80,17 @@ public sealed partial class FileRepo
     /// <para>
     /// <b>What cannot be undone has to be allowed.</b> A shorter retention needs <see cref="BackupPolicyChanges.ShortenRetention"/>. A target that the policy
     /// no longer names, or names with other content, needs <see cref="BackupPolicyChanges.RemoveTargets"/>. Without it the call throws, names every such
-    /// change, and changes nothing. This version of the library cannot remove a target yet: such a change throws a <see cref="NotSupportedException"/> even
-    /// if it is allowed. Every other change is made: a new target, a longer retention, another time validation or allowed clock offset.</para>
+    /// change, and changes nothing. Every other change is made without that: a new target, a longer retention, another time validation or allowed clock
+    /// offset.</para>
+    /// <para>
+    /// <b>A target that is removed gets no more backups,</b> and needs not be reachable, so one that is gone for good can be removed. The call then tries to close its
+    /// chain of backups, for no longer than <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/>. The chain keeps what it holds and can be restored from; once it
+    /// is closed, its backups expire. If it cannot be closed, the call has still succeeded, and names it in <see cref="BackupPolicyChangeResult.ChainsLeftOpen"/>
+    /// (see <see cref="BackupChainsToClose"/>). A target that is added later under the same ID starts a new chain, and so does one whose content is changed, which is
+    /// removed and added.</para>
+    /// <para>
+    /// <b>The removal of a policy that was interrupted is finished first</b> (see <see cref="RemoveBackupPolicyAsync"/>), and the policy is then attached to a
+    /// repository that has none, also if it is equal to the one that was being removed.</para>
     /// <para>
     /// <b>What it needs.</b> To attach a policy or to add a target, the instance must have backup services (see
     /// <see cref="FileRepoOptions.UseBackupServices"/>) whose provider knows every target that is added. The provider is asked for each of them, and whether
@@ -116,8 +129,7 @@ public sealed partial class FileRepo
     /// <exception cref="InvalidOperationException">The change cannot be undone and was not allowed; or the instance lacks the backup services or the time
     /// source that it needs; or the provider does not know a target; or the policy names more targets than the repository can store, which is at least
     /// several hundred; or the call is made from inside a callback of a housekeeping run; or the instance is read-only. Nothing was changed.</exception>
-    /// <exception cref="NotSupportedException">The change removes a target or changes its content, which this version of the library cannot do yet. Nothing was
-    /// changed. Or the repository has a format that this library cannot own.</exception>
+    /// <exception cref="NotSupportedException">The repository has a format that this library cannot own.</exception>
     /// <exception cref="TimeoutException">The repository's lock could not be had within the access wait, or commits that remove their deleted files kept the
     /// policy from being written for that long. The policy was not changed.</exception>
     /// <exception cref="IOException">The policy could not be written, or the instance lost the repository while the call was under way; or the provider
@@ -140,12 +152,114 @@ public sealed partial class FileRepo
         if (!allowedChanges.IsValid())
             throw new ArgumentOutOfRangeException(nameof(allowedChanges), allowedChanges, "The value has a change that is not defined.");
 
+        return await CallForPolicyAsync(() => Owner.SetBackupPolicyAsync(policy, allowedChanges, cancellationToken)).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Removes the backup policy from the repository. Its deleted files are then removed by the removal rule of the instance, and no more backups are made.
+    /// </summary>
+    /// <param name="cancellationToken">A cancellation token that cancels the call until it begins to change the repository.</param>
+    /// <returns>What the call did. <see cref="BackupPolicyChangeResult.Changed"/> is <see langword="false"/> if the repository has no policy.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>It needs no backup services, and no target has to be reachable.</b> The call tries to close the chains of backups on the targets, for no longer than
+    /// <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/>. A chain keeps what it holds and can be restored from; once it is closed, its backups expire. If one
+    /// cannot be closed, the call has still succeeded, and names it in <see cref="BackupPolicyChangeResult.ChainsLeftOpen"/> (see
+    /// <see cref="BackupChainsToClose"/>).</para>
+    /// <para>
+    /// <b>Deleted files that the repository still keeps for the targets</b> are kept or removed by <see cref="FileRepoOptions.DeletedFileRemoval"/> from then on, like
+    /// files that were deleted at the moment of the call, whether or not every target has them. No reader finds them again. Under
+    /// <see cref="DeletedFileRemoval.Manual"/> they stay until a housekeeping run is told to remove them.</para>
+    /// <para>
+    /// <b>It is made between housekeeping runs,</b> as a change of the policy is (see <see cref="SetBackupPolicyAsync"/>). Transactions go on. If the call fails or
+    /// the application ends once the removal has begun, the next housekeeping run finishes it, whichever instance makes it, and so does the next call of this
+    /// method, of <see cref="SetBackupPolicyAsync"/> or of <see cref="StartNewBackupChainAsync"/>. The repository makes no backups meanwhile.</para>
+    /// <para>
+    /// <b>A file of <c>backup/changes/</c> that cannot be read keeps the removal from being finished,</b> and every housekeeping run fails until then. The exception, which
+    /// is also the <see cref="FileRepoRunResult.Failure"/> of such a run, names the file. Make it readable, or move it out of the directory. Deleted files that only a
+    /// file which was moved away names are then kept for good.</para>
+    /// <para>
+    /// A policy that is attached later starts a new chain of backups on each of its targets, with a full backup. The numbers of the runs go on.</para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The call is made from inside a callback of a housekeeping run; or the instance is read-only. Nothing was
+    /// changed.</exception>
+    /// <exception cref="NotSupportedException">The repository has a format that this library cannot own.</exception>
+    /// <exception cref="TimeoutException">The repository's lock could not be had within the access wait. Nothing was changed.</exception>
+    /// <exception cref="IOException">Something could not be read or written, or the instance lost the repository while the call was under way. If the removal had
+    /// begun, <see cref="BackupPolicy"/> is <see langword="null"/>, and the next housekeeping run finishes it.</exception>
+    /// <exception cref="InvalidDataException">The repository's info file or the backup policy that it has cannot be read.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled. Nothing was changed.</exception>
+    /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
+    public Task<BackupPolicyChangeResult> RemoveBackupPolicyAsync(CancellationToken cancellationToken = default)
+    {
+        if (RefuseIfReadOnly() is { } refusal)
+            return Task.FromException<BackupPolicyChangeResult>(refusal);
+
+        return CallForPolicyAsync(() => Owner.RemoveBackupPolicyAsync(cancellationToken));
+    }
+
+    /// <summary>
+    /// Gives up the chain of backups of a target of the backup policy and starts a new one, for a target that is <see cref="BackupTargetState.Stopped"/>, or whose
+    /// chain is not to be gone on with for another reason.
+    /// </summary>
+    /// <param name="targetId">The ID of the target, in any case.</param>
+    /// <param name="cancellationToken">A cancellation token that cancels the call until it begins to change the repository.</param>
+    /// <returns>The chains that were given up and that the call did not close. Empty if there are none. There is one at most, unless the repository had recorded more than
+    /// one chain for the target.</returns>
+    /// <remarks>
+    /// <para>
+    /// The next housekeeping run starts the new chain with a full backup, as for a target that was just added. The other targets go on as before. Until that
+    /// backup is complete the repository keeps the files that are deleted, whatever the other targets have.</para>
+    /// <para>
+    /// <b>Files that were deleted after the last run whose changes the old chain has, and before the new full backup, get no copy in the new chain.</b> The repository
+    /// destroys them once that backup is complete. The old chain still has those of them that it had received, as files that were never deleted. Of one that was
+    /// added after that run as well, no chain of this target has a copy. Other targets get those files as usual.</para>
+    /// <para>
+    /// <b>The old chain gets no more backups.</b> It keeps what it holds and can be restored from. The call tries to close it, for no longer than
+    /// <see cref="FileRepoOptions.MaxAccessWaitOrRetryTime"/>, so that its backups expire. If it cannot, the call has still succeeded, returns the chain, and each
+    /// later housekeeping run tries again for as long as the application runs (see <see cref="BackupChainsToClose"/>). The target does not have to be reachable for
+    /// the call, but the target provider has to know it.</para>
+    /// <para>
+    /// It is made between housekeeping runs, as a change of the policy is (see <see cref="SetBackupPolicyAsync"/>). A removal of the policy that was interrupted is
+    /// finished first, and the call then throws, since the repository has no policy.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="targetId"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="targetId"/> cannot be the ID of a target (see <see cref="BackupPolicyTarget.Id"/>).</exception>
+    /// <exception cref="InvalidOperationException">The repository has no backup policy, or it names no such target; or the instance has no backup services, or their
+    /// provider does not know the target; or the call is made from inside a callback of a housekeeping run; or the instance is read-only. Nothing was changed.
+    /// </exception>
+    /// <exception cref="NotSupportedException">The repository has a format that this library cannot own.</exception>
+    /// <exception cref="TimeoutException">The repository's lock could not be had within the access wait. Nothing was changed.</exception>
+    /// <exception cref="IOException">Something could not be written, or the instance lost the repository while the call was under way; or the provider cancelled a
+    /// request by itself. The target goes on with its old chain or has none, and the call can be made again.</exception>
+    /// <exception cref="InvalidDataException">The repository's info file or the backup policy that it has cannot be read.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled. Nothing was changed.</exception>
+    /// <exception cref="ObjectDisposedException">The instance has been disposed.</exception>
+    public Task<IReadOnlyList<BackupChainLeftOpen>> StartNewBackupChainAsync(string targetId, CancellationToken cancellationToken = default)
+    {
+        if (RefuseIfReadOnly() is { } refusal)
+            return Task.FromException<IReadOnlyList<BackupChainLeftOpen>>(refusal);
+
+        return StartAsync();
+
+        async Task<IReadOnlyList<BackupChainLeftOpen>> StartAsync()
+        {
+            ArgumentNullException.ThrowIfNull(targetId);
+            string id = BackupTargetId.Normalize(targetId);
+
+            return await CallForPolicyAsync(() => Owner.StartNewBackupChainAsync(id, cancellationToken)).ConfigureAwait(false);
+        }
+    }
+
+    // A call about the policy, as every operation is made: what is queued is raised at its end.
+    private async Task<T> CallForPolicyAsync<T>(Func<Task<T>> call)
+    {
         ThrowIfDisposed();
-        BackupPolicyChangeResult result;
+        T result;
 
         try
         {
-            result = await Owner.SetBackupPolicyAsync(policy, allowedChanges, cancellationToken).ConfigureAwait(false);
+            result = await call().ConfigureAwait(false);
         }
         catch
         {

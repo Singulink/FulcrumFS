@@ -92,8 +92,8 @@ internal sealed class BackupTargetPass
     // The reading of the clock at which the pass was cancelled.
     internal long RevokedTimestamp { get; private set; }
 
-    // Whether a session start has found since the pass began that the target has another chain, or none any more: what the pass finds of its chain says nothing
-    // about the target then.
+    // Whether the target has another chain since the pass began, or none any more, as a session start has found or a call that starts a new chain has made it: what
+    // the pass finds of its chain says nothing about the target then.
     internal bool IsOfFormerChain { get; set; }
 
     // The number of entries of the gate that the pass holds.

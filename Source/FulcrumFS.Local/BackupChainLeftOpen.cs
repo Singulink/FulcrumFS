@@ -6,7 +6,7 @@ namespace FulcrumFS;
 /// </summary>
 public sealed class BackupChainLeftOpen
 {
-    internal BackupChainLeftOpen(string targetId, Guid chainId, Exception? failure = null)
+    internal BackupChainLeftOpen(string targetId, Guid? chainId, Exception? failure = null)
     {
         TargetId = targetId;
         ChainId = chainId;
@@ -19,13 +19,18 @@ public sealed class BackupChainLeftOpen
     public string TargetId { get; }
 
     /// <summary>
-    /// Gets the ID of the chain.
+    /// Gets the ID of the chain, or <see langword="null"/> if the instance does not know which chain it is, because the file of the repository that names it is damaged or
+    /// could not be read.
     /// </summary>
-    public Guid ChainId { get; }
+    /// <remarks>
+    /// The instance does not try to close a chain that it does not know. <see cref="Failure"/> names the file, and <see cref="FileRepoBackup.ListChainsAsync"/> lists
+    /// the chains that the target holds.
+    /// </remarks>
+    public Guid? ChainId { get; }
 
     /// <summary>
     /// Gets what the last attempt to close the chain failed with, or <see langword="null"/> if none has failed: the instance has not tried yet, or does not
-    /// try.
+    /// try. If <see cref="ChainId"/> is <see langword="null"/> it says why the chain is not known.
     /// </summary>
     public Exception? Failure { get; }
 }

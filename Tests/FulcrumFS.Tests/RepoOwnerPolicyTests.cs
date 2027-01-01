@@ -293,14 +293,19 @@ public sealed class RepoOwnerPolicyTests
 
         (await RefusedAsync(owner, all, BackupPolicyChanges.RemoveTargets)).ShouldNotContain("RemoveTargets");
 
-        // Allowed, and not built yet.
-        const BackupPolicyChanges Both = BackupPolicyChanges.RemoveTargets | BackupPolicyChanges.ShortenRetention;
-        (await Should.ThrowAsync<NotSupportedException>(() => SetAsync(owner, all, Both))).Message.ShouldContain("('local', 'offsite')");
-        (await Should.ThrowAsync<NotSupportedException>(() => SetAsync(owner, NewPolicy("local"), Both))).Message.ShouldContain("('offsite')");
-
         provider.Requests.ShouldBeEmpty();
         Snapshot(h).ShouldBe(before);
         owner.BackupPolicy.ShouldBe(NewPolicy("local", "offsite"));
+
+        // All of it, once it is allowed. The provider is asked for the target that is added again.
+        const BackupPolicyChanges Both = BackupPolicyChanges.RemoveTargets | BackupPolicyChanges.ShortenRetention;
+        var result = await SetAsync(owner, all, Both);
+        (result.Changed, result.Attached).ShouldBe((true, false));
+        result.TargetsRemoved.ShouldBe(["local", "offsite"]);
+        result.TargetsAdded.ShouldBe(["offsite"]);
+        result.ChainsLeftOpen.ShouldBeEmpty();
+        provider.RequestedIds.ShouldBe(["offsite"]);
+        (owner.BackupPolicy, PolicyOnDisk(h.Layout)).ShouldBe((all, all));
     }
 
     [TestMethod]
@@ -619,7 +624,7 @@ public sealed class RepoOwnerPolicyTests
         FailProbeAfter(owner, Enum.Parse<RepoOwnerStep>(lostAt));
         var error = await Should.ThrowAsync<IOException>(() => SetAsync(owner, policy).WaitAsync(_timeout));
 
-        error.Message.ShouldContain("session ended while the backup policy was being set");
+        error.Message.ShouldContain("session ended while the backup policy was being changed");
         (owner.IsLockHeld, owner.HasBackupPolicy, owner.PolicyLock.IsHeldForWrite).ShouldBe((false, false, false));
         PolicyOnDisk(h.Layout).ShouldBeNull();
 
@@ -771,7 +776,7 @@ public sealed class RepoOwnerPolicyTests
         var error = await Should.ThrowAsync<IOException>(
             () => owner.SetBackupPolicyAsync(NewPolicy("local", "third"), BackupPolicyChanges.None, cancellation.Token).WaitAsync(_timeout));
 
-        error.Message.ShouldContain("session ended while the backup policy was being set");
+        error.Message.ShouldContain("session ended while the backup policy was being changed");
         PolicyOnDisk(h.Layout).ShouldBe(NewPolicy("local", "third"));
     }
 

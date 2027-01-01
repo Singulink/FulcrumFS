@@ -95,6 +95,11 @@ public sealed class FileRepoRunResult
     /// <summary>
     /// Gets a value indicating whether the repository had a backup policy when the run looked.
     /// </summary>
+    /// <remarks>
+    /// A policy whose removal is not finished still counts as one (see <see cref="FileRepo.RemoveBackupPolicyAsync"/>). The run finishes the removal before it does
+    /// anything else, and this is <see langword="false"/> if it could. It is <see langword="true"/> for a run that failed at it, while
+    /// <see cref="FileRepo.BackupPolicy"/> is <see langword="null"/>.
+    /// </remarks>
     public bool HasBackupPolicy { get; internal set; }
 
     /// <summary>
@@ -396,7 +401,9 @@ public sealed class FileRepoRunResult
     /// </summary>
     /// <remarks>
     /// While a target lacks the changes of a run, or is <see cref="BackupTargetState.Stopped"/> or without a complete first backup, nothing is removed on its
-    /// account and nothing is reported here: its status in <see cref="Targets"/> says so.
+    /// account and nothing is reported here: its status in <see cref="Targets"/> says so. The first result after the backup policy was removed names every
+    /// file of <c>backup/changes/</c> here that the removal could not use, because it was damaged or is not one of the repository. The deleted files that such a
+    /// file alone names are kept for good.
     /// </remarks>
     public Exception? ReclaimFailure { get; internal set; }
 

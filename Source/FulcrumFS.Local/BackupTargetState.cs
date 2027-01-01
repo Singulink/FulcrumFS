@@ -45,9 +45,8 @@ public enum BackupTargetState
     /// would hide that the chain differs from the repository, and not make it equal: later backups would go on with a chain that lacks files or has other content
     /// than the repository, and nothing would say so.</para>
     /// <para>
-    /// The chain that is there stays readable. This version of the library has no call that starts a new chain for the target;
-    /// <c>FileRepo.StartNewBackupChainAsync</c> is planned for it. Until then the repository can get another backup from a target under another ID, added with
-    /// <see cref="FileRepo.SetBackupPolicyAsync"/>, and it keeps its deleted files for as long as the target is stopped.</para>
+    /// The chain that is there stays readable. If it cannot be put in order, <see cref="FileRepo.StartNewBackupChainAsync"/> gives it up and starts a new one, or
+    /// <see cref="FileRepo.SetBackupPolicyAsync"/> removes the target. The repository keeps its deleted files for as long as the target is stopped.</para>
     /// <para>
     /// <b>After a repository was set back to an earlier state,</b> as from an image of its volume or its machine, every target needs a new chain, also one that is
     /// not stopped. A chain that is ahead of the repository is found and stopped. But if the state is from after a housekeeping run had recorded its changes and

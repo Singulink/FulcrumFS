@@ -459,9 +459,9 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
             return Work.MakePassAsync(target, pass, HasLateToken ? CancellationToken.None : cancellationToken);
         }
 
-        public Task<long> GetHighestRunAsync(BackupTarget target, BackupTargetRequest request, CancellationToken cancellationToken)
+        public Task<BackupTargetHoldings> GetHoldingsAsync(BackupTarget target, BackupTargetRequest request, CancellationToken cancellationToken)
         {
-            return Work.GetHighestRunAsync(target, request, cancellationToken);
+            return Work.GetHoldingsAsync(target, request, cancellationToken);
         }
 
         public Task CloseChainAsync(BackupTarget target, BackupTargetRequest request, Guid chainId, CancellationToken cancellationToken)

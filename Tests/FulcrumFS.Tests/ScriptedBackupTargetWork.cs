@@ -18,6 +18,9 @@ internal sealed class ScriptedBackupTargetWork : IBackupTargetWork, IBackupChain
     // What a target answers to the question for its highest number.
     public Func<string, CancellationToken, Task<long>> HighestRun { get; set; } = (_, _) => Task.FromResult(0L);
 
+    // What it says of the chains that are open there.
+    public Func<string, IReadOnlyList<BackupChainInfo>> OpenChains { get; set; } = _ => [];
+
     // What the closing of a chain does.
     public Func<string, CancellationToken, Task> Closing { get; set; } = (_, _) => Task.CompletedTask;
 
@@ -162,9 +165,9 @@ internal sealed class ScriptedBackupTargetWork : IBackupTargetWork, IBackupChain
         }
     }
 
-    public Task<long> GetHighestRunAsync(BackupTarget target, BackupTargetRequest request, CancellationToken cancellationToken)
+    public async Task<BackupTargetHoldings> GetHoldingsAsync(BackupTarget target, BackupTargetRequest request, CancellationToken cancellationToken)
     {
-        return HighestRun(request.TargetId, cancellationToken);
+        return new(await HighestRun(request.TargetId, cancellationToken), OpenChains(request.TargetId));
     }
 
     // A check holds the writer of the chain, as a pass does.

@@ -105,10 +105,7 @@ internal sealed partial class RepoHousekeeping
         //      one that the cut creates is not.
         var listing = _listing = JournalListing.Read(journalDirectory);
 
-        // The active segment is always in the input of a listing: it is numbered above the carry that counts. A listing without it is of a
-        // journal directory that something else has changed, and nothing is decided from it.
-        if (!IsInInput(listing, GetActiveSegmentNumber(session)))
-            throw new IOException("The active segment of the journal is not in the journal directory, so the run has no input to read.");
+        ThrowIfActiveSegmentIsMissing(listing, session);
 
         // ACTS BY PATH: the temporary files that the listing found, and what it found left over, are deleted. The check that covers both is
         // the one that precedes this step. A temporary file that was there when the run listed is not the run's own, which writes its first
@@ -218,23 +215,22 @@ internal sealed partial class RepoHousekeeping
         return null;
     }
 
-    private static long GetActiveSegmentNumber(JournalSession session)
+    // The active segment is always in the input of a listing: it is numbered above the carry that counts. A listing without it is of a journal directory that
+    // something else has changed, and nothing is decided from it. A detach, which cuts the journal as well, goes by the same.
+    internal static void ThrowIfActiveSegmentIsMissing(JournalListing listing, JournalSession session)
     {
-        using var journal = session.EnterLock();
-        return journal.ActiveSegment.Number;
-    }
+        JournalFileName active;
 
-    private static bool IsInInput(JournalListing listing, long segmentNumber)
-    {
-        var segment = JournalFileName.Segment(segmentNumber);
+        using (var journal = session.EnterLock())
+            active = JournalFileName.Segment(journal.ActiveSegment.Number);
 
         foreach (var name in listing.Input)
         {
-            if (name == segment)
-                return true;
+            if (name == active)
+                return;
         }
 
-        return false;
+        throw new IOException("The active segment of the journal is not in the journal directory, so there is no input to read.");
     }
 
     // Moves the waiting files of the day folders that are dated ahead of the clock to today's folder, with the current time in their names, so
@@ -534,8 +530,8 @@ internal sealed partial class RepoHousekeeping
 
             if (line.Transaction.IsDefault)
             {
-                // A deletion that an earlier run released and did not finish. While no policy is attached, one that was reported to the backup
-                // is a deletion like any other, which is what a detach leaves.
+                // A deletion that an earlier run released and did not finish. While no policy is attached, one that was reported to the backup is a deletion
+                // like any other. A detach leaves neither (see RepoOwner.RemoveBackupPolicyAsync).
                 result.DeletionLines++;
 
                 if (result.HasBackupPolicy && line.Kind is JournalSegmentLineKind.ReportedDeletion)

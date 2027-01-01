@@ -85,9 +85,10 @@ internal sealed class BackupTargetWork : IBackupTargetWork
     /// The newest run of a chain is the higher of its newest manifest and the run it is as of, since a trim can have removed the manifest. A <c>chain.info</c>
     /// that cannot be read does not fail the question, which is asked for a new chain beside that one: the manifests alone are counted.
     /// </remarks>
-    public async Task<long> GetHighestRunAsync(BackupTarget target, BackupTargetRequest request, CancellationToken cancellationToken)
+    public async Task<BackupTargetHoldings> GetHoldingsAsync(BackupTarget target, BackupTargetRequest request, CancellationToken cancellationToken)
     {
         long highest = 0;
+        var openChains = new List<BackupChainInfo>();
 
         await foreach (var chain in target.ListChainsAsync(request.RepositoryId, cancellationToken).ConfigureAwait(false))
         {
@@ -98,12 +99,17 @@ internal sealed class BackupTargetWork : IBackupTargetWork
             {
                 try
                 {
-                    if (await BackupChainInfoReader.TryReadAsync(reader, chain, cancellationToken).ConfigureAwait(false) is { File.AsOf: { } asOf })
-                        highest = Math.Max(highest, asOf.Run);
+                    if (await BackupChainInfoReader.TryReadAsync(reader, chain, cancellationToken).ConfigureAwait(false) is { File: var file })
+                    {
+                        highest = Math.Max(highest, file.AsOf?.Run ?? 0);
+
+                        if (file.Closing is null)
+                            openChains.Add(new BackupChainInfo(file));
+                    }
                 }
                 catch (Exception ex) when (ex is InvalidDataException or NotSupportedException)
                 {
-                    // The manifests alone are counted.
+                    // The manifests alone are counted. Whether the chain is open is not known, and it is not said to be.
                 }
 
                 await foreach (long run in ListManifestsAsync(reader, cancellationToken).ConfigureAwait(false))
@@ -111,7 +117,7 @@ internal sealed class BackupTargetWork : IBackupTargetWork
             }
         }
 
-        return highest;
+        return new(highest, openChains);
     }
 
     /// <inheritdoc/>

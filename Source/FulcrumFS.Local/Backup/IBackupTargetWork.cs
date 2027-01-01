@@ -31,11 +31,10 @@ internal interface IBackupTargetWork
     Task MakePassAsync(BackupTarget target, BackupTargetPass pass, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Reads the highest run number that a target holds for the repository: that of the newest committed manifest of all its chains there, closed ones
-    /// included (the plan's 9.2). It takes no writer of a chain.
+    /// Reads what a target holds for the repository, before a new chain is made there: the highest run number (the plan's 9.2) and the chains that are open (9.1).
+    /// It takes no writer of a chain.
     /// </summary>
-    /// <returns>The number, or zero if the target holds no backup of the repository.</returns>
-    Task<long> GetHighestRunAsync(BackupTarget target, BackupTargetRequest request, CancellationToken cancellationToken);
+    Task<BackupTargetHoldings> GetHoldingsAsync(BackupTarget target, BackupTargetRequest request, CancellationToken cancellationToken);
 
     /// <summary>
     /// Closes a chain that gets no more backups (the plan's 9.1). A chain that is closed already, or is not there, is no failure.

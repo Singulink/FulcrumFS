@@ -96,19 +96,19 @@ internal enum RepoOwnerStep
     PolicyFileWritten,
 
     /// <summary>
-    /// An attach has just confirmed ownership and is about to write the info file. An <see cref="IOException"/> thrown from the hook is taken for a write
-    /// that failed and left the file as it was, which is tried again.
+    /// An attach, or either end of a detach, has just confirmed ownership and is about to write the info file. An <see cref="IOException"/> thrown from
+    /// the hook is taken for a write that failed and left the file as it was, which is tried again.
     /// </summary>
     PolicyInfoFileWriting,
 
     /// <summary>
-    /// An attach has written and flushed the temporary file of the info file, and has not made the ownership check before the move yet.
+    /// An attach, or either end of a detach, has written and flushed the temporary file of the info file, and has not made the ownership check before the move yet.
     /// </summary>
     PolicyInfoFileReady,
 
     /// <summary>
-    /// An attach has moved the info file into place and has not flushed the base directory yet. An <see cref="IOException"/> thrown from the hook is taken for
-    /// a flush that failed: the write has reached the file, and is tried again.
+    /// An attach, or either end of a detach, has moved the info file into place and has not flushed the base directory yet. An
+    /// <see cref="IOException"/> thrown from the hook is taken for a flush that failed: the write has reached the file, and is tried again.
     /// </summary>
     PolicyInfoFileMoved,
 
@@ -116,6 +116,84 @@ internal enum RepoOwnerStep
     /// An attach has written and flushed the info file, and the instance does not know of the policy yet.
     /// </summary>
     PolicyInfoFileWritten,
+
+    /// <summary>
+    /// A change of the backup policy that takes targets away is in force, and the files of those targets are still in <c>backup/targets/</c>.
+    /// </summary>
+    TargetsRemoved,
+
+    /// <summary>
+    /// A change of the backup policy has removed the files of the targets that it has taken away, as far as it could. Their chains have not been closed.
+    /// </summary>
+    TargetFilesRemoved,
+
+    /// <summary>
+    /// A call that starts a new chain for a target has closed the gate to it, and is about to remove a file of it: the base file first, and then the cursor. An
+    /// <see cref="IOException"/> thrown from the hook is taken for a deletion that failed, which is tried again.
+    /// </summary>
+    TargetFileDropping,
+
+    /// <summary>
+    /// A call that starts a new chain for a target has removed the base file, and not the cursor yet.
+    /// </summary>
+    TargetBaseFileDropped,
+
+    /// <summary>
+    /// A call that starts a new chain for a target has removed both files of it, which is when the new chain is asked for. The old chain has not been closed.
+    /// </summary>
+    TargetCursorDropped,
+
+    /// <summary>
+    /// The info file says that a detach is under way, and the instance goes by that. Nothing else has been changed.
+    /// </summary>
+    DetachBegun,
+
+    /// <summary>
+    /// A detach has made its cut of the journal and has read nothing yet.
+    /// </summary>
+    DetachCut,
+
+    /// <summary>
+    /// A detach has written and flushed the new carry in its temporary file, and has not read the change sets yet.
+    /// </summary>
+    DetachCarryWritten,
+
+    /// <summary>
+    /// A detach has the waiting file of the reported deletions in place, if there were any, and has not made the ownership check before the move of the carry yet.
+    /// </summary>
+    DetachWaitingFileMoved,
+
+    /// <summary>
+    /// A detach has moved the new carry into place and has not deleted its input yet.
+    /// </summary>
+    DetachCarryMoved,
+
+    /// <summary>
+    /// A detach has deleted the input of the journal, and has not touched the backup directory yet.
+    /// </summary>
+    DetachInputDeleted,
+
+    /// <summary>
+    /// A detach has made sure that <c>backup/seq</c> names the last change set, and has removed nothing from the backup directory yet. An
+    /// <see cref="IOException"/> thrown from the hook is taken for a deletion that failed: the step is made again.
+    /// </summary>
+    DetachSequenceFileReady,
+
+    /// <summary>
+    /// A detach has removed the change sets, and not the policy and the files of the targets yet.
+    /// </summary>
+    DetachChangeSetsRemoved,
+
+    /// <summary>
+    /// A detach has removed everything of the backup directory but <c>backup/seq</c>. The info file still says that a policy is attached and that a detach is under
+    /// way.
+    /// </summary>
+    DetachBackupRemoved,
+
+    /// <summary>
+    /// A detach has written and flushed the info file, which says that the repository has no policy. The instance does not go by that yet.
+    /// </summary>
+    DetachEnded,
 
     /// <summary>
     /// The info file says that a backup policy is attached, and <c>backup/policy</c> is about to be read.
@@ -380,6 +458,9 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     /// deletions for a run (see <see cref="RepoTransaction"/>). Holding it in write mode therefore means that no commit is removing and that none
     /// starts to until it is released.</para>
     /// <para>
+    /// A detach does not enter it, although it changes whether a policy is attached: a commit that still finds one leaves its deletions for a run, which is right in
+    /// either case (see <see cref="RemoveBackupPolicyAsync"/>).</para>
+    /// <para>
     /// Two things enter it in write mode, there is never more than one of them at a time, and both give up after the usual access wait, because commits
     /// that keep overlapping can keep a writer waiting. A call that sets the policy (see <see cref="SetBackupPolicyAsync"/>) holds it for the writes of the
     /// policy file and the info file, and throws a <see cref="TimeoutException"/>, with the policy as it was, if it cannot enter. A session start holds it
@@ -387,8 +468,8 @@ internal sealed partial class RepoOwner : IJournalHost, IAsyncDisposable
     /// <para>
     /// <b>THE ORDER OF THE LOCKS.</b> Outermost first:</para>
     /// <list type="number">
-    /// <item>the entry of a run (<see cref="TryEnterRun"/>), for a call that sets the policy; the take, for a session start, which has waited for the
-    /// run to return before it gets here;</item>
+    /// <item>the entry of a run (<see cref="TryEnterRun"/>), for a call that sets or removes the policy or starts a new chain; the take, for a session start, which
+    /// has waited for the run to return before it gets here;</item>
     /// <item>the gate of the backup targets (see <see cref="BackupTargetPass"/>), which both of them close and wait to be empty before they ask for this lock,
     /// a session start for every target and a call that sets the policy for the targets that it takes away;</item>
     /// <item>this lock: in write mode for those two, in read mode for a commit that removes, which holds nothing else when it enters;</item>

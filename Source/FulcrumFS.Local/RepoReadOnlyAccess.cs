@@ -476,7 +476,7 @@ internal sealed class RepoReadOnlyAccess
         }
         else
         {
-            // SEAM (the plan's phase 3): the detaching flag is not looked at. A read-only instance reads the groups, which a detach does not change.
+            // The detaching flag is not looked at. A read-only instance reads the groups, which a detach does not change.
             opened = new OpenedRepository(versions.Format, result.File!.RepositoryId);
         }
 

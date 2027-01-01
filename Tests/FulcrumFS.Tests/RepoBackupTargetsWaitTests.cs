@@ -779,7 +779,7 @@ public sealed class RepoBackupTargetsWaitTests
 
     private static List<(string TargetId, Guid ChainId)> ChainsToClose(BackupTargetWorkTestHarness h)
     {
-        return [.. h.Targets.GetChainsToClose().Select(c => (c.TargetId, c.ChainId))];
+        return [.. h.Targets.GetChainsToClose().Select(c => (c.TargetId, c.ChainId.ShouldNotBeNull()))];
     }
 
     // Completes one run after another until what they bring about has come about.

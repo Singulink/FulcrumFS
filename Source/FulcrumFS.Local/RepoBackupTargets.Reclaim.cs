@@ -200,12 +200,26 @@ internal sealed partial class RepoBackupTargets
             long count = _filesReclaimed;
             _filesReclaimed = 0;
 
+            // Without a policy no reclaim follows that would replace it, so it is said once.
+            if (_policy is null)
+                return (count, Interlocked.Exchange(ref _reclaimFailure, null));
+
             // The first two keep the reclaim that is under way from ending, and any from starting.
             if (_workers.Find(w => IsCheckOverdue(w.Slot)) is { } hanging)
                 return (count, CreateNotReturned(hanging, null));
 
             return (count, HasForeignCursorLocked ? CreateForeignCursor() : _reclaimFailure);
         }
+    }
+
+    /// <summary>
+    /// Notes what a detach could not read of what the runs had reported as deleted, for the next result to say: nothing else names those files any more. It is called
+    /// once the policy is gone. A detach that is made again has read all of it again, so the last one stands.
+    /// </summary>
+    public void NoteDetachFailure(Exception failure)
+    {
+        lock (_sync)
+            _reclaimFailure = failure;
     }
 
     // Whether the look at a chain has not returned for longer than an answer of a target is waited for.

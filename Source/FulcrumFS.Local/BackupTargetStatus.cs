@@ -11,8 +11,6 @@ namespace FulcrumFS;
 /// </remarks>
 public sealed class BackupTargetStatus
 {
-    // SEAM (the plan's 7.8 and 9.1, slices T4 and T5): the other chains of the repository that the base of the target found open there. They are described by
-    // the type that lists the chains of a target, which comes with that listing.
     internal BackupTargetStatus(string targetId, BackupTargetState state)
     {
         TargetId = targetId;
@@ -98,4 +96,18 @@ public sealed class BackupTargetStatus
     /// them.
     /// </remarks>
     public IReadOnlyList<BackupChainLeftOpen> ChainsToClose { get; internal init; } = [];
+
+    /// <summary>
+    /// Gets the other chains of backups of the repository that were open on the target when the instance looked there before the first full backup of the chain that
+    /// the target gets its backups in now. Empty if there were none, or if this instance has not started that backup.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Such a chain gets no backups of this repository. It can be the one that the repository was restored from, or one that could not be closed before the
+    /// application ended. The instance does not close it, because it does not know what the chain is for. It takes its space until it is closed with
+    /// <see cref="FileRepoBackup.CloseChainAsync"/>. The chains that the instance does try to close are in <see cref="ChainsToClose"/> and not here.</para>
+    /// <para>
+    /// The chains are described as they were then: one that was closed since is still named.</para>
+    /// </remarks>
+    public IReadOnlyList<BackupChainInfo> OtherOpenChains { get; internal init; } = [];
 }

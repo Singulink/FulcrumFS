@@ -158,6 +158,7 @@ internal sealed partial class RepoBackupTargets
             TrimSkipped = worker.Report?.TrimSkipped ?? false,
             Failure = GetFailureLocked(worker),
             ChainsToClose = [.. _chainsToClose.Where(c => c.Chain.TargetId == worker.Target.Id).Select(c => c.Chain)],
+            OtherOpenChains = [.. worker.OtherOpenChains.Where(c => !_chainsToClose.Exists(k => k.Chain.ChainId == c.ChainId))],
         };
     }
 

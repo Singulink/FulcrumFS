@@ -524,14 +524,15 @@ internal sealed partial class RepoHousekeeping
             due = Math.Min(due, oneInterval);
         }
 
+        // One interval later while there is work on a target: the run has only started it, and nothing but a run starts it again if it fails. Without a policy that is a
+        // chain that a detach could not close.
+        if (_owner.BackupTargets.IsRunDue)
+            due = Math.Min(due, oneInterval);
+
         if (result.HasBackupPolicy)
         {
-            // At the latest one day later, for the trim. And one interval later while there is work on a target: the run has only started it, and nothing
-            // but a run starts it again if it fails.
+            // At the latest one day later, for the trim.
             due = Math.Min(due, now + GetLength(HousekeepingSchedule.TrimInterval));
-
-            if (_owner.BackupTargets.IsRunDue)
-                due = Math.Min(due, oneInterval);
 
             // Every waiting file is due, whatever the removal rule says.
             if (waitingDays.Count > 0)

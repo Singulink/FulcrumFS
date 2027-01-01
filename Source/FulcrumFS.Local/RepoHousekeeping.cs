@@ -343,8 +343,11 @@ internal enum RepoHousekeepingStep
 /// the listed touches are removed, and a group that keeps a leftover gets the touch of the group, so that the next run tidies it again. A run
 /// that listed no touch makes no check of ownership before this step, since it does nothing by path in it.</item>
 /// <item><b>The targets,</b> under a backup policy only (see <c>StartTargetWorkAsync</c>): the work on them is started and not waited for. It goes on after
-/// the run (see <see cref="RepoBackupTargets"/>).</item>
+/// the run (see <see cref="RepoBackupTargets"/>). Without a policy only the chains that a detach could not close are tried again.</item>
 /// </list>
+/// <para>
+/// <b>Before all of it, a detach of the backup policy that was interrupted is finished</b> (see <see cref="RepoOwner.IsDetaching"/>), and the run goes on without a
+/// policy.</para>
 /// <para>
 /// <b>What a run does with a transaction of its input</b> is decided from the transaction's state lines, by the table of the plan's 7.1 (see
 /// <c>PlanTransactions</c>): a transaction that was unfinished in memory at the cut is copied into the new carry as it is, and for every other
@@ -652,6 +655,8 @@ internal sealed partial class RepoHousekeeping : IRepoActedOnFiles
                 AbandonTemporaryFiles();
             else if (result.HasBackupPolicy)
                 result.Outcome = await StartTargetWorkAsync().ConfigureAwait(false);
+            else
+                _owner.BackupTargets.StartClosingChains();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || run.CancellationToken.IsCancellationRequested)
         {
@@ -757,6 +762,23 @@ internal sealed partial class RepoHousekeeping : IRepoActedOnFiles
         // 1. Check and finish. The confirmation at the start of the run, which also precedes the step.
         if (!ConfirmOwnership())
             return GetEndedOutcome(session, result);
+
+        // Before anything else, a detach that was interrupted (the plan's 9.1). The run then goes on in a repository without a policy. A detach that fails ends the
+        // run, and the next one goes on with it.
+        if (_owner.IsDetaching)
+        {
+            try
+            {
+                await _owner.FinishDetachAsync(_cancellationToken).ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException) when (_owner.IsDisposed)
+            {
+                return RepoRunStepsOutcome.Disposed;
+            }
+
+            if (session.IsEnded)
+                return GetEndedOutcome(session, result);
+        }
 
         result.EndedOverAge = _journal.EndOverAgeStaged();
         result.RolledBackAsIdle = _journal.RollBackIdle();

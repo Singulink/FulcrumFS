@@ -41,6 +41,9 @@ internal sealed class ReclaimReviewModel : IAsyncDisposable
     private long _reclaimedByResults;
     private bool _isFinishing;
 
+    // The calls about the policy that have not returned: one waits for a chain to be closed, whose target can hang.
+    private readonly List<Task> _policyCalls = [];
+
     public ReclaimReviewModel(int seed)
     {
         _random = new Random(seed);
@@ -62,6 +65,8 @@ internal sealed class ReclaimReviewModel : IAsyncDisposable
     public int Steps { get; private set; }
 
     public int Destroyed => _moved.Count;
+
+    public int Detaches { get; private set; }
 
     public int Deletions => _deleted.Count;
 
@@ -111,7 +116,7 @@ internal sealed class ReclaimReviewModel : IAsyncDisposable
 
     private async Task MakeStepAsync()
     {
-        switch (_random.Next(24))
+        switch (_random.Next(26))
         {
             case 0 or 1 or 2 or 3 or 4:
                 await DeleteAsync(1 + _random.Next(3), isStuck: _random.Next(4) is 0);
@@ -184,6 +189,18 @@ internal sealed class ReclaimReviewModel : IAsyncDisposable
             case 22:
                 await Task.Delay(_random.Next(15));
                 break;
+            case 23:
+                // Without a policy for a while, or for as long as the next call takes.
+                await DetachAsync();
+
+                if (_random.Next(2) is 0)
+                    await ChangePolicyAsync([.. _targetIds.Where(_ => _random.Next(3) > 0).DefaultIfEmpty("local")], null);
+
+                break;
+            case 24:
+                Tick();
+                await ChangePolicyAsync([.. _targetIds.Where(_ => _random.Next(3) > 0).DefaultIfEmpty("local")], null);
+                break;
             default:
                 // An ownership check that fails wherever the reclaim or a pass is.
                 Note("next probe fails");
@@ -219,6 +236,10 @@ internal sealed class ReclaimReviewModel : IAsyncDisposable
 
             Tick();
             await RunHousekeepingAsync();
+
+            if (Owner.BackupPolicy is null)
+                await ChangePolicyAsync(["local", "third"], null);
+
             await SettleAsync();
 
             foreach (var status in Targets.GetStatuses().Where(s => s.State is BackupTargetState.Stopped))
@@ -227,6 +248,7 @@ internal sealed class ReclaimReviewModel : IAsyncDisposable
 
         await RunHousekeepingAsync();
         await SettleAsync();
+        await Task.WhenAll(_policyCalls).WaitAsync(RepoOwnerTestHarness.Timeout);
         Note(string.Join(Environment.NewLine, Targets.GetStatuses().Select(s => $"{s.TargetId}: {s.State}, {s.AppliedThroughRun}, {s.Failure?.Message}")));
 
         lock (_sync)
@@ -390,6 +412,7 @@ internal sealed class ReclaimReviewModel : IAsyncDisposable
             Pause();
         };
 
+        owner.StepHook = step => OnOwnerStep(owner, step);
         _owners.Add(owner);
         (await owner.TryEnsureLockAsync(RepoOwnerTestHarness.Timeout)).Status.ShouldBe(RepoLockStatus.Held);
         Run = RepoHousekeepingTestHarness.Over(_repo, owner);
@@ -412,57 +435,91 @@ internal sealed class ReclaimReviewModel : IAsyncDisposable
         }
     }
 
-    // What the call that sets a policy does, and what the removal of a target and a new chain for one are to do (the plan's 9.1).
-    private async Task ChangePolicyAsync(string[] targets, string? renewed)
+    // Sets a policy with these targets, or starts a new chain for one of them. What the model knows changes where the call has made the change (see OnOwnerStep).
+    private Task ChangePolicyAsync(string[] targets, string? renewed)
     {
-        if ((await Owner.TryEnsureLockAsync(RepoOwnerTestHarness.Timeout)).Status is not RepoLockStatus.Held)
-            return;
+        Note($"policy: {string.Join(", ", targets)}, new chain: {renewed}");
 
-        RepoRun? run;
+        return CallAsync(renewed is null
+            ? Owner.SetBackupPolicyAsync(NewPolicy(targets), BackupPolicyChanges.RemoveTargets, CancellationToken.None)
+            : Owner.StartNewBackupChainAsync(renewed, CancellationToken.None));
+    }
 
-        while (Owner.TryEnterRun(out run) is not RepoRunEntry.Entered)
+    private Task DetachAsync()
+    {
+        Note("detach");
+        return CallAsync(Owner.RemoveBackupPolicyAsync(CancellationToken.None));
+    }
+
+    // Waits for a call about the policy, or for a while if a call to a target hangs, for which it waits at its end.
+    private async Task CallAsync(Task call)
+    {
+        var observed = ObserveAsync();
+        _policyCalls.Add(observed);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        while (!observed.IsCompleted)
         {
-            await Owner.EnsureLockAsync().AsTask().WaitAsync(RepoOwnerTestHarness.Timeout);
-            await Task.Delay(1);
-        }
-
-        using (run)
-        {
-            Note($"policy: {string.Join(", ", targets)}, new chain: {renewed}");
-            string[] takenAway = [.. _policy.Except(targets).Concat(renewed is null ? [] : [renewed])];
-
-            using var closing = await Targets.CloseForAsync(takenAway, CancellationToken.None);
-            using var policyHold = await Owner.PolicyLock.TryEnterWriteGuardAsync(RepoOwnerTestHarness.Timeout, CancellationToken.None);
-            policyHold.IsEntered.ShouldBeTrue();
-
-            // Like the call itself, it changes nothing for an instance that has lost the repository.
-            if (!Owner.ConfirmOwnership())
-                return;
-
-            BackupKeyFile.Write(Layout.Backup.PolicyFile, new BackupPolicyFile(NewPolicy(targets)).GetContent());
-
-            foreach (string target in takenAway)
-            {
-                Layout.Backup.GetBaseFile(target).TryDelete();
-                Layout.Backup.GetCursorFile(target).TryDelete();
-            }
-
             lock (_sync)
             {
-                foreach (string target in takenAway)
-                {
-                    if (_assigned.Remove(target, out var id) && _chains.TryGetValue(id, out var chain))
-                        chain.IsClosed = _random.Next(3) > 0;
-                }
-
-                _policy.Clear();
-                _policy.UnionWith(targets);
+                if (_hanging.Count > 0 && watch.ElapsedMilliseconds > 150)
+                    return;
             }
 
-            if (renewed is not null)
-                Owner.SetLoadedPolicy(new BackupPolicyFile(NewPolicy([.. targets.Except([renewed]).DefaultIfEmpty("interim")])));
+            watch.Elapsed.ShouldBeLessThan(RepoOwnerTestHarness.Timeout, "the call did not return");
+            await Task.Delay(2);
+        }
 
-            Owner.SetLoadedPolicy(new BackupPolicyFile(NewPolicy(targets)));
+        await observed;
+
+        async Task ObserveAsync()
+        {
+            try
+            {
+                await call;
+            }
+            catch (Exception ex) when (ex is IOException or TimeoutException or InvalidOperationException)
+            {
+                // The session was lost, the provider does not know the target, or the policy is another one by now.
+                Note($"the call failed: {ex.GetType().Name}, {ex.Message}");
+            }
+        }
+    }
+
+    private void OnOwnerStep(RepoOwner owner, RepoOwnerStep step)
+    {
+        lock (_sync)
+        {
+            if (owner != Owner)
+                return;
+
+            switch (step)
+            {
+                case RepoOwnerStep.PolicyFileWritten:
+                    // An attach is in force a moment later, and nothing is destroyed before. What is on disk is gone by: another call can have been begun since, when
+                    // the model did not wait for the one that makes this change.
+                    var policy = BackupPolicyFile.Parse(File.ReadAllBytes(Layout.Backup.PolicyFile.PathExport)).File.ShouldNotBeNull().Policy;
+                    GiveUp(_policy.Except(policy.Targets.Select(t => t.Id)));
+                    _policy.Clear();
+                    _policy.UnionWith(policy.Targets.Select(t => t.Id));
+                    break;
+
+                case RepoOwnerStep.TargetCursorDropped:
+                    GiveUp(_assigned.Keys.Where(t => !Layout.Backup.GetCursorFile(t).Exists && !Layout.Backup.GetBaseFile(t).Exists));
+                    break;
+
+                case RepoOwnerStep.DetachBegun:
+                    GiveUp(_targetIds);
+                    _policy.Clear();
+                    Detaches++;
+                    break;
+            }
+        }
+
+        void GiveUp(IEnumerable<string> targets)
+        {
+            foreach (string target in targets.ToList())
+                _assigned.Remove(target);
         }
     }
 
@@ -685,18 +742,39 @@ internal sealed class ReclaimReviewModel : IAsyncDisposable
 
         public RepoOwner Owner { get; set; } = null!;
 
-        public Task<long> GetHighestRunAsync(BackupTarget target, BackupTargetRequest request, CancellationToken cancellationToken)
+        public Task<BackupTargetHoldings> GetHoldingsAsync(BackupTarget target, BackupTargetRequest request, CancellationToken cancellationToken)
         {
             lock (model._sync)
             {
                 if (model.GetMode(request.TargetId) is Mode.Away)
                     throw new IOException("The target is away.");
 
-                return Task.FromResult(model._chains.Values.Where(c => c.TargetId == request.TargetId).Max(c => (long?)(c.AsOf?.Run ?? c.BaseRun)) ?? 0);
+                long highest = model._chains.Values.Where(c => c.TargetId == request.TargetId).Max(c => (long?)(c.AsOf?.Run ?? c.BaseRun)) ?? 0;
+                return Task.FromResult(new BackupTargetHoldings(highest, []));
             }
         }
 
-        public Task CloseChainAsync(BackupTarget target, BackupTargetRequest request, Guid chainId, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task CloseChainAsync(BackupTarget target, BackupTargetRequest request, Guid chainId, CancellationToken cancellationToken)
+        {
+            lock (model._sync)
+            {
+                if (model.GetMode(request.TargetId) is Mode.Away)
+                    throw new IOException("The target is away.");
+
+                if (model._policy.Contains(request.TargetId) && model._assigned.TryGetValue(request.TargetId, out var id) && id == chainId)
+                    model.Violate($"the chain {chainId} is closed, and {request.TargetId} gets its backups there");
+
+                if (model._chains.TryGetValue(chainId, out var chain))
+                {
+                    if (chain.IsLeased)
+                        throw new BackupTargetException(BackupTargetErrorKind.LeaseHeld, "Another writer holds the chain.");
+
+                    chain.IsClosed = true;
+                }
+            }
+
+            return Task.CompletedTask;
+        }
 
         public async Task MakePassAsync(BackupTarget target, BackupTargetPass pass, CancellationToken cancellationToken)
         {

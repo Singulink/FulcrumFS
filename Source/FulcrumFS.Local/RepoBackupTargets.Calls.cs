@@ -119,7 +119,7 @@ internal sealed partial class RepoBackupTargets
     private async Task AskAsync(Question question)
     {
         string targetId = question.Worker.Target.Id;
-        long? answer = null;
+        BackupTargetHoldings? holdings = null;
         var end = PassEnd.None;
         Exception? failure = null;
 
@@ -128,7 +128,7 @@ internal sealed partial class RepoBackupTargets
             bool isProvided = await CallAsync(
                 targetId,
                 TargetCallKind.Question,
-                async (target, request) => answer = await _work!.GetHighestRunAsync(target, request, question.CancellationToken).ConfigureAwait(false),
+                async (target, request) => holdings = await _work!.GetHoldingsAsync(target, request, question.CancellationToken).ConfigureAwait(false),
                 question.CancellationToken).ConfigureAwait(false);
 
             if (!isProvided)
@@ -139,6 +139,7 @@ internal sealed partial class RepoBackupTargets
             (end, failure) = (PassEnd.Failed, ex);
         }
 
+        long? answer = holdings?.HighestRun;
         bool isRefused = failure is null && answer > MaxHighestRun;
 
         if (isRefused)
@@ -159,6 +160,10 @@ internal sealed partial class RepoBackupTargets
             {
                 question.Worker.End(end, failure);
                 question.Worker.IsNumberRefused = isRefused;
+
+                if (holdings is not null)
+                    question.Worker.OtherOpenChains = [.. holdings.OpenChains.Where(c => !question.ClosedMeanwhile.Contains(c.ChainId))];
+
                 question.Complete(answer);
             }
 
@@ -177,7 +182,7 @@ internal sealed partial class RepoBackupTargets
 
     /// <summary>
     /// Keeps chains that get no more backups for the next run to close (see <see cref="StartWork"/>): a session start calls no target. One that cannot be
-    /// closed is tried again at each later run, for as long as the instance lives.
+    /// closed is tried again at each later run, for as long as the instance lives. One that is not known by its ID is left out, since nothing can close it.
     /// </summary>
     public void CloseAtNextRun(IReadOnlyCollection<BackupChainLeftOpen> chains)
     {
@@ -187,7 +192,8 @@ internal sealed partial class RepoBackupTargets
 
     /// <summary>
     /// Tries to close chains that get no more backups, all at the same time and for no longer than the usual access wait, and returns those that are not closed
-    /// by then, in their order. These are kept for the next run as in <see cref="CloseAtNextRun"/>. It is called with nothing held.
+    /// by then. These are kept for the next run as in <see cref="CloseAtNextRun"/>, but for those that are not known by their ID, which come last. It is called with
+    /// nothing held.
     /// </summary>
     /// <param name="chains">The chains.</param>
     /// <param name="cancellationToken">A token that ends the attempt. It does not throw for it: what is not closed by then is left open.</param>
@@ -205,7 +211,30 @@ internal sealed partial class RepoBackupTargets
             await TryCloseAsync(kept, cancellationToken).ConfigureAwait(false);
 
         lock (_sync)
-            return [.. kept.Where(_chainsToClose.Contains).Select(c => c.Chain)];
+            return [.. kept.Where(_chainsToClose.Contains).Select(c => c.Chain), .. chains.Where(c => c.ChainId is null)];
+    }
+
+    /// <summary>
+    /// Tries to close the chains that are still to be closed, for a run in a repository without a policy, which has no target to work on (see
+    /// <see cref="StartWork"/>). It waits for nothing.
+    /// </summary>
+    public void StartClosingChains()
+    {
+        lock (_sync)
+        {
+            if (CanWorkLocked)
+                StartClosingLocked();
+        }
+    }
+
+    // MUST BE CALLED WITHIN THE LOCK, in a session.
+    private void StartClosingLocked()
+    {
+        if (!_chainsToClose.Exists(c => c.Attempt is null))
+            return;
+
+        var session = _session!;
+        _ = RunDetachedAsync(() => CloseChainsOfRunAsync(session));
     }
 
     // Tries to close every chain that is still to be closed, as a part of step 8 of a run.
@@ -258,12 +287,14 @@ internal sealed partial class RepoBackupTargets
     // One attempt to close a chain, up to its return. It never throws.
     private async Task AttemptToCloseAsync(ChainToClose chain, CancellationToken cancellationToken)
     {
-        var (targetId, chainId) = (chain.Chain.TargetId, chain.Chain.ChainId);
+        var (targetId, chainId) = (chain.Chain.TargetId, chain.Chain.ChainId!.Value);
         bool isClosed = false;
         Exception? failure = null;
 
         try
         {
+            await WaitForCancelledCallsAsync(targetId, cancellationToken).ConfigureAwait(false);
+
             isClosed = await CallAsync(
                 targetId,
                 TargetCallKind.Closing,
@@ -286,9 +317,40 @@ internal sealed partial class RepoBackupTargets
             chain.Attempt = null;
 
             if (isClosed)
+            {
                 _chainsToClose.Remove(chain);
+
+                foreach (var worker in _workers.Where(w => w.Target.Id == targetId))
+                    worker.OtherOpenChains = [.. worker.OtherOpenChains.Where(c => c.ChainId != chainId)];
+
+                // The target can have listed its chains before this one was closed, and the answer be on its way.
+                if (_slots.TryGetValue(targetId, out var slot))
+                    slot.Question?.ClosedMeanwhile.Add(chainId);
+            }
             else if (failure is not null)
+            {
                 chain.NoteFailure(failure);
+            }
+        }
+    }
+
+    // Waits until no pass that was cancelled, and no look of a reclaim, is under way on a target. Either can have the writer of the chain that is to be closed. And
+    // a pass that makes a base can be creating the chain at this moment: a closing that found nothing to close would leave it open for good, with nobody who knows.
+    private async Task WaitForCancelledCallsAsync(string targetId, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            Task changed;
+
+            lock (_sync)
+            {
+                if (!_slots.TryGetValue(targetId, out var slot) || (slot is { Check: null } && slot.Pass is not { IsRevoked: true }))
+                    return;
+
+                changed = GetChangedLocked();
+            }
+
+            await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -297,7 +359,7 @@ internal sealed partial class RepoBackupTargets
     {
         var kept = new List<ChainToClose>(chains.Count);
 
-        foreach (var chain in chains)
+        foreach (var chain in chains.Where(c => c.ChainId is not null))
         {
             var known = _chainsToClose.Find(c => c.Chain.TargetId == chain.TargetId && c.Chain.ChainId == chain.ChainId);
 
@@ -371,6 +433,9 @@ internal sealed partial class RepoBackupTargets
         public Task Ended => _ended.Task;
 
         public long? Answer { get; private set; }
+
+        // The chains on the target that the instance has closed since it asked, which the answer can still name as open.
+        public HashSet<Guid> ClosedMeanwhile { get; } = [];
 
         public bool IsOver { get; private set; }
 
