@@ -13,10 +13,13 @@ public sealed class BackupBaseHistoryTests
     // Things happen to the repository at the calls of the base: before a group, between its stages, between the batches, and around its last writes. The base is
     // interrupted here and there, and another process goes on with it.
     [TestMethod]
-    [DataRow(1, 12)]
-    [DataRow(1001, 12)]
-    [DataRow(2001, 12)]
-    public async Task RandomHistoryBesideABase_IsInTheChainOverEverySpanThatItAllows(int firstSeed, int count)
+    [DataRow(1, 12, BackupTargetContent.AllFiles)]
+    [DataRow(1001, 12, BackupTargetContent.AllFiles)]
+    [DataRow(2001, 12, BackupTargetContent.AllFiles)]
+    [DataRow(1, 12, BackupTargetContent.DeletedFilesOnly)]
+    [DataRow(1001, 12, BackupTargetContent.DeletedFilesOnly)]
+    [DataRow(2001, 12, BackupTargetContent.DeletedFilesOnly)]
+    public async Task RandomHistoryBesideABase_IsInTheChainOverEverySpanThatItAllows(int firstSeed, int count, BackupTargetContent content)
     {
         long spans = 0;
         long files = 0;
@@ -29,7 +32,7 @@ public sealed class BackupBaseHistoryTests
         for (int seed = firstSeed; seed < firstSeed + count; seed++)
         {
             var random = new Random(seed);
-            await using var world = await BackupBaseWorld.CreateAsync(seed, maxBatchGroups: 1 + (seed % 4));
+            await using var world = await BackupBaseWorld.CreateAsync(seed, maxBatchGroups: 1 + (seed % 4), content);
 
             try
             {
@@ -111,7 +114,8 @@ public sealed class BackupBaseHistoryTests
             failedRuns += world.FailedRuns;
         }
 
-        during.ShouldBeGreaterThan(count * 10);
+        // The base of a chain of deleted files only makes few calls.
+        during.ShouldBeGreaterThan(content is BackupTargetContent.AllFiles ? count * 10 : count * 4);
         failedRuns.ShouldBeGreaterThan(count / 2);
 
         TestContext.WriteLine(
@@ -318,11 +322,13 @@ public sealed class BackupBaseHistoryTests
     // The same with nothing held back: the pass goes on while the test does things to the repository, so the walk stands wherever it happens to stand, inside a run
     // too.
     [TestMethod]
-    public async Task HistoryThatGoesOnBesideABase_IsInTheChainAtTheEnd()
+    [DataRow(BackupTargetContent.AllFiles)]
+    [DataRow(BackupTargetContent.DeletedFilesOnly)]
+    public async Task HistoryThatGoesOnBesideABase_IsInTheChainAtTheEnd(BackupTargetContent content)
     {
         for (int seed = 1; seed <= 15; seed++)
         {
-            await using var world = await BackupBaseWorld.CreateAsync(seed, maxBatchGroups: 1);
+            await using var world = await BackupBaseWorld.CreateAsync(seed, maxBatchGroups: 1, content);
 
             try
             {

@@ -1,7 +1,8 @@
 namespace FulcrumFS.Backup;
 
 /// <content>
-/// The base of a new chain: a full copy of the repository, made while the repository goes on working (the plan's 10.3).
+/// The base of a new chain: a full copy of the repository, made while the repository goes on working (the plan's 10.3). That of a chain of deleted files only
+/// copies nothing (the plan's 10.12).
 /// </content>
 /// <remarks>
 /// <para>
@@ -40,6 +41,12 @@ namespace FulcrumFS.Backup;
 /// say that the chain lacks a file that a database still references, so the third step copies it.</item>
 /// <item>A variant that changes before or after its group was copied leaves a touch, which a run after k reports.</item>
 /// </list>
+/// <para>
+/// <b>In a chain of deleted files only</b> the steps are the same and no group is copied. The second step goes over the files that the journal gives as indeterminate
+/// in place of the groups of the repository, and puts their markers. So does the third with those of them that a run has moved since. What is deleted already
+/// lies before the first run that the chain can be restored to, and what is deleted from then on is reported by a later run, whose apply copies it. That first
+/// run is found as in a chain of all files: the markers are those of the moment at which the journal is read, which can be many runs after k, so they are wrong
+/// for a restore to a run in between.</para>
 /// </remarks>
 internal sealed partial class BackupChainApply
 {
@@ -214,7 +221,8 @@ internal sealed partial class BackupChainApply
         return isFound;
     }
 
-    // Copies every group that was in the repository at the run of the base and is not deleted, and marks those whose file is indeterminate.
+    // Copies every group that was in the repository at the run of the base and is not deleted, and marks those whose file is indeterminate. Where the chain does
+    // not hold what is live, it only does the second.
     private async ValueTask CopyRepositoryAsync()
     {
         var session = _owner.JournalSession;
@@ -229,20 +237,24 @@ internal sealed partial class BackupChainApply
         var toMark = new List<Guid>();
         HashSet<Guid>? marked = null;
 
-        await CopyGroupsAsync(RepoGroupWalk.ListForBackup(_owner.Layout), isWalk: true).ConfigureAwait(false);
+        await CopyGroupsAsync(_rules.HoldsLiveFiles ? RepoGroupWalk.ListForBackup(_owner.Layout) : [Sort(unresolved)], isWalk: true).ConfigureAwait(false);
 
         // Read once the walk is over, so a group that it did not meet had been moved before. Those that a change set has reported since are not here, and its
         // number is then below the first run that the chain can be restored to.
         var journal = await BackupBaseJournal.ReadAsync(_owner, _cancellationToken).ConfigureAwait(false);
-        var moved = journal.UnreportedDeletions.Where(f => RepoGroups.GetState(_owner.Layout, f) is not RepoGroupState.Live).ToList();
+        var moved = journal.UnreportedDeletions.Where(f =>
+            (_rules.HoldsLiveFiles || unresolved.Contains(f)) && RepoGroups.GetState(_owner.Layout, f) is not RepoGroupState.Live);
 
-        if (moved.Count > 0)
-        {
-            moved.Sort(BackupFileOrder.Compare);
-            await CopyGroupsAsync([moved], isWalk: false).ConfigureAwait(false);
-        }
-
+        await CopyGroupsAsync([Sort(moved)], isWalk: false).ConfigureAwait(false);
         ReportDamage();
+
+        static List<Guid> Sort(IEnumerable<Guid> files)
+        {
+            List<Guid> sorted = [.. files];
+            sorted.Sort(BackupFileOrder.Compare);
+
+            return sorted;
+        }
 
         // Copies groups that are given in their order, in step with one listing of the chain: the target is asked about none by itself.
         async ValueTask CopyGroupsAsync(IEnumerable<IReadOnlyList<Guid>> lists, bool isWalk)

@@ -190,6 +190,21 @@ internal sealed class BackupGroupCopyPlan
     }
 
     /// <summary>
+    /// Returns what is left of the plan for a chain that is not to have the group as the repository has it: what it says of the source and of the chain, and no
+    /// operation, so the chain's copy stays as it is.
+    /// </summary>
+    public BackupGroupCopyPlan WithoutCopy()
+    {
+        if (Outcome is not BackupGroupCopyOutcome.Copy)
+            return this;
+
+        return new(FileGuid, Place, BackupGroupCopyOutcome.UpToDate, IsHeldByChain, [], 0, 0, ChainBytes - BytesAdded + BytesRemoved, Damage, [])
+        {
+            IsSourceEmpty = IsSourceEmpty,
+        };
+    }
+
+    /// <summary>
     /// Opens the source file of an operation that is <see cref="BackupGroupOperation.IsFromSource"/>, or returns <see langword="null"/> if the group has changed
     /// since it was listed: the file is gone, by a tidy or because its group was moved, or another file has its name. The caller then lists
     /// the group and the chain again and decides again, and makes nothing more of this plan. The file's lock is not needed.

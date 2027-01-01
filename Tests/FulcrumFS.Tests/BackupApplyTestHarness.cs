@@ -27,6 +27,9 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
 
     public RepoLayout Layout => Repo.Layout;
 
+    // What the target is to hold. The groups of the base are then in the repository alone if it is only what is deleted.
+    public BackupTargetContent Content { get; private init; }
+
     public BackupTarget Target { get; set; } = null!;
 
     public FakeBackupTarget Fake => (FakeBackupTarget)Target;
@@ -60,12 +63,12 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
     public bool IsReclaimed { get; set; }
 
     // On a fake target, or on one in a directory of its own.
-    public static async Task<BackupApplyTestHarness> CreateAsync(bool isFileSystem = false)
+    public static async Task<BackupApplyTestHarness> CreateAsync(bool isFileSystem = false, BackupTargetContent content = BackupTargetContent.AllFiles)
     {
-        var h = new BackupApplyTestHarness(isFileSystem ? new(BackupChecksum.Crc32C) { AccessWait = RepoOwnerTestHarness.Timeout } : null);
+        var h = new BackupApplyTestHarness(isFileSystem ? new(BackupChecksum.Crc32C) { AccessWait = RepoOwnerTestHarness.Timeout } : null) { Content = content };
 
         await h.Repo.CreateRepositoryAsync();
-        h.Repo.AttachPolicyOnDisk(Policy);
+        h.Repo.AttachPolicyOnDisk(Policy with { Targets = [new(TargetId) { Content = content }] });
         h.Layout.Backup.ChangesDirectory.Create();
         h.Layout.Backup.TargetsDirectory.Create();
         h.Address = new(h.Layout.ReadInfoFile().RepositoryId!.Value, Guid.NewGuid());
@@ -153,7 +156,7 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
 
     public void WriteCursor(ChangeSetReference asOf, Guid? chainId = null)
     {
-        var cursor = new BackupCursorFile(chainId ?? Address.ChainId, BackupTargetContent.AllFiles, asOf);
+        var cursor = new BackupCursorFile(chainId ?? Address.ChainId, Content, asOf);
         BackupKeyFile.Write(Layout.Backup.GetCursorFile(TargetId), cursor.GetContent());
     }
 
@@ -179,9 +182,9 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
     }
 
     // With the ID of the last write of chain.info that the base has begun, if there was one.
-    public void WriteBase(ChangeSetReference? run = null, BackupTargetContent content = BackupTargetContent.AllFiles, Guid? writeId = null)
+    public void WriteBase(ChangeSetReference? run = null, BackupTargetContent? content = null, Guid? writeId = null)
     {
-        var file = new BackupBaseFile(Address.ChainId, content, run ?? Reference(1)) { WriteId = writeId };
+        var file = new BackupBaseFile(Address.ChainId, content ?? Content, run ?? Reference(1)) { WriteId = writeId };
         BackupKeyFile.Write(Layout.Backup.GetBaseFile(TargetId), file.GetContent());
     }
 
@@ -208,20 +211,21 @@ internal sealed class BackupApplyTestHarness : IAsyncDisposable
         Target = target ?? Target;
 
         var writer = await ArrangingTarget.OpenWriterAsync(Address, BackupChainOpenMode.CreateIfMissing, default);
+        var groups = Content is BackupTargetContent.AllFiles ? Base : [];
 
         await using (writer)
         {
-            var info = new BackupChainInfoFile(Address.ChainId, Address.RepositoryId, BackupTargetContent.AllFiles, Policy)
+            var info = new BackupChainInfoFile(Address.ChainId, Address.RepositoryId, Content, Policy)
             {
                 AsOf = Reference(1),
                 FirstRestorableRun = 2,
-                Bytes = Base.Values.Sum(Size),
+                Bytes = groups.Values.Sum(Size),
             };
 
             await writer.CommitAsync(
                 BackupChainLayout.ChainInfoFileKey, BackupContent.FromBytes(info.GetContent(Guid.NewGuid())), BackupCondition.None, default);
 
-            foreach (var (file, group) in Base)
+            foreach (var (file, group) in groups)
             {
                 foreach (var (name, content) in group.Files)
                     await writer.PutAsync($"{BackupChainLayout.GetGroupKey(file)}/{name}", BackupContent.FromBytes(Encoding.UTF8.GetBytes(content)), default);

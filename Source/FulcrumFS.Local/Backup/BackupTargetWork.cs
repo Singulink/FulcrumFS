@@ -43,11 +43,6 @@ internal sealed class BackupTargetWork : IBackupTargetWork
         bool makesBase = pass.Position.Cursor is null;
         var cursor = pass.Position.Cursor ?? await GetCursorOfBaseAsync(pass).ConfigureAwait(false);
 
-        // SEAM (the plan's 10.12, slice X1): the base of a chain that holds deleted files only, and the apply to it. Until they are built the pass fails before
-        // the target is asked for anything, and the gate holds. The base has begun all the same, so that no further run seals an empty change set for it.
-        if (pass.Target.Content is not BackupTargetContent.AllFiles)
-            throw new NotSupportedException($"This version of FulcrumFS cannot make backups to a target with the content '{pass.Target.Content}' yet.");
-
         // A chain whose base is not complete can have been made in part, or not at all, or have gone: it is made again under the same ID.
         var mode = makesBase ? BackupChainOpenMode.CreateIfMissing : BackupChainOpenMode.Existing;
         BackupChainWriter writer;

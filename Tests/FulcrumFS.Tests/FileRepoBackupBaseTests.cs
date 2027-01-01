@@ -109,14 +109,13 @@ public sealed class FileRepoBackupBaseTests
     [DataRow(FakeBackupOperation.OpenWriter)]
     [DataRow(FakeBackupOperation.Commit)]
     [DataRow(FakeBackupOperation.Put)]
-    [DataRow(null)]
-    public async Task TargetOnWhichNoBaseCanBeMade_CostsOneEmptyChangeSet_AndNotOneForEachRun(object? failing)
+    public async Task TargetOnWhichNoBaseCanBeMade_CostsOneEmptyChangeSet_AndNotOneForEachRun(object failing)
     {
         var owners = new RepoOwnerTestHarness();
         var target = new FakeBackupTarget(1);
         bool fails = true;
 
-        target.Calling = call => fails && call.Operation == (FakeBackupOperation?)failing
+        target.Calling = call => fails && call.Operation == (FakeBackupOperation)failing
             ? throw new BackupTargetException(BackupTargetErrorKind.AccessDenied, "The key lacks a right.")
             : Task.CompletedTask;
 
@@ -124,10 +123,7 @@ public sealed class FileRepoBackupBaseTests
         await repo.EnsureCreatedAsync(Token);
         var file = await AddAsync(repo, "file");
 
-        // Without a call that fails it is a target for deleted files only, which this version cannot make a chain for.
-        var policyTarget = new BackupPolicyTarget("local") { Content = failing is null ? BackupTargetContent.DeletedFilesOnly : BackupTargetContent.AllFiles };
-        var policy = new BackupPolicy(TimeSpan.FromDays(30), policyTarget) { TimeValidation = BackupTimeValidation.SystemClock };
-        await repo.SetBackupPolicyAsync(policy, cancellationToken: Token);
+        await repo.SetBackupPolicyAsync(BackupPolicyTestSupport.NewPolicy("local"), cancellationToken: Token);
         var changeSets = new SealedChangeSets(owners.Layout);
 
         for (int run = 1; run <= 4; run++)
@@ -139,9 +135,6 @@ public sealed class FileRepoBackupBaseTests
         }
 
         changeSets.All.Count.ShouldBe(1);
-
-        if (failing is null)
-            return;
 
         // The same base goes on once the target lets it.
         fails = false;

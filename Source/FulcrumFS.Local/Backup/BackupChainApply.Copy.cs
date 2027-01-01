@@ -58,19 +58,22 @@ internal sealed partial class BackupChainApply
                 var decision = await DecideAsync(file).ConfigureAwait(false);
                 bytesBefore += decision.ChainBytes - decision.BytesAdded + decision.BytesRemoved;
 
-                // The group of a deleted file can be gone from the repository after an earlier attempt. That the chain holds it is then all that matters, and
-                // if it does not, its add is taken to have been rolled back. A file of which only a variant changed is old, and has no record.
-                if (file.Kind is not { } kind || !(IsInRepository(decision) || (kind is ChangeSetLineKind.Deleted && decision.IsHeldByChain)))
+                bool isMarked = marked.Contains(file.FileGuid);
+
+                // The group of a deleted file can be gone from the repository after an earlier attempt. That the chain holds it is then all that matters. If it
+                // does not, a marker still says that the file was there, and without one its add is taken to have been rolled back. A file of which only a variant
+                // changed is old, and has no record.
+                if (file.Kind is not { } kind || !(IsInRepository(decision) || (kind is ChangeSetLineKind.Deleted && (decision.IsHeldByChain || isMarked))))
                     continue;
 
-                if (!decision.IsHeldByChain)
+                if (IsInRepository(decision) && _rules.IsRecordedAsAdded(kind, decision.IsHeldByChain, isMarked))
                     writer.Write(ManifestLine.Added(run, file.FileGuid, decision.ChainBytes));
 
                 if (kind is ChangeSetLineKind.Deleted)
                     writer.Write(ManifestLine.Deleted(run, file.FileGuid, decision.ChainBytes));
 
                 // A report that the file is there or is deleted ends that it was indeterminate, as its resolution does.
-                if (kind is ChangeSetLineKind.Resolved || (kind is not ChangeSetLineKind.Indeterminate && marked.Contains(file.FileGuid)))
+                if (kind is ChangeSetLineKind.Resolved || (kind is not ChangeSetLineKind.Indeterminate && isMarked))
                     writer.Write(ManifestLine.Resolved(run, file.FileGuid));
             }
 
@@ -156,10 +159,14 @@ internal sealed partial class BackupChainApply
                     if (FindDamage(group, damage))
                         filesLeftOut++;
 
-                    if (!IsInRepository(group.Decision) && !group.Decision.IsHeldByChain)
+                    bool isThere = IsInRepository(group.Decision) || group.Decision.IsHeldByChain;
+
+                    if (!isThere && !group.IsMarkedDeletion)
                         continue;
 
-                    foreach (var line in group.Records)
+                    // The chain did not get a group that has gone since the plan was made, so nothing says that it did. By an A a restore to an earlier run would leave
+                    // the file out, where the deletion alone says that it is missing.
+                    foreach (var line in group.Records.Where(r => isThere || r.Kind is not ManifestLineKind.Added))
                         writer.Write(line.WithBytes(group.Decision.ChainBytes));
 
                     if (group.File.Kind is ChangeSetLineKind.Indeterminate)
@@ -283,8 +290,10 @@ internal sealed partial class BackupChainApply
     // Lists the group in the repository, under the file's lock, and in the chain, and decides what the chain is to get.
     private async ValueTask<BackupGroupCopyPlan> DecideAsync(BackupChangedFile file)
     {
-        await _source.ReadSourceAsync(_owner, file.FileGuid, _owner.AccessWait, _cancellationToken).ConfigureAwait(false);
-        return await DecideAsync(file, await ListChainGroupAsync(file.FileGuid).ConfigureAwait(false)).ConfigureAwait(false);
+        var place = await _source.ReadSourceAsync(_owner, file.FileGuid, _owner.AccessWait, _cancellationToken).ConfigureAwait(false);
+        var held = _rules.CanBeHeld(file, place) ? await ListChainGroupAsync(file.FileGuid).ConfigureAwait(false) : [];
+
+        return await DecideAsync(file, held).ConfigureAwait(false);
     }
 
     // Decides by the last listing of the group in the repository and what the chain holds of it. A group of which a file has gone while it was compared is listed
@@ -297,6 +306,9 @@ internal sealed partial class BackupChainApply
         {
             _chain.Load(file.FileGuid, held);
             var plan = BackupGroupCopyPlan.Create(_source, _chain, file.VariantIds);
+
+            if (!_rules.IsCopied(file, plan.IsHeldByChain))
+                return plan.WithoutCopy();
 
             if (plan.FilesToCompare.Count is 0)
                 return plan;
@@ -329,7 +341,7 @@ internal sealed partial class BackupChainApply
     }
 
     // Adds what is wrong with the group in the repository by its last decision, which is reported and does not stop the target. Returns whether the file was left
-    // out for it.
+    // out for it, which a file is not that the chain was not to get.
     private bool FindDamage(GroupCopy group, List<RepoGroupDamage> found)
     {
         found.AddRange(group.Decision.Damage.Select(d => d.Kind is RepoGroupDamageKind.BackupMismatch ? d with { TargetId = _pass.TargetId } : d));
@@ -343,10 +355,10 @@ internal sealed partial class BackupChainApply
                 if (group.Decision.Damage.Count is 0)
                     found.Add(RepoGroupDamage.ForMissingMainFile(fileId));
 
-                return true;
+                return _rules.IsCopied(group.File, group.Decision.IsHeldByChain);
             case BackupGroupCopyOutcome.NotFound when IsLost(group):
                 found.Add(RepoGroupDamage.ForMissingGroup(fileId));
-                return true;
+                return _rules.IsCopied(group.File, group.Decision.IsHeldByChain);
             default:
                 return false;
         }
@@ -354,21 +366,38 @@ internal sealed partial class BackupChainApply
 
     // Whether a group is what an add left that could neither move its main file into the group nor remove the group again. Its transaction then has a deletion of
     // the file, which nobody ever had. The main file is the first that an add brings, so a group with anything else in it is not from there.
-    private static bool IsOfFailedAdd(GroupCopy group)
+    private bool IsOfFailedAdd(GroupCopy group)
     {
-        return group.File.Kind is ChangeSetLineKind.Deleted && group.Decision is { IsSourceEmpty: true, IsHeldByChain: false } && !group.IsAddPlanned;
+        return group.File.Kind is ChangeSetLineKind.Deleted && group.Decision is { IsSourceEmpty: true, IsHeldByChain: false } && !IsPlannedCopyMissing(group);
     }
 
     // Whether a group that is not in the repository should be there. Only a deletion that every target has got removes one, so that of a file of which a variant
     // changed can have gone by a later deletion, and that of a deleted file after an earlier attempt, or because its add was rolled back. But where the plan was
     // to bring a deleted file to the chain, the repository had it when this apply began, and has to keep it until the manifest is there. What the chain holds of
     // it by then can be a part.
-    private static bool IsLost(GroupCopy group) => group.File.Kind switch
+    private bool IsLost(GroupCopy group) => group.File.Kind switch
     {
         null => false,
-        ChangeSetLineKind.Deleted => group.IsAddPlanned,
+        ChangeSetLineKind.Deleted => IsPlannedCopyMissing(group),
         _ => true,
     };
+
+    // Whether the plan says of a deleted file that the chain was to have more than it has, now that the repository has nothing to copy any more. An add says so by
+    // itself. Where a deletion alone brings a group, its record has the size that the group was to have, which is that of the chain's copy if an earlier run has
+    // brought it.
+    private bool IsPlannedCopyMissing(GroupCopy group)
+    {
+        foreach (var record in group.Records)
+        {
+            if (record.Kind is ManifestLineKind.Added)
+                return true;
+
+            if (record.Kind is ManifestLineKind.Deleted)
+                return !group.Decision.IsHeldByChain || (_rules.IsCopyPlanned(record.Kind) && record.Bytes != group.Decision.ChainBytes);
+        }
+
+        return false;
+    }
 
     private static bool IsInRepository(BackupGroupCopyPlan decision) => decision.Outcome is BackupGroupCopyOutcome.UpToDate or BackupGroupCopyOutcome.Copy;
 
@@ -380,8 +409,8 @@ internal sealed partial class BackupChainApply
         // What the plan of the apply says of the file.
         public IReadOnlyList<ManifestLine> Records { get; } = records;
 
-        // Whether the plan of the apply was to bring the file to the chain.
-        public bool IsAddPlanned => Records.Any(r => r.Kind is ManifestLineKind.Added);
+        // Whether the plan of the apply has found a marker of the deleted file, which says that the file was there, whatever has become of its group.
+        public bool IsMarkedDeletion => File.Kind is ChangeSetLineKind.Deleted && Records.Any(r => r.Kind is ManifestLineKind.Resolved);
 
         // The newest decision.
         public BackupGroupCopyPlan Decision { get; set; } = decision;

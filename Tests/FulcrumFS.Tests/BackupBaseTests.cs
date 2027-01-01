@@ -631,13 +631,19 @@ public sealed class BackupBaseTests
     [DataRow("a write before the first attempt", "last written by another history")]
     public async Task ChainThatIsNotThatOfTheBase_StopsTheTarget_AndNothingIsWritten(string problem, string message)
     {
-        await using var h = await CreateAsync();
+        foreach (var content in Enum.GetValues<BackupTargetContent>())
+            await CheckThatItStopsAsync(content, problem, message);
+    }
+
+    private static async Task CheckThatItStopsAsync(BackupTargetContent content, string problem, string message)
+    {
+        await using var h = await CreateAsync(content: content);
         ArrangeRepository(h);
         h.SealBase();
         var writeId = Guid.NewGuid();
         h.WriteBase(writeId: writeId);
         await h.OpenOwnerAsync();
-        var info = new BackupChainInfoFile(h.Address.ChainId, h.Address.RepositoryId, BackupTargetContent.AllFiles, Policy);
+        var info = new BackupChainInfoFile(h.Address.ChainId, h.Address.RepositoryId, content, Policy);
         SetInfo(info);
 
         switch (problem)
@@ -649,10 +655,10 @@ public sealed class BackupBaseTests
                 SetInfo(info with { Closing = new BackupChainClosing(null, null), IsBeingDeleted = true });
                 break;
             case "another content":
-                SetInfo(new BackupChainInfoFile(info.ChainId, info.RepositoryId, BackupTargetContent.DeletedFilesOnly, Policy));
+                SetInfo(new BackupChainInfoFile(info.ChainId, info.RepositoryId, BackupTargetContent.DeletedFilesOnly - (int)content, Policy));
                 break;
             case "another chain":
-                SetInfo(new BackupChainInfoFile(Guid.NewGuid(), info.RepositoryId, BackupTargetContent.AllFiles, Policy));
+                SetInfo(new BackupChainInfoFile(Guid.NewGuid(), info.RepositoryId, content, Policy));
                 break;
             case "malformed":
                 h.Fake.SetObject(h.Address, InfoKey, "version=1\n"u8.ToArray());

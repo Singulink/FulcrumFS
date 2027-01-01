@@ -104,8 +104,9 @@ public sealed partial class FileRepo
     /// has no backup services end as <see cref="FileRepoRunOutcome.BackupNotConfigured"/>: they remove no deleted file, and the repository's records grow
     /// until an instance that has them makes a run.</para>
     /// <para>
-    /// <b>This version of the library makes no backups to a target for deleted files only yet</b> (see <see cref="BackupPolicyTarget.Content"/>). The changes for such a
-    /// target and all deleted files stay in the repository until a version that makes them opens it.</para>
+    /// <b>A target for deleted files only</b> (see <see cref="BackupTargetContent.DeletedFilesOnly"/>) gets no copy of a file before it is deleted. A policy that has
+    /// no other target protects against deletions, and not against the loss of the repository. This version of the library cannot restore from such a chain yet.
+    /// </para>
     /// <para>
     /// If the call fails while it writes, the repository has either the policy before or the one given, never a part of one, and the call can be made
     /// again.</para>

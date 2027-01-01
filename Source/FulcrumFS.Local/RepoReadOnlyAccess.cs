@@ -390,13 +390,14 @@ internal sealed class RepoReadOnlyAccess
         return new RepoFileFlags(flags);
     }
 
-    // Adds the files that the plan of an apply which has not committed its manifest adds to the chain. A plan up to the newest run of the chain means nothing.
+    // Adds the files that the plan of an apply which has not committed its manifest brings to the chain. A plan up to the newest run of the chain means nothing.
     // That run is the higher of the newest manifest and the run the chain is as of, whose manifest a trim can have removed.
     private async ValueTask AddPlannedFilesAsync(
         FileSystemBackupReader reader, BackupChainInfoFile chain, JournalFileFlagsTable flags, CancellationToken cancellationToken)
     {
         const string prefix = BackupChainLayout.BackupsDirectoryKey + "/";
         var address = new BackupChainAddress(chain.RepositoryId, chain.ChainId);
+        var rules = new BackupContentRules(chain.Content);
         var planRuns = new List<long>();
         long newestRun = chain.AsOf?.Run ?? 0;
 
@@ -428,7 +429,7 @@ internal sealed class RepoReadOnlyAccess
 
                 while (plan.TryRead(out var line))
                 {
-                    if (line.Kind is ManifestLineKind.Added)
+                    if (rules.IsCopyPlanned(line.Kind))
                         flags.Add(line.FileGuid, JournalFileFlags.Indeterminate);
                 }
             }

@@ -27,6 +27,8 @@ namespace FulcrumFS.Backup;
 /// manifest ends and the plan, replaces <c>chain.info</c>, and last writes the cursor. Each step can be made again, and an apply that was interrupted is gone
 /// on with by what the chain holds: its plan, its manifest, or a <c>chain.info</c> that is one change set ahead of the cursor. The files on the way are local
 /// ones (see <see cref="BackupWorkFiles"/>), so nothing is held in memory for each file of a change set but the indeterminate ones and those with damage.</para>
+/// <para>
+/// <b>A chain of deleted files only</b> goes through the same steps. <see cref="BackupContentRules"/> says in what it differs.</para>
 /// </remarks>
 internal sealed partial class BackupChainApply
 {
@@ -38,6 +40,7 @@ internal sealed partial class BackupChainApply
     private readonly BackupTargetPass _pass;
     private readonly BackupChainWriter _writer;
     private readonly CancellationToken _cancellationToken;
+    private readonly BackupContentRules _rules;
 
     private BackupCursorFile _cursor;
     private BackupChainInfoObject _info = null!;
@@ -63,6 +66,7 @@ internal sealed partial class BackupChainApply
         _writer = writer;
         _cursor = cursor;
         _cancellationToken = cancellationToken;
+        _rules = new BackupContentRules(pass.Target.Content);
     }
 
     /// <summary>

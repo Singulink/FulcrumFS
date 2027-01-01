@@ -46,7 +46,8 @@ internal readonly record struct ManifestLine : IComparable<ManifestLine>
     public long Bytes { get; }
 
     /// <summary>
-    /// Creates a line that says the chain got the group with the run.
+    /// Creates a line that says the chain got the group with the run, or in a chain of deleted files only that the file was added (see
+    /// <see cref="BackupContentRules.IsRecordedAsAdded"/>).
     /// </summary>
     public static ManifestLine Added(long run, Guid fileGuid, long bytes) => new(ManifestLineKind.Added, run, fileGuid, bytes);
 
@@ -93,7 +94,8 @@ internal readonly record struct ManifestLine : IComparable<ManifestLine>
 internal enum ManifestLineKind : byte
 {
     /// <summary>
-    /// The chain got the group with the run.
+    /// The chain got the group with the run. In a chain of deleted files only, which gets a group with its deletion: the file was added in the run, and nothing had
+    /// said before that it was there. Its size is then zero.
     /// </summary>
     Added = (byte)'A',
 

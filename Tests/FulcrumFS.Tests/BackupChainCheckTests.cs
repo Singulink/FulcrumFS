@@ -47,7 +47,13 @@ public sealed class BackupChainCheckTests
     [DataRow("cursor at the run by another change set", "no change sets from")]
     public async Task ChainThatIsNotTheOneOfTheCursor_StopsTheTarget_AndNothingIsWritten(string problem, string message)
     {
-        await using var h = await CreateAsync();
+        foreach (var content in Enum.GetValues<BackupTargetContent>())
+            await CheckThatItStopsAsync(content, problem, message);
+    }
+
+    private static async Task CheckThatItStopsAsync(BackupTargetContent content, string problem, string message)
+    {
+        await using var h = await CreateAsync(content: content);
         await h.MakeBaseAsync();
         h.SetGroup(_file, RepoGroupPlace.Files, "$main.txt=main");
 
@@ -111,7 +117,7 @@ public sealed class BackupChainCheckTests
                 SetInfo(info with { Closing = new BackupChainClosing(1, null), IsBeingDeleted = true });
                 break;
             case "another content":
-                SetInfo(new BackupChainInfoFile(info.ChainId, info.RepositoryId, BackupTargetContent.DeletedFilesOnly, Policy)
+                SetInfo(new BackupChainInfoFile(info.ChainId, info.RepositoryId, BackupTargetContent.DeletedFilesOnly - (int)info.Content, Policy)
                 {
                     AsOf = info.AsOf,
                     FirstRestorableRun = 2,
@@ -343,48 +349,7 @@ public sealed class BackupChainCheckTests
         h.Layout.Backup.GetBaseFile(TargetId).Exists.ShouldBe(!isSameChain);
     }
 
-    // --- What cannot be done yet, and a lease that is held ---
-
-    // The chains of deleted files only are built by a later slice. Until then such a pass fails without a call to the target and holds the gate. The base has
-    // begun, which keeps every further run from sealing for it.
-    [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task TargetForDeletedFilesOnly_FailsBeforeTheTargetIsAskedForAnything(bool hasCursor)
-    {
-        const BackupTargetContent Content = BackupTargetContent.DeletedFilesOnly;
-
-        await using var h = await CreateAsync();
-        await h.MakeBaseAsync();
-        h.Layout.Backup.GetCursorFile(TargetId).Delete();
-
-        h.Repo.AttachPolicyOnDisk(new BackupPolicy(TimeSpan.FromDays(30), new BackupPolicyTarget(TargetId) { Content = Content })
-        {
-            TimeValidation = BackupTimeValidation.SystemClock,
-        });
-
-        if (hasCursor)
-            BackupKeyFile.Write(h.Layout.Backup.GetCursorFile(TargetId), new BackupCursorFile(h.Address.ChainId, Content, Reference(1)).GetContent());
-
-        int calls = 0;
-
-        h.Fake.Calling = _ =>
-        {
-            calls++;
-            return Task.CompletedTask;
-        };
-
-        await h.OpenOwnerAsync();
-        var files = BackupPolicyTestSupport.TargetFiles(h.Layout);
-
-        h.CompleteRun(1, startsBase: true);
-        await RepoOwnerTestHarness.WaitUntilAsync(() => h.Status.State is BackupTargetState.Failed);
-
-        h.Status.Failure.ShouldBeOfType<NotSupportedException>();
-        calls.ShouldBe(0);
-        BackupPolicyTestSupport.TargetFiles(h.Layout).ShouldBe(hasCursor ? files : [TargetId + ".base"]);
-        h.Owner.BackupTargets.ReadGate().DestroyableThrough.ShouldBe(hasCursor ? Reference(1) : null);
-    }
+    // --- A lease that is held ---
 
     [TestMethod]
     [DataRow(false)]

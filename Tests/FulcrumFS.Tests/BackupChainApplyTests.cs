@@ -323,6 +323,67 @@ public sealed class BackupChainApplyTests
         h.Status.FilesLeftOut.ShouldBe(isDamage ? 1 : 0);
     }
 
+    // A marker says that the file was there, so its deletion is recorded and ends the marker, whenever the group was lost: nothing else would end it. But the chain
+    // never got the group, and an A would say so: a restore to the run before would leave the file out by it, and not say that it is missing.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task MarkedFileThatTheChainLacks_WhoseGroupIsLostWhenItIsDeleted_HasItsDeletionAndNoAdd(bool isLostAfterThePlan)
+    {
+        await using var h = await CreateAsync();
+        await h.MakeBaseAsync();
+        var lost = File(1);
+        var there = File(2);
+
+        foreach (var file in new[] { lost, there })
+        {
+            h.Fake.SetObject(h.Address, BackupChainLayout.GetIndeterminateKey(file), []);
+            h.SetGroup(file, RepoGroupPlace.Retained, "$main.txt=main");
+        }
+
+        h.Seal(ChangeSetLine.Deleted(lost), ChangeSetLine.Deleted(there));
+        ManifestLine[]? planned = null;
+
+        if (!isLostAfterThePlan)
+            h.RemoveGroup(lost);
+
+        h.Fake.Calling = call =>
+        {
+            // The first copy, which is that of the file itself if its group is still there. The plan is committed by then, and says what was to come.
+            if (planned is null && call.Operation is FakeBackupOperation.Put)
+            {
+                planned = ParseManifest(System.Text.Encoding.UTF8.GetString(h.Fake.GetObjects(h.Address)[BackupChainLayout.GetPlanKey(2)])).Lines;
+                h.RemoveGroup(lost);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        var chain = await h.ApplyAllAsync();
+
+        planned.ShouldNotBeNull().Where(l => l.FileGuid == lost).Select(l => l.Kind).ShouldBe(
+            isLostAfterThePlan ? [ManifestLineKind.Added, ManifestLineKind.Deleted, ManifestLineKind.Resolved] : [ManifestLineKind.Deleted, ManifestLineKind.Resolved]);
+
+        ManifestOf(chain, 2).Lines.ShouldBe(
+        [
+            ManifestLine.Deleted(2, lost, 0),
+            ManifestLine.Resolved(2, lost),
+            ManifestLine.Added(2, there, 4),
+            ManifestLine.Deleted(2, there, 4),
+            ManifestLine.Resolved(2, there),
+        ]);
+
+        GroupsOf(chain).Keys.ShouldBe([there]);
+        MarkersOf(chain).ShouldBeEmpty();
+        h.DrainDamage().ShouldBe([RepoGroupDamage.ForMissingGroup(new FileId(lost))]);
+        h.Status.FilesLeftOut.ShouldBe(1);
+
+        var results = await BackupChainRestoreTests.EvaluateAsync(h, chain, new RestoreSpan(2, 1));
+        var result = results.Single(r => r.FileGuid == lost);
+        (result.Outcome, result.IsInChain, result.HasDeletion).ShouldBe((RestoreOutcome.Indeterminate, false, true));
+        results.Single(r => r.FileGuid == there).Outcome.ShouldBe(RestoreOutcome.LeftOut);
+    }
+
     // Format version 2 accepted extensions that are not well-formed text, which no key can have. The main file is there, so it is not said to be missing.
     [TestMethod]
     public async Task GroupWhoseMainFileHasNoKey_IsLeftOut_AndIsReportedForThatOnly()
