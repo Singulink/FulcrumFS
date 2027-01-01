@@ -1,7 +1,7 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// Finds the groups in the files directory of a repository, by the names of the directories.
+/// Finds the groups in the files directory of a repository, or in the retained directory, by the names of the directories.
 /// </summary>
 internal static class RepoGroupWalk
 {
@@ -30,11 +30,19 @@ internal static class RepoGroupWalk
     /// not answer. A backup that took it for an empty one would be complete without its files.
     /// </remarks>
     /// <exception cref="IOException">A directory could not be listed, or has gone.</exception>
-    public static IEnumerable<IReadOnlyList<Guid>> ListForBackup(RepoLayout layout)
+    public static IEnumerable<IReadOnlyList<Guid>> ListForBackup(RepoLayout layout) => List(layout.FilesDirectory);
+
+    /// <summary>
+    /// Lists every group in the retained directory, as <see cref="ListForBackup"/> lists those in the files directory.
+    /// </summary>
+    /// <exception cref="IOException">A directory could not be listed, or has gone.</exception>
+    public static IEnumerable<IReadOnlyList<Guid>> ListRetained(RepoLayout layout) => List(layout.RetainedDirectory);
+
+    private static IEnumerable<IReadOnlyList<Guid>> List(IAbsoluteDirectoryPath directory)
     {
         var files = new List<Guid>();
 
-        foreach (var shard1 in ListShards(layout.FilesDirectory))
+        foreach (var shard1 in ListShards(directory))
         {
             foreach (var shard2 in ListShards(shard1))
             {

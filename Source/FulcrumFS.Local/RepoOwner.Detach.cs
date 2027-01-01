@@ -14,8 +14,8 @@ internal sealed partial class RepoOwner
     // Written by a session start, and inside the entry of a run.
     private volatile bool _isDetaching;
 
-    // The targets whose chain the last detach gave up without knowing it, for the next call that removes or attaches a policy to name. Forgotten with the instance.
-    private IReadOnlyList<BackupChainLeftOpen> _unknownChainsOfDetach = [];
+    // Whether this instance has filed what the detach that is under way releases, in this session. The next try goes on from there, and files nothing twice.
+    private bool _isDetachFiled;
 
     /// <summary>
     /// Gets a value indicating whether a detach of the backup policy is under way, or was interrupted and is still to be finished, as the info file says it. The
@@ -35,32 +35,30 @@ internal sealed partial class RepoOwner
     /// <item>The work on every target is cancelled and the gate closed to it, which waits for no pass. The chains that the files of the targets name are read. Then
     /// the info file gets the flag <c>detaching</c>. <b>That is the point at which the detach has happened:</b> from here on it is finished, whatever
     /// interrupts it, and nothing is sealed, applied or reclaimed any more.</item>
-    /// <item>Every change set that is still present is read, for the deletions whose group is in the retained directory. The journal is cut only after that, so that a
-    /// detach which cannot read one leaves no segment behind at each try. What the cut closed is read into a new carry: the lines of every transaction that has not
-    /// ended, as they are, whether a run still has to act on it or it is not finished. The deletions that runs have released or reported, its <c>P</c> and
-    /// <c>Q</c> lines, are left out.</item>
-    /// <item>These go to a waiting file of today, together with those of the change sets. They are deletions recorded at the detach from then on, which the removal
-    /// rule governs like any other. The file is flushed and in place before anything that named them goes.</item>
+    /// <item>The retained directory is listed. The journal is cut only after that, so that a detach which cannot list it leaves no segment behind at each try. What the
+    /// cut closed is read into a new carry: the lines of every transaction that has not ended, as they are, whether a run still has to act on it or it is not
+    /// finished. The deletions that runs have released or reported, its <c>P</c> and <c>Q</c> lines, are left out.</item>
+    /// <item>These go to a waiting file of today, together with a deletion of every group that is in the retained directory. They are deletions recorded at the detach
+    /// from then on, which the removal rule governs like any other. The file is flushed and in place before anything that named them goes.</item>
     /// <item>The carry is moved into place, after an ownership check that began after everything was read, and the input is deleted.</item>
     /// <item><c>backup/</c> is removed except <c>backup/seq</c>, which is written first if it is behind: from then on nothing else says which run number was the
-    /// last. The change sets go first, so that a detach that has to be made again files none of them twice, and the files of the targets last, since they
-    /// name the chains.</item>
+    /// last. The files of the targets go last, since they name the chains.</item>
     /// <item>The info file is written without the policy and without the flag.</item>
     /// <item>With nothing held, the chains are closed where that can be done, for no longer than the usual access wait. One that cannot be is tried again by each
     /// later run.</item>
     /// </list>
     /// <para>
-    /// <b>An interruption</b> after the first step leaves the flag, and the detach is made again from its first step. Repeating one changes nothing: a deletion that is
-    /// filed twice finds no group the second time. The chains that were read are kept in memory; after a restart they are read again, as far as their files are
-    /// still there. The others stay open, and nothing names them.</para>
+    /// <b>An interruption</b> after the first step leaves the flag, and the detach is made again. An instance that had moved the carry into place goes on from there; after
+    /// another session start it begins with its first step. Repeating one changes nothing: a deletion that is filed twice finds no group the second time. The chains that
+    /// were read are kept in memory; after a restart they are read again, as far as their files are still there. The others stay open, and nothing names them.</para>
     /// <para>
-    /// <b>A change set names nothing but retained groups to a detach.</b> A deleted group that is still in the files directory is named by the journal: by a <c>P</c> or a
-    /// <c>Q</c> line, or by its transaction if the run that reported it was stopped before its carry was in place. So a change set that the repository did not write
-    /// takes no file away that is in use.</para>
+    /// <b>No change set is read.</b> A group comes into the retained directory only once its deletion is committed, or resolved to be one, and never goes back, so each
+    /// that is there is a deleted file, whoever named it. A deleted group that is still in the files directory is named by the journal: by a <c>P</c> or a <c>Q</c> line, or
+    /// by its transaction or its waiting file if the run that reported it was stopped before its carry was in place. So a change set has nothing to add, and one that
+    /// is damaged, cannot be read or is not the repository's own keeps nothing from being detached and nothing from being removed.</para>
     /// <para>
-    /// <b>A change set that holds damage,</b> or is not one of the repository's own by its number or by what is before and after it, does not keep the policy from being
-    /// detached. The deleted files that it alone names stay in the retained directory for good, which costs space, and the next result of a run names it. <b>One that
-    /// cannot be read</b> for another reason fails the detach before the cut, since it can be a file that something holds for a moment.</para>
+    /// <b>A file of a target that cannot be read</b> leaves its chain open, which is said (see <see cref="BackupChainLeftOpen.ChainId"/>). It is deleted like the others.
+    /// Only if <c>backup/seq</c> is missing or damaged as well does it fail the detach, since it can be all that says which run number was the last.</para>
     /// <para>
     /// <b><see cref="PolicyLock"/> is not entered.</b> A commit that removes goes by whether the repository has a policy, and it does until the last step is done. One that
     /// sees it a moment longer leaves its deletions for a run.</para>
@@ -90,13 +88,13 @@ internal sealed partial class RepoOwner
             if (!HasBackupPolicy)
             {
                 // A run can have finished the detach of a call that failed.
-                var unknown = TakeUnknownChainsOfDetach();
+                var unknown = TakeUnknownChains();
                 return unknown.Count is 0 ? BackupPolicyChangeResult.Unchanged : new(changed: false, attached: false, targetsAdded: [], targetsRemoved: [], unknown);
             }
 
             if (await TryDetachAsync(current, cancellationToken).ConfigureAwait(false))
             {
-                IReadOnlyList<BackupChainLeftOpen> leftOpen = [.. await CloseChainsOfDetachAsync().ConfigureAwait(false), .. TakeUnknownChainsOfDetach()];
+                IReadOnlyList<BackupChainLeftOpen> leftOpen = [.. await CloseChainsOfDetachAsync().ConfigureAwait(false), .. TakeUnknownChains()];
                 return new(changed: true, attached: false, targetsAdded: [], targetsRemoved: [.. (current?.Policy.Targets ?? []).Select(t => t.Id)], leftOpen);
             }
         }
@@ -149,18 +147,6 @@ internal sealed partial class RepoOwner
         return BackupTargets.CloseChainsAsync(BackupTargets.GetChainsToClose(), _lifetime.Token);
     }
 
-    private IReadOnlyList<BackupChainLeftOpen> TakeUnknownChainsOfDetach() => Interlocked.Exchange(ref _unknownChainsOfDetach, []);
-
-    // Keeps the chains that a detach gives up. It is done again by each try, and the files that named them can be gone by then.
-    private void KeepChainsOfDetach(List<BackupChainLeftOpen> chains)
-    {
-        BackupTargets.CloseAtNextRun(chains);
-
-        var unknown = _unknownChainsOfDetach.ToList();
-        AddChains(unknown, chains.Where(c => c.ChainId is null));
-        Volatile.Write(ref _unknownChainsOfDetach, unknown);
-    }
-
     // MUST BE CALLED INSIDE THE ENTRY OF A RUN. The first step of a detach: gives every target up, and has the info file say that the detach is under way. Until the
     // write begins, the token of the caller ends it with nothing changed.
     private async ValueTask BeginDetachAsync(CancellationToken cancellationToken, CancellationToken entryToken)
@@ -189,10 +175,10 @@ internal sealed partial class RepoOwner
         }
 
         // In this order, so that no commit finds a repository without a policy in between.
+        _isDetachFiled = false;
         _isDetaching = true;
         SetLoadedPolicy(null);
-        Volatile.Write(ref _unknownChainsOfDetach, []);
-        KeepChainsOfDetach(chains);
+        KeepChains(chains);
     }
 
     /// <summary>
@@ -207,10 +193,13 @@ internal sealed partial class RepoOwner
     public async ValueTask FinishDetachAsync(CancellationToken cancellationToken)
     {
         // After a restart, nothing but their files names the chains.
-        KeepChainsOfDetach(await ReadChainsOfTargetFilesAsync(static _ => true, cancellationToken).ConfigureAwait(false));
+        KeepChains(await ReadChainsOfTargetFilesAsync(static _ => true, cancellationToken).ConfigureAwait(false));
         StepHook?.Invoke(RepoOwnerStep.DetachBegun);
 
-        await ReleaseReportedDeletionsAsync(cancellationToken).ConfigureAwait(false);
+        // Since then nothing has come into the retained directory, and no run has written a carry.
+        if (!_isDetachFiled)
+            await ReleaseReportedDeletionsAsync(cancellationToken).ConfigureAwait(false);
+
         await RemoveBackupFilesAsync(cancellationToken).ConfigureAwait(false);
 
         var info = Layout.ReadInfoFile().WithBackupPolicyAttached(false).WithDetaching(false);
@@ -238,9 +227,9 @@ internal sealed partial class RepoOwner
         listing.DeleteTemporaryFiles();
         listing.DeleteLeftovers();
 
-        // Before the cut: a change set that cannot be read fails the detach, and each try would leave one more segment.
+        // Before the cut: a directory that cannot be listed fails the detach, and each try would leave one more segment.
         var deletions = new DetachedDeletions(directory);
-        AddDeletionsOfChangeSets(deletions, cancellationToken);
+        AddRetainedGroups(deletions, cancellationToken);
 
         // The transactions that go on after the cut: what they append is in the new segment.
         var unfinished = new HashSet<JournalTransactionId>();
@@ -300,6 +289,7 @@ internal sealed partial class RepoOwner
         // What a transaction that goes on still has to say comes in the new segment. Every other one that was carried is for the next run to act on.
         bool holdsWork = reader.Transactions.Any(t => t.Value.State is not JournalReadState.Ended && !unfinished.Contains(t.Key));
         Journal.NoteCarryInPlace([], [], [], [], holdsWork, holdsWork);
+        _isDetachFiled = true;
 
         StepHook?.Invoke(RepoOwnerStep.DetachCarryMoved);
         listing.DeleteInput(carry);
@@ -320,131 +310,61 @@ internal sealed partial class RepoOwner
         return error;
     }
 
-    // Adds the deletions of every change set that is present and whose group is in the retained directory. The others are named by the journal (see
-    // RemoveBackupPolicyAsync), and a filed deletion would be carried out on the files directory as well.
+    // Adds a deletion of every group in the retained directory. None has come there but by a deletion, and none goes from there but to be destroyed. A reclaim has been
+    // cancelled, and a group that it had taken out is not listed, or is not found when the deletion is carried out.
     //
-    // One that holds damage gives none of its lines: a file ID in it need not be the one that was written. Neither does one that is not the repository's own, as a
-    // reclaim has it (see RepoBackupTargets.FindForeignChangeSet), by its number, and by what it says of the one before it. Those are passed over and reported. They are
-    // gone through from the last one down: a file says which one is before it, and backup/seq names the last one, or one before it.
-    //
-    // The cursors are not gone by, as a reclaim does: one that is not the repository's own would have its own change sets passed over, and what they alone name would
-    // stay for good. To remove the policy is a way out for a target that stopped for that.
-    private void AddDeletionsOfChangeSets(DetachedDeletions deletions, CancellationToken cancellationToken)
+    // A group that is in the files directory as well is left out. The repository makes no such pair but where the move of a deleted group found its name taken, and
+    // then the journal names the deletion. Anything else has copied a group there, and a filed deletion would take the file away that is in use. What a volume that has
+    // gone away answers is not gone by: the check that precedes the move of the waiting file began later. A look into the files directory that could not be made
+    // files nothing, as in RepoDeletions: the detach fails, and goes on once the look can be made.
+    private void AddRetainedGroups(DetachedDeletions deletions, CancellationToken cancellationToken)
     {
-        var files = ListChangeSetFiles();
+        using var shards = RepoGroupWalk.ListRetained(Layout).GetEnumerator();
 
-        if (files.Count is 0)
-            return;
-
-        var last = TryReadLastSealed();
-        var failures = new List<Exception>();
-        ChangeSetHeader? after = null;
-
-        foreach (var (run, file) in Enumerable.Reverse(files))
+        while (MoveNext())
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            foreach (var fileGuid in shards.Current)
+            {
+                if (!IsInFiles(fileGuid))
+                    deletions.Add(fileGuid);
+            }
+        }
+
+        bool MoveNext()
+        {
             try
             {
-                using var stream = file.OpenStream(FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, bufferSize: 0, FileOptions.SequentialScan);
-                ChangeSetHeader header;
-
-                using (var reader = ChangeSetReader.Open(stream))
-                {
-                    header = reader.Header;
-                    reader.Verify();
-                }
-
-                if (FindForeign(run, header, after, last) is { } foreign)
-                    throw new InvalidDataException(foreign);
-
-                after = header;
-                stream.Position = 0;
-
-                using (var reader = ChangeSetReader.Open(stream))
-                {
-                    while (reader.TryRead(out var line))
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-
-                        // What a volume that has gone away answers here is not gone by: the check that precedes the move of the waiting file began later.
-                        if (line.Kind is ChangeSetLineKind.Deleted && Layout.GetRetainedGroupDirectory(line.FileGuid).Exists)
-                            deletions.Add(line.FileGuid);
-                    }
-                }
-            }
-            catch (Exception ex) when (ex is InvalidDataException or NotSupportedException)
-            {
-                failures.Add(new InvalidDataException(
-                    $"The file '{file.PathDisplay}', in which a housekeeping run had reported its changes to the backup, could not be used when the backup policy was " +
-                    $"removed. Deleted files that it names can stay in '{Layout.RetainedDirectory.PathDisplay}': {ex.Message}",
-                    ex));
+                return shards.MoveNext();
             }
             catch (IOException ex)
             {
-                throw new IOException(
-                    $"The removal of the backup policy cannot go on, because the file '{file.PathDisplay}', in which a housekeeping run had reported its changes to the " +
-                    "backup, cannot be read. Make it readable, or move it out of that directory: the next housekeeping run, or the next call, then goes on. " +
-                    $"Deleted files that only a file which was moved away names stay in '{Layout.RetainedDirectory.PathDisplay}': {ex.Message}",
-                    ex);
+                throw CreateDetachBlocked($"what is in the directory '{Layout.RetainedDirectory.PathDisplay}' cannot be listed", "Make it readable", ex);
             }
         }
 
-        if (failures.Count > 0)
-            BackupTargets.NoteDetachFailure(failures.Count is 1 ? failures[0] : new AggregateException("Several change sets could not be used.", failures));
-    }
-
-    // Says what is wrong with a change set that is not one of the repository's own, or returns null. The one after it is the last that was found to be one.
-    private static string? FindForeign(long run, ChangeSetHeader header, ChangeSetHeader? after, ChangeSetReference? last)
-    {
-        if (header.Reference.Run != run)
-            return $"The change set of run {run} has the number of another, '{header.Reference}'.";
-
-        if (last is { } sealedLast)
+        // The state says why nothing was found, and throws where it could not look. Anything but a directory under the name counts as there.
+        bool IsInFiles(Guid fileGuid)
         {
-            if (sealedLast.Run == run && sealedLast != header.Reference)
-                return $"The change set is '{header.Reference}', and the repository has '{sealedLast}' as that of the run.";
+            var group = Layout.GetGroupDirectory(fileGuid);
 
-            if (sealedLast.Run < run && sealedLast.Run >= (header.Previous?.Run ?? 0) && sealedLast != header.Previous)
-                return $"The change set '{header.Reference}' follows '{header.Previous?.ToString() ?? "none"}', and the repository has '{sealedLast}' before it.";
-        }
-
-        if (after is not null && run >= (after.Previous?.Run ?? 0) && after.Previous != header.Reference)
-            return $"The change set is '{header.Reference}', and the one after it, '{after.Reference}', follows '{after.Previous?.ToString() ?? "none"}'.";
-
-        return null;
-    }
-
-    // The change set that backup/seq names, or null if the file is not there or cannot be read, which keeps nothing from being gone by but itself.
-    private ChangeSetReference? TryReadLastSealed()
-    {
-        try
-        {
-            return Layout.Backup.SequenceFile.Exists ? BackupSequenceFile.Parse(BackupKeyFile.Read(Layout.Backup.SequenceFile)).File?.Last : null;
-        }
-        catch (IOException)
-        {
-            return null;
+            try
+            {
+                return group.State is not (EntryState.ParentExists or EntryState.ParentDoesNotExist);
+            }
+            catch (IOException ex)
+            {
+                throw CreateDetachBlocked($"the directory '{group.PathDisplay}' cannot be looked for", "Make the directory that holds it readable", ex);
+            }
         }
     }
 
-    // The change sets that are present, in the order of their numbers. A directory that is not there holds none: a detach that was interrupted has removed it, or the
-    // volume has gone, which the check that follows the reading finds.
-    private List<(long Run, IAbsoluteFilePath File)> ListChangeSetFiles()
+    // What an owner reads of a detach that fails at the same entry each time, in the exception of the call and in the results of the runs, which do nothing else meanwhile.
+    private static IOException CreateDetachBlocked(string problem, string remedy, IOException ex)
     {
-        var files = new List<(long Run, IAbsoluteFilePath File)>();
-
-        if (!Layout.Backup.ChangesDirectory.Exists)
-            return files;
-
-        foreach (var file in Layout.Backup.ChangesDirectory.GetChildFiles())
-        {
-            if (BackupRunFileName.TryParse(file.Name, out var name) && name.Kind is BackupRunFileKind.ChangeSet)
-                files.Add((name.Run, file));
-        }
-
-        files.Sort(static (x, y) => x.Run.CompareTo(y.Run));
-        return files;
+        return new IOException(
+            $"The removal of the backup policy cannot go on, because {problem}. {remedy}: the next housekeeping run, or the next call, then goes on. {ex.Message}", ex);
     }
 
     // The fifth step. A file that something has open is tried again for the usual access wait, and then fails the detach, which stays under way: a cursor or a change
@@ -486,7 +406,7 @@ internal sealed partial class RepoOwner
                     if (!backup.SequenceFile.Exists)
                     {
                         ConfirmForDeletion();
-                        backup.Directory.Delete();
+                        DeleteEntry(() => backup.Directory.Delete(), backup.Directory.PathDisplay);
                     }
                 }
 
@@ -519,13 +439,25 @@ internal sealed partial class RepoOwner
             }
 
             ConfirmForDeletion();
-            directory.Delete();
+            DeleteEntry(() => directory.Delete(), directory.PathDisplay);
         }
 
         void Delete(IAbsoluteFilePath file)
         {
             ConfirmForDeletion();
-            file.Delete();
+            DeleteEntry(() => file.Delete(), file.PathDisplay);
+        }
+
+        static void DeleteEntry(Action delete, string path)
+        {
+            try
+            {
+                delete();
+            }
+            catch (IOException ex)
+            {
+                throw CreateDetachBlocked($"'{path}' cannot be deleted", "Allow it to be deleted, or delete it", ex);
+            }
         }
 
         void ConfirmForDeletion()
@@ -542,6 +474,9 @@ internal sealed partial class RepoOwner
     //
     // The highest number that there is can only be one that the repository did not write, and nothing could be sealed after it. A backup/seq of a newer version of the
     // library is left as it is.
+    //
+    // No change set is opened. Its name has the number, which is what counts: no chain of a later policy can have it, so any ID will do. And backup/seq is never behind a
+    // change set that is gone, since a reclaim deletes none that it does not cover, so a cursor that cannot be read is passed over as long as backup/seq is there.
     private void CatchUpSequenceFile()
     {
         var backup = Layout.Backup;
@@ -549,7 +484,7 @@ internal sealed partial class RepoOwner
 
         if (backup.SequenceFile.Exists)
         {
-            var result = BackupSequenceFile.Parse(BackupKeyFile.Read(backup.SequenceFile));
+            var result = BackupSequenceFile.Parse(Read(backup.SequenceFile));
 
             if (result.Status is BackupFileReadStatus.NotSupported)
                 return;
@@ -566,15 +501,29 @@ internal sealed partial class RepoOwner
                 if (!BackupDirectory.TryParseTargetFileName(file.Name, out _, out bool isBase))
                     continue;
 
-                byte[] content = BackupKeyFile.Read(file);
+                byte[] content;
+
+                try
+                {
+                    content = Read(file);
+                }
+                catch (IOException) when (sequence is not null)
+                {
+                    continue;
+                }
+
                 NoteLater(isBase ? BackupBaseFile.Parse(content).File?.Run : BackupCursorFile.Parse(content).File?.AsOf);
             }
         }
 
-        var changeSets = ListChangeSetFiles().FindAll(c => c.Run is not BackupText.MaxRun);
-
-        if (changeSets.Count > 0 && changeSets[^1].Run > (last?.Run ?? 0))
-            NoteLater(ReadReference(changeSets[^1].Run, changeSets[^1].File));
+        if (backup.ChangesDirectory.Exists)
+        {
+            foreach (var file in backup.ChangesDirectory.GetChildFiles())
+            {
+                if (BackupRunFileName.TryParse(file.Name, out var name) && name.Kind is BackupRunFileKind.ChangeSet)
+                    NoteLater(new ChangeSetReference(name.Run, Guid.NewGuid()));
+            }
+        }
 
         if (last is not { } found || found == sequence?.Last)
             return;
@@ -583,29 +532,26 @@ internal sealed partial class RepoOwner
         ConfirmOwnershipForPolicy();
         BackupKeyFile.MoveIntoPlace(backup.SequenceFile);
 
+        static byte[] Read(IAbsoluteFilePath file)
+        {
+            try
+            {
+                return BackupKeyFile.Read(file);
+            }
+            catch (IOException ex)
+            {
+                throw CreateDetachBlocked(
+                    $"the file '{file.PathDisplay}', which can be all that says which run number was the last, cannot be read",
+                    "Make it readable, or move it out of that directory",
+                    ex);
+            }
+        }
+
         void NoteLater(ChangeSetReference? reference)
         {
             if (reference is { Run: not BackupText.MaxRun } other && other.Run > (last?.Run ?? 0))
                 last = other;
         }
-    }
-
-    // What a change set is, by its header. Of one that cannot be read the number is what counts: no chain of a later policy can have it, so any ID will do.
-    private static ChangeSetReference ReadReference(long run, IAbsoluteFilePath file)
-    {
-        try
-        {
-            using var stream = file.OpenStream(FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, bufferSize: 0);
-            using var reader = ChangeSetReader.Open(stream);
-
-            if (reader.Header.Reference is var reference && reference.Run == run)
-                return reference;
-        }
-        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException)
-        {
-        }
-
-        return new ChangeSetReference(run, Guid.NewGuid());
     }
 
     // The deletions that a detach files, on their way to one waiting file. Nothing is written if there are none.

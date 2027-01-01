@@ -50,8 +50,8 @@ public sealed partial class FileRepo
     /// <b>The instance remembers these chains in memory only.</b> One that is here when the application ends stays open and is not tried again, so an
     /// application that is about to end notes them, and closes them itself later with <see cref="FileRepoBackup.CloseChainAsync"/>.</para>
     /// <para>
-    /// A chain that the instance does not know, because the file of the repository that names it cannot be read, is not here. The call that gave it up returns it
-    /// (see <see cref="BackupChainLeftOpen.ChainId"/>).</para>
+    /// A chain that the instance does not know, because the file of the repository that names it cannot be read, is not here (see
+    /// <see cref="BackupChainLeftOpen.ChainId"/>). The call that gave it up returns it, or the next call about the policy if that one failed.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The instance is read-only.</exception>
     public IReadOnlyList<BackupChainLeftOpen> BackupChainsToClose
@@ -175,9 +175,9 @@ public sealed partial class FileRepo
     /// the application ends once the removal has begun, the next housekeeping run finishes it, whichever instance makes it, and so does the next call of this
     /// method, of <see cref="SetBackupPolicyAsync"/> or of <see cref="StartNewBackupChainAsync"/>. The repository makes no backups meanwhile.</para>
     /// <para>
-    /// <b>A file of <c>backup/changes/</c> that cannot be read keeps the removal from being finished,</b> and every housekeeping run fails until then. The exception, which
-    /// is also the <see cref="FileRepoRunResult.Failure"/> of such a run, names the file. Make it readable, or move it out of the directory. Deleted files that only a
-    /// file which was moved away names are then kept for good.</para>
+    /// <b>A file of the repository's backup directory that cannot be deleted keeps the removal from being finished,</b> and every housekeeping run fails until then. The
+    /// exception, which is also the <see cref="FileRepoRunResult.Failure"/> of such a run, names the file and says what to do. What is in the file matters to the removal
+    /// only where nothing else says which number the last run had.</para>
     /// <para>
     /// A policy that is attached later starts a new chain of backups on each of its targets, with a full backup. The numbers of the runs go on.</para>
     /// </remarks>
@@ -205,7 +205,8 @@ public sealed partial class FileRepo
     /// <param name="targetId">The ID of the target, in any case.</param>
     /// <param name="cancellationToken">A cancellation token that cancels the call until it begins to change the repository.</param>
     /// <returns>The chains that were given up and that the call did not close. Empty if there are none. There is one at most, unless the repository had recorded more than
-    /// one chain for the target.</returns>
+    /// one chain for the target; but a chain of any target that the instance has given up without knowing it is named here too, if no call has named it yet (see
+    /// <see cref="BackupChainLeftOpen.ChainId"/>).</returns>
     /// <remarks>
     /// <para>
     /// The next housekeeping run starts the new chain with a full backup, as for a target that was just added. The other targets go on as before. Until that

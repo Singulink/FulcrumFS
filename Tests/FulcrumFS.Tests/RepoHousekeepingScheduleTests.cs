@@ -1238,7 +1238,7 @@ public sealed class RepoHousekeepingScheduleTests
         f.Run.NextRunDue.ShouldNotBeNull().ShouldBeLessThan(f.Time.UtcNow + (2 * Interval));
 
         // One that fails is followed by another, as every run that fails.
-        PolicyCallTestSupport.InterruptAt(f.Owner, RepoOwnerStep.DetachCut);
+        PolicyCallTestSupport.InterruptAt(f.Owner, RepoOwnerStep.DetachSequenceFileReady);
         await f.AdvanceToNextRunAsync();
         (f.Results[^1].Outcome, f.Owner.IsDetaching).ShouldBe((FileRepoRunOutcome.Failed, true));
         ShouldBeSpread(f.Results[^1].NextRunDue, f.Time.UtcNow, Interval);

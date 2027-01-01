@@ -346,6 +346,7 @@ public sealed class RepoOwnerDetachTests
     [DataRow("missing")]
     [DataRow("damaged")]
     [DataRow("change set damaged")]
+    [DataRow("change set alone")]
     [DataRow("cursor")]
     public async Task Detach_LeavesASequenceFileThatNamesTheLastRun(string what)
     {
@@ -371,6 +372,13 @@ public sealed class RepoOwnerDetachTests
         if (what is "change set damaged")
             File.WriteAllText(backup.GetChangeSetFile(3).PathExport, "nothing");
 
+        // No target has got as far as the last change set.
+        if (what is "change set alone")
+        {
+            foreach (string target in new[] { "local", "offsite" })
+                File.WriteAllBytes(backup.GetCursorFile(target).PathExport, new BackupCursorFile(Guid.NewGuid(), BackupTargetContent.AllFiles, new(1, Guid.NewGuid())).GetContent());
+        }
+
         // Every change set is gone, and the cursors name the last.
         if (what is "cursor")
         {
@@ -383,7 +391,8 @@ public sealed class RepoOwnerDetachTests
         var inFile = new SealedChangeSets(s.Layout).InSequenceFile.ShouldNotBeNull();
         inFile.Run.ShouldBe(3);
 
-        if (what is not "change set damaged")
+        // The name of a change set has the number alone.
+        if (what is not "change set alone")
             inFile.ShouldBe(last);
 
         // The numbers go on from there, in another process.
@@ -404,112 +413,206 @@ public sealed class RepoOwnerDetachTests
 
     // --- Faults ---
 
+    // What is in the retained directory is what goes. A change set that is damaged, gone, held open or of another history says nothing that a detach needs.
     [TestMethod]
-    public async Task Detach_WithAChangeSetThatIsDamaged_GoesOnWithoutIt_AndTheNextResultSaysSoOnce()
-    {
-        await using var s = await Scene.CreateAsync(DeletedFileRemoval.AtCommit);
-        string path = s.Layout.Backup.GetChangeSetFile(2).PathExport;
-        byte[] content = File.ReadAllBytes(path);
-        content[^12] ^= 1;
-        File.WriteAllBytes(path, content);
-
-        await s.Owner.RemoveBackupPolicyAsync(Token);
-        s.ShouldBeDetached();
-        s.Run.WaitingDeletions().ShouldBe([s.Stuck, s.WaitingForAdd], ignoreOrder: true);
-
-        var result = await s.CallAsync();
-        result.ReclaimFailure.ShouldNotBeNull().Message.ShouldContain("0000000002.changes");
-        (await s.CallAsync()).ReclaimFailure.ShouldBeNull();
-        s.WhereAre(s.Retained).ShouldBe(["retained"]);
-    }
-
-    // Each is named by its path, also if the detach that read them was interrupted and is made again.
-    [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task Detach_WithSeveralChangeSetsThatAreDamaged_NamesEachOfThem(bool isInterrupted)
-    {
-        await using var s = await Scene.CreateAsync(DeletedFileRemoval.Manual);
-        var files = new[] { 1, 2 }.Select(run => s.Layout.Backup.GetChangeSetFile(run)).ToList();
-
-        foreach (var file in files)
-            File.WriteAllText(file.PathExport, "nothing that the repository wrote\n");
-
-        if (isInterrupted)
-        {
-            InterruptAt(s.Owner, RepoOwnerStep.DetachCarryMoved);
-            await Should.ThrowAsync<InterruptedException>(() => s.Owner.RemoveBackupPolicyAsync(Token));
-        }
-        else
-        {
-            await s.Owner.RemoveBackupPolicyAsync(Token);
-        }
-
-        string message = (await s.CallAsync()).ReclaimFailure.ShouldNotBeNull().Message;
-        s.ShouldBeDetached();
-
-        foreach (var file in files)
-            message.ShouldContain(file.PathDisplay);
-
-        (await s.CallAsync()).ReclaimFailure.ShouldBeNull();
-    }
-
-    // A change set that is whole and is not one of the repository's own is passed over as one that is damaged is, and the others are not. What it says of the one before
-    // it, what the repository names as its own, and what the one after it says each tell it apart.
-    [TestMethod]
+    [DataRow("damaged")]
+    [DataRow("all damaged")]
+    [DataRow("gone")]
+    [DataRow("held open")]
     [DataRow("another number")]
-    [DataRow("another one before it")]
-    [DataRow("not the last one")]
-    [DataRow("not the one that the next follows")]
-    public async Task Detach_WithAChangeSetThatIsNotOneOfTheRepositorys_PassesOverThatOne(string what)
+    [DataRow("another history")]
+    public async Task Detach_WithAChangeSetThatCannotBeUsed_FilesEveryRetainedGroup(string what)
     {
-        await using var s = await Scene.CreateAsync(DeletedFileRemoval.Manual);
-        var own = new SealedChangeSets(s.Layout).All.ConvertAll(c => c.Header);
-        int run = what switch { "not the last one" => 3, "not the one that the next follows" => 2, _ => 4 };
-        var previous = what is "another one before it" ? new ChangeSetReference(3, Guid.NewGuid()) : own[run - 2].Reference;
-        var header = new ChangeSetHeader(new ChangeSetReference(what is "another number" ? 5 : run, Guid.NewGuid()), previous, own[0].Times);
+        await using var s = await Scene.CreateAsync(DeletedFileRemoval.After(_delay));
+        var file = s.Layout.Backup.GetChangeSetFile(2);
+        var previous = new SealedChangeSets(s.Layout).All[0].Header;
+        IDisposable? held = null;
 
-        // A group that nothing but that change set names.
-        var named = s.Repo.CreateExistingFile();
-        var retained = s.Layout.GetRetainedGroupDirectory(named);
-        retained.ParentDirectory!.Create();
-        Directory.Move(s.Layout.GetGroupDirectory(named).PathExport, retained.PathExport);
-
-        using (var stream = File.Create(s.Layout.Backup.GetChangeSetFile(run).PathExport))
-        using (var writer = new ChangeSetWriter(stream, header))
+        switch (what)
         {
-            writer.Write(ChangeSetLine.Deleted(named));
-            writer.Complete();
+            case "damaged":
+                byte[] content = File.ReadAllBytes(file.PathExport);
+                content[^12] ^= 1;
+                File.WriteAllBytes(file.PathExport, content);
+                break;
+            case "all damaged":
+                foreach (string name in SealedChangeSets.FileNames(s.Layout))
+                    File.WriteAllText(s.Layout.Backup.ChangesDirectory.CombineFile(name, PathOptions.None).PathExport, "nothing");
+
+                break;
+            case "gone":
+                file.Delete();
+                break;
+            case "held open":
+                // It can be deleted, and cannot be read.
+                RepoOwnerTestHarness.RequireWindows("An open file is denied");
+                held = new FileStream(file.PathExport, FileMode.Open, FileAccess.Read, FileShare.Delete);
+                break;
+            default:
+                var reference = new ChangeSetReference(what is "another number" ? 7 : 2, Guid.NewGuid());
+                var before = what is "another history" ? new ChangeSetReference(1, Guid.NewGuid()) : previous.Reference;
+
+                using (var stream = File.Create(file.PathExport))
+                using (var writer = new ChangeSetWriter(stream, new ChangeSetHeader(reference, before, previous.Times)))
+                    writer.Complete();
+
+                break;
+        }
+
+        using (held)
+            await s.Owner.RemoveBackupPolicyAsync(Token);
+
+        s.ShouldBeDetached();
+        s.Run.WaitingDeletions().ShouldBe([s.Retained, s.Stuck, s.WaitingForAdd], ignoreOrder: true);
+        new SealedChangeSets(s.Layout).InSequenceFile.ShouldNotBeNull().Run.ShouldBe(3);
+
+        s.Repo.Time.Advance(_delay + TimeSpan.FromMinutes(1));
+        (await s.CallAsync()).ReclaimFailure.ShouldBeNull();
+        s.WhereAre(s.Kept, s.Retained).ShouldBe(["files", "gone"]);
+    }
+
+    // Something else has copied a group there, whose file is in use. A filed deletion is carried out on the files directory as well. One of a file that is deleted and
+    // stuck goes with the stuck group, which the journal names.
+    [TestMethod]
+    public async Task Detach_LeavesAFileInUse_WhoseGroupWasCopiedIntoTheRetainedDirectory()
+    {
+        await using var s = await Scene.CreateAsync(DeletedFileRemoval.After(_delay));
+
+        foreach (var id in new[] { s.Kept, s.Stuck })
+        {
+            var copy = s.Layout.GetRetainedGroupDirectory(id);
+            copy.Create();
+
+            foreach (string file in Directory.GetFiles(s.Layout.GetGroupDirectory(id).PathExport))
+                File.Copy(file, Path.Combine(copy.PathExport, Path.GetFileName(file)));
         }
 
         await s.Owner.RemoveBackupPolicyAsync(Token);
-        s.ShouldBeDetached();
-        (await s.CallAsync()).ReclaimFailure.ShouldNotBeNull().Message.ShouldContain(s.Layout.Backup.GetChangeSetFile(run).PathDisplay);
-
-        // The second change set is the one that names the retained group.
-        Guid[] filed = run is 2 ? [s.Stuck, s.WaitingForAdd, s.Unreported] : [s.Retained, s.Stuck, s.WaitingForAdd, s.Unreported];
-        s.Run.WaitingDeletions().ShouldBe(filed, ignoreOrder: true);
-        s.WhereAre(named, s.Retained).ShouldBe(["retained", "retained"]);
+        s.Run.WaitingDeletions().ShouldBe([s.Retained, s.Stuck, s.WaitingForAdd], ignoreOrder: true);
+        s.ReleaseStuck();
+        s.Repo.Time.Advance(_delay + TimeSpan.FromMinutes(1));
+        await s.CallAsync();
+        s.WhereAre(s.Kept, s.Retained, s.Stuck).ShouldBe(["both", "gone", "gone"]);
     }
 
-    // A target whose cursor is of another history is stopped, and nothing is reclaimed. The detach goes by the repository's own files, and keeps none of its deletions.
+    // Each try would leave one more segment if the journal were cut first.
     [TestMethod]
-    public async Task Detach_WithACursorOfAnotherHistory_FilesWhatTheChangeSetsName()
+    public async Task Detach_ThatCannotListTheRetainedDirectory_SaysSo_AndLeavesTheJournalAsItIs()
     {
         await using var s = await Scene.CreateAsync(DeletedFileRemoval.Manual);
-        var chain = CursorChain(s.Layout, "local").ShouldNotBeNull();
+        var files = s.Run.JournalFiles();
 
-        foreach (long run in new long[] { 2, 3 })
+        using (JournalTestSupport.DenyAccess(s.Layout.GetRetainedGroupDirectory(s.Retained).ParentDirectory!))
         {
-            string target = run is 2 ? "local" : "offsite";
-            var cursor = new BackupCursorFile(run is 2 ? chain : Guid.NewGuid(), BackupTargetContent.AllFiles, new ChangeSetReference(run, Guid.NewGuid()));
-            File.WriteAllBytes(s.Layout.Backup.GetCursorFile(target).PathExport, cursor.GetContent());
+            string message = (await Should.ThrowAsync<IOException>(() => s.Owner.RemoveBackupPolicyAsync(Token))).Message;
+            message.ShouldContain($"'{s.Layout.RetainedDirectory.PathDisplay}' cannot be listed. Make it readable: the next housekeeping run");
+            (await s.Run.Run.RunAsync(Token)).Failure.ShouldNotBeNull().Message.ShouldBe(message);
+            (s.Owner.IsDetaching, s.Run.WaitingFiles().Count).ShouldBe((true, 0));
+            s.Run.JournalFiles().ShouldBe(files);
         }
+
+        await s.CallAsync();
+        s.ShouldBeDetached();
+        s.Run.WaitingDeletions().ShouldContain(s.Retained);
+    }
+
+    // The chain of such a cursor is left open, and no run number is lost with it: backup/seq has the last one, and only without it is the cursor needed.
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Detach_WithACursorThatCannotBeRead_NeedsIt_OnlyWithoutASequenceFile(bool hasSequenceFile)
+    {
+        RepoOwnerTestHarness.RequireWindows("An open file is denied");
+        await using var s = await Scene.CreateAsync(DeletedFileRemoval.Manual, TimeSpan.FromSeconds(1));
+        var cursor = s.Layout.Backup.GetCursorFile("offsite");
+
+        if (!hasSequenceFile)
+            File.WriteAllText(s.Layout.Backup.SequenceFile.PathExport, "damaged");
+
+        using (new FileStream(cursor.PathExport, FileMode.Open, FileAccess.Read, FileShare.Delete))
+        {
+            if (hasSequenceFile)
+            {
+                var left = (await s.Owner.RemoveBackupPolicyAsync(Token)).ChainsLeftOpen.ShouldHaveSingleItem();
+                (left.TargetId, left.ChainId).ShouldBe(("offsite", null));
+            }
+            else
+            {
+                string message = (await Should.ThrowAsync<IOException>(() => s.Owner.RemoveBackupPolicyAsync(Token))).Message;
+                message.ShouldContain($"the file '{cursor.PathDisplay}', which can be all that says which run number was the last, cannot be read. Make it readable, or move");
+                (await s.Run.Run.RunAsync(Token)).Failure.ShouldNotBeNull().Message.ShouldBe(message);
+
+                // What was filed by the first try is not filed by the next.
+                s.Run.WaitingFiles().Count.ShouldBe(1);
+            }
+        }
+
+        await s.CallAsync();
+        s.ShouldBeDetached();
+        new SealedChangeSets(s.Layout).InSequenceFile.ShouldNotBeNull().Run.ShouldBe(3);
+    }
+
+    [TestMethod]
+    public async Task Detach_AfterAnotherDetachInTheSameSession_FilesWhatIsRetainedSince()
+    {
+        await using var s = await Scene.CreateAsync(DeletedFileRemoval.Manual);
+        await s.Owner.RemoveBackupPolicyAsync(Token);
+        await s.Owner.SetBackupPolicyAsync(NewPolicy("local"), BackupPolicyChanges.None, Token);
+        await s.CallAsync();
+        await s.WaitForTargetsAsync();
+
+        var file = s.Repo.CreateExistingFile();
+        await s.Run.CommittedAsync(deletes: file);
+        await s.CallAsync();
+        s.Run.WhereIs(file).ShouldBe("retained");
+
+        await s.Owner.RemoveBackupPolicyAsync(Token);
+        s.ShouldBeDetached();
+        s.Run.WaitingDeletions().ShouldContain(file);
+    }
+
+    // However often it fails at a file that cannot be deleted, it files once, and leaves the journal as it is.
+    [TestMethod]
+    public async Task Detach_ThatCannotDeleteAFile_SaysWhatToDo_AndFilesNothingAgain()
+    {
+        RepoOwnerTestHarness.RequireWindows("An open file is denied");
+        await using var s = await Scene.CreateAsync(DeletedFileRemoval.Manual, TimeSpan.FromSeconds(1));
+        var cursor = s.Layout.Backup.GetCursorFile("offsite");
+
+        using (new FileStream(cursor.PathExport, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            string message = (await Should.ThrowAsync<IOException>(() => s.Owner.RemoveBackupPolicyAsync(Token))).Message;
+            message.ShouldContain($"'{cursor.PathDisplay}' cannot be deleted. Allow it to be deleted, or delete it: the next housekeeping run");
+            var (waiting, journal) = (s.Run.WaitingFiles(), s.Run.JournalFiles());
+            waiting.Count.ShouldBe(1);
+
+            for (int i = 0; i < 2; i++)
+                (await s.Run.Run.RunAsync(Token)).Failure.ShouldNotBeNull().Message.ShouldBe(message);
+
+            s.Run.WaitingFiles().ShouldBe(waiting);
+            s.Run.JournalFiles().ShouldBe(journal);
+
+            // Another session does not know that, and files it once more, which changes nothing.
+            RepoOwnerTestHarness.FailHealthCheck(s.Owner);
+            (await s.Run.Run.RunAsync(Token)).Failure.ShouldNotBeNull().Message.ShouldBe(message);
+            s.Run.WaitingFiles().Count.ShouldBe(2);
+        }
+
+        await s.CallAsync();
+        s.ShouldBeDetached();
+    }
+
+    // A cursor of another history stops its target, and nothing is reclaimed any more. The detach files what is there all the same.
+    [TestMethod]
+    public async Task Detach_WithACursorOfAnotherHistory_FilesWhatIsRetained()
+    {
+        await using var s = await Scene.CreateAsync(DeletedFileRemoval.Manual);
+        var cursor = new BackupCursorFile(Guid.NewGuid(), BackupTargetContent.AllFiles, new ChangeSetReference(3, Guid.NewGuid()));
+        File.WriteAllBytes(s.Layout.Backup.GetCursorFile("offsite").PathExport, cursor.GetContent());
 
         await s.Owner.RemoveBackupPolicyAsync(Token);
         s.ShouldBeDetached();
         s.Run.WaitingDeletions().ShouldBe([s.Retained, s.Stuck, s.WaitingForAdd], ignoreOrder: true);
-        (await s.CallAsync()).ReclaimFailure.ShouldBeNull();
     }
 
     // One that agrees with the others in everything can still name a file that is in use. Nothing of the files directory is taken on its word.
@@ -528,9 +631,8 @@ public sealed class RepoOwnerDetachTests
         }
 
         await s.Owner.RemoveBackupPolicyAsync(Token);
-        s.Run.WaitingDeletions().ShouldNotContain(s.Kept);
         s.Repo.Time.Advance(_delay + TimeSpan.FromMinutes(1));
-        (await s.CallAsync()).ReclaimFailure.ShouldBeNull();
+        await s.CallAsync();
         s.WhereAre(s.Kept, s.Retained).ShouldBe(["files", "gone"]);
     }
 
@@ -557,8 +659,7 @@ public sealed class RepoOwnerDetachTests
         s.Layout.Backup.ChangesDirectory.Exists.ShouldBeTrue();
     }
 
-    // A change set names only what has left the files directory. A deletion that it reports and whose group is still there is one of the journal as well, whenever the run
-    // that reported it stopped.
+    // A detach finds no deleted group in the files directory by itself. The journal names it, whenever the run that reported it stopped.
     [TestMethod]
     [DataRow(nameof(RepoHousekeepingStep.ReportCommitted))]
     [DataRow(nameof(RepoHousekeepingStep.CarryWritten))]
@@ -586,33 +687,6 @@ public sealed class RepoOwnerDetachTests
         s.Repo.Time.Advance(_delay + TimeSpan.FromMinutes(1));
         await s.CallAsync();
         s.WhereAre(stuck, s.Stuck, s.Unreported, s.Retained).ShouldAllBe(w => w == "gone");
-    }
-
-    // It can be a file that something holds for a moment, so the detach waits for it. What an owner can do is in the message, and is all that it takes.
-    [TestMethod]
-    public async Task Detach_ThatCannotReadAChangeSet_SaysWhatToDo_AndGoesOnOnceThatIsDone()
-    {
-        RepoOwnerTestHarness.RequireWindows("An open file is denied");
-        await using var s = await Scene.CreateAsync(DeletedFileRemoval.Manual);
-        string path = s.Layout.Backup.GetChangeSetFile(2).PathExport;
-        string elsewhere = Path.Combine(s.Layout.BaseDirectory.PathExport, "moved.changes");
-        int segments = s.Run.JournalFiles().Count;
-
-        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Delete))
-        {
-            string message = (await Should.ThrowAsync<IOException>(() => s.Owner.RemoveBackupPolicyAsync(Token))).Message;
-            message.ShouldContain(s.Layout.Backup.GetChangeSetFile(2).PathDisplay);
-            message.ShouldContain("Make it readable, or move it out of that directory");
-            (await s.Run.Run.RunAsync(Token)).Failure.ShouldNotBeNull().Message.ShouldBe(message);
-            (s.Owner.IsDetaching, s.Run.JournalFiles().Count).ShouldBe((true, segments));
-            File.Move(path, elsewhere);
-        }
-
-        await s.CallAsync();
-        s.ShouldBeDetached();
-        s.Run.WaitingDeletions().ShouldBe([s.Stuck, s.WaitingForAdd, s.Unreported], ignoreOrder: true);
-        s.WhereAre(s.Retained).ShouldBe(["retained"]);
-        File.Delete(elsewhere);
     }
 
     // Damage can hide a line of any transaction, so the session ends as at a run that finds it. The one that follows writes a carry without damage.

@@ -401,9 +401,7 @@ public sealed class FileRepoRunResult
     /// </summary>
     /// <remarks>
     /// While a target lacks the changes of a run, or is <see cref="BackupTargetState.Stopped"/> or without a complete first backup, nothing is removed on its
-    /// account and nothing is reported here: its status in <see cref="Targets"/> says so. The first result after the backup policy was removed names every
-    /// file of <c>backup/changes/</c> here that the removal could not use, because it was damaged or is not one of the repository. The deleted files that such a
-    /// file alone names are kept for good.
+    /// account and nothing is reported here: its status in <see cref="Targets"/> says so.
     /// </remarks>
     public Exception? ReclaimFailure { get; internal set; }
 

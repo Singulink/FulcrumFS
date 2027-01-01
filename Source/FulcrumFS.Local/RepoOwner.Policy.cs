@@ -26,6 +26,10 @@ internal sealed partial class RepoOwner
     // name them.
     private IReadOnlyList<BackupChainLeftOpen> _chainsOfFailedAttach = [];
 
+    // The chains that were given up without being known by their ID, and that no result has named yet: those of a call that failed, of a detach that a run has finished,
+    // and of leftovers that a session start or the call that starts a new chain has removed. Locked on itself, and forgotten with the instance.
+    private readonly List<BackupChainLeftOpen> _unknownChains = [];
+
     /// <summary>
     /// Gets a value indicating whether a backup policy is attached to the repository, as the last session start read it from disk or a call that attached one
     /// since left it. A run reads it, and so does a commit under <see cref="DeletedFileRemoval.AtCommit"/>, which removes its own deletions only while none is
@@ -128,7 +132,7 @@ internal sealed partial class RepoOwner
             if (policy == current?.Policy)
             {
                 // An attach can fail and be in force all the same (see GiveUpUnlessPolicyOnDiskIs), and is then equal when it is made again.
-                IReadOnlyList<BackupChainLeftOpen> named = [.. TakeChainsOfFailedAttach(), .. TakeUnknownChainsOfDetach()];
+                IReadOnlyList<BackupChainLeftOpen> named = [.. TakeChainsOfFailedAttach(), .. TakeUnknownChains()];
                 return named.Count is 0 ? BackupPolicyChangeResult.Unchanged : new(changed: false, attached: false, targetsAdded: [], targetsRemoved: [], named);
             }
 
@@ -164,7 +168,7 @@ internal sealed partial class RepoOwner
                     if (current is null)
                         Volatile.Write(ref _chainsOfFailedAttach, chains);
                     else
-                        BackupTargets.CloseAtNextRun(chains);
+                        KeepChains(chains);
 
                     throw;
                 }
@@ -183,8 +187,8 @@ internal sealed partial class RepoOwner
             if (hasFinishedDetach)
                 leftOpen = [.. leftOpen, .. await CloseChainsOfDetachAsync().ConfigureAwait(false)];
 
-            // Those of them that are not known, also if a run has finished the detach.
-            leftOpen = [.. leftOpen, .. TakeUnknownChainsOfDetach()];
+            // Those that are not known, and that no call has named yet.
+            leftOpen = [.. leftOpen, .. TakeUnknownChains()];
 
             return new BackupPolicyChangeResult(changed: true, attached: current is null, added, GetTargetsTakenAway(current?.Policy, policy), leftOpen);
         }
@@ -208,6 +212,27 @@ internal sealed partial class RepoOwner
     }
 
     private IReadOnlyList<BackupChainLeftOpen> TakeChainsOfFailedAttach() => Interlocked.Exchange(ref _chainsOfFailedAttach, []);
+
+    // Keeps chains that get no more backups and whose files are gone, or are about to go: for the next run to close, and those that are not known by their ID for the
+    // next call to name, since nothing can close them. Keeping one twice changes nothing.
+    private void KeepChains(IReadOnlyCollection<BackupChainLeftOpen> chains)
+    {
+        BackupTargets.CloseAtNextRun(chains);
+
+        lock (_unknownChains)
+            AddChains(_unknownChains, chains.Where(c => c.ChainId is null));
+    }
+
+    private IReadOnlyList<BackupChainLeftOpen> TakeUnknownChains()
+    {
+        lock (_unknownChains)
+        {
+            BackupChainLeftOpen[] chains = [.. _unknownChains];
+            _unknownChains.Clear();
+
+            return chains;
+        }
+    }
 
     // The run waits for the callback, and the call would wait for the run. Refused whatever the policy, so that it does not depend on it.
     private void ThrowIfInsideRunCallback(string what)
@@ -627,7 +652,7 @@ internal sealed partial class RepoOwner
                     "access wait.");
             }
 
-            _isDetaching = info.IsDetaching;
+            (_isDetaching, _isDetachFiled) = (info.IsDetaching, false);
             SetLoadedPolicy(loaded, targets);
         }
 
@@ -645,7 +670,7 @@ internal sealed partial class RepoOwner
         }
         finally
         {
-            BackupTargets.CloseAtNextRun(chains);
+            KeepChains(chains);
         }
     }
 

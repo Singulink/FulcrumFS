@@ -11,7 +11,7 @@ internal sealed partial class RepoOwner
     /// <param name="targetId">The normalized ID of the target.</param>
     /// <param name="cancellationToken">A token that cancels the call until it begins to remove the files of the target. It has changed nothing then.</param>
     /// <returns>The chains that were given up and are not closed: those that the cursor and the base file of the target named. One of them that could not be read stands
-    /// for a chain that is not known. Empty if all are closed or the target had none.</returns>
+    /// for a chain that is not known, and so do those of other targets that no call has named yet. Empty if all are closed or the target had none.</returns>
     /// <remarks>
     /// <para>
     /// It is made between runs, inside an entry of a run, as a change of the policy is (see <see cref="SetBackupPolicyAsync"/>), once a detach that was interrupted is
@@ -84,12 +84,14 @@ internal sealed partial class RepoOwner
             finally
             {
                 // Kept here, whatever ended the call: the files that named them are gone.
-                BackupTargets.CloseAtNextRun([.. leftovers, .. chains]);
+                KeepChains([.. leftovers, .. chains]);
             }
 
             NoteRunDue(RepoRunDue.LeftByOperation);
 
-            return await BackupTargets.CloseChainsAsync(chains, _lifetime.Token).ConfigureAwait(false);
+            // Of the leftovers, those that are not known: nothing else names them.
+            var known = chains.FindAll(c => c.ChainId is not null);
+            return [.. await BackupTargets.CloseChainsAsync(known, _lifetime.Token).ConfigureAwait(false), .. TakeUnknownChains()];
         }
     }
 

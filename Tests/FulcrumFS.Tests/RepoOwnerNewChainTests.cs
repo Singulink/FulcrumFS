@@ -361,6 +361,73 @@ public sealed class RepoOwnerNewChainTests
         left.ShouldAllBe(c => c.TargetId == "local" && c.Failure is IOException);
     }
 
+    // A chain that is not known can be closed by nothing, so a result has to name it: that of the next call if the one that gave it up fails.
+    [TestMethod]
+    [DataRow("new chain")]
+    [DataRow("change")]
+    [DataRow("removal")]
+    public async Task ChainThatIsNotKnown_OfACallThatFails_IsNamedByTheNext(string next)
+    {
+        await using var h = await BackupTargetWorkTestHarness.OpenAsync("local", "offsite");
+        await StartChainsAsync(h);
+        File.WriteAllText(h.Repo.Layout.Backup.GetCursorFile("local").PathExport, "nothing");
+        InterruptAt(h.Owner, RepoOwnerStep.TargetCursorDropped);
+        await Should.ThrowAsync<InterruptedException>(() => h.Owner.StartNewBackupChainAsync("local", Token));
+        h.Owner.StepHook = null;
+
+        var left = next switch
+        {
+            "new chain" => await h.Owner.StartNewBackupChainAsync("local", Token),
+            "change" => (await h.Owner.SetBackupPolicyAsync(NewPolicy("local"), BackupPolicyChanges.RemoveTargets, Token)).ChainsLeftOpen,
+            _ => (await h.Owner.RemoveBackupPolicyAsync(Token)).ChainsLeftOpen,
+        };
+
+        (left.ShouldHaveSingleItem().TargetId, left[0].ChainId).ShouldBe(("local", null));
+
+        // Once is enough.
+        if (next is "new chain")
+            (await h.Owner.StartNewBackupChainAsync("local", Token)).ShouldBeEmpty();
+    }
+
+    // The same of a change of the policy that fails once it has removed a leftover.
+    [TestMethod]
+    public async Task LeftoverThatIsNotKnown_OfAChangeThatFails_IsNamedByTheNext()
+    {
+        await using var h = await BackupTargetWorkTestHarness.OpenAsync("local");
+        File.WriteAllText(h.Repo.Layout.Backup.GetCursorFile("offsite").PathExport, "nothing");
+        InterruptAt(h.Owner, RepoOwnerStep.PolicyDirectoriesReady);
+        await Should.ThrowAsync<InterruptedException>(() => h.Owner.SetBackupPolicyAsync(NewPolicy("local", "third"), BackupPolicyChanges.None, Token));
+        h.Owner.StepHook = null;
+
+        // Also if it changes nothing.
+        var left = (await h.Owner.SetBackupPolicyAsync(h.Owner.BackupPolicy!, BackupPolicyChanges.None, Token)).ChainsLeftOpen.ShouldHaveSingleItem();
+        (left.TargetId, left.ChainId).ShouldBe(("offsite", null));
+    }
+
+    // A leftover of another target that the call removes, or that the session start has removed, is named by no other result.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task LeftoverOfAnotherTargetThatIsNotKnown_IsNamedByTheCallThatStartsAChain(bool isRemovedByASessionStart)
+    {
+        await using var h = await BackupTargetWorkTestHarness.OpenAsync("local");
+        await StartChainsAsync(h);
+        var file = h.Repo.Layout.Backup.GetCursorFile("offsite");
+
+        if (isRemovedByASessionStart)
+            await h.Owner.DisposeAsync();
+
+        File.WriteAllText(file.PathExport, "nothing");
+
+        if (isRemovedByASessionStart)
+            await h.OpenOwnerAsync();
+
+        var left = (await h.Owner.StartNewBackupChainAsync("local", Token)).ShouldHaveSingleItem();
+        (left.TargetId, left.ChainId).ShouldBe(("offsite", null));
+        left.Failure.ShouldNotBeNull().Message.ShouldContain(file.PathDisplay);
+        file.Exists.ShouldBeFalse();
+    }
+
     // The files that name the chain are read by this call alone, and are no longer there when it is to be closed.
     [TestMethod]
     public async Task OldChain_WhoseTargetIsAway_IsReturned_AndClosedByALaterRun()

@@ -438,7 +438,9 @@ internal sealed class ReviewScene : IAsyncDisposable
     private readonly DeletedFileRemoval _rule;
     private readonly List<RepoOwner> _owners = [];
 
-    private ReviewScene(DeletedFileRemoval rule) => _rule = rule;
+    private readonly TimeSpan? _accessWait;
+
+    private ReviewScene(DeletedFileRemoval rule, TimeSpan? accessWait) => (_rule, _accessWait) = (rule, accessWait);
 
     public RepoOwnerTestHarness Repo { get; } = new();
 
@@ -452,9 +454,11 @@ internal sealed class ReviewScene : IAsyncDisposable
 
     public RepoLayout Layout => Repo.Layout;
 
-    public static async Task<ReviewScene> CreateAsync(DeletedFileRemoval rule, params string[] targets)
+    public static Task<ReviewScene> CreateAsync(DeletedFileRemoval rule, params string[] targets) => CreateAsync(rule, null, targets);
+
+    public static async Task<ReviewScene> CreateAsync(DeletedFileRemoval rule, TimeSpan? accessWait, params string[] targets)
     {
-        var s = new ReviewScene(rule);
+        var s = new ReviewScene(rule, accessWait);
         await s.Repo.CreateRepositoryAsync();
         s.Repo.AttachPolicyOnDisk(NewPolicy(targets));
         s.Layout.Backup.ChangesDirectory.Create();
@@ -471,7 +475,7 @@ internal sealed class ReviewScene : IAsyncDisposable
     public void OpenOwner()
     {
         Work.NoteNewInstance();
-        _owners.Add(Repo.NewOwner(removalRule: _rule, backupServices: Provider.ToServices(), backupTargetWork: Work));
+        _owners.Add(Repo.NewOwner(accessWait: _accessWait, removalRule: _rule, backupServices: Provider.ToServices(), backupTargetWork: Work));
         Run = RepoHousekeepingTestHarness.Over(Repo, Owner);
     }
 

@@ -162,10 +162,9 @@ public sealed class PolicyLifecycleSecondReviewTests
         }
     }
 
-    // FAILS ON PURPOSE. A foreign change set above the repository's own, with backup/seq behind them, has the repository's own last one passed over, and its deleted files
-    // stay for good. Without the look at the history nothing would be lost: a group in the retained directory is a deleted file, whoever says so.
+    // A foreign change set above the repository's own, with backup/seq behind them, takes nothing from a detach: a group in the retained directory is a deleted file,
+    // whoever says so.
     [TestMethod]
-    [Ignore("Waits for the follow-up that takes the look at the history out of a detach.")]
     public async Task Detach_WithAForeignChangeSetAboveTheLastOne_AndASequenceFileThatIsBehind_LosesNoneOfTheRepositorysOwn()
     {
         await using var s = await ReviewScene.CreateAsync(DeletedFileRemoval.Manual, "local");

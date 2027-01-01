@@ -31,7 +31,8 @@ public sealed class ReclaimReviewFindingTests
 
         try
         {
-            await WaitAsync(() => h.RetainedGroups.Count is 0);
+            // The change set goes after the groups.
+            await WaitAsync(() => h.RetainedGroups.Count is 0 && !h.Targets.IsReclaiming);
             (h.RetainedGroups.Count, h.Targets.IsReclaiming, result.ReclaimFailure).ShouldBe((0, false, null));
             h.ShouldBeGone([.. files, .. later]);
         }
