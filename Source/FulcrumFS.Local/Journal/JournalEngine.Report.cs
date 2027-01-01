@@ -80,6 +80,15 @@ internal sealed partial class JournalEngine
     }
 
     /// <summary>
+    /// Returns <see langword="true"/> if a transaction is adding the file that has not finished and that no run has reported. A report leaves such a file out,
+    /// whatever lists it, and the touches of its variants stay until the transaction has finished.
+    /// </summary>
+    public bool IsBeingAddedUnreported(Guid fileGuid)
+    {
+        return TryGetFileStatus(fileGuid, out var status) && !status.IsReported && status.Phase is not JournalFilePhase.Lost;
+    }
+
+    /// <summary>
     /// Waits until each noted transaction that no earlier run has marked has finished, by whatever way, or until <see cref="StagedWait"/> has passed
     /// since the note.
     /// </summary>

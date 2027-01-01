@@ -252,6 +252,15 @@ public sealed partial class FileRepo
         }
     }
 
+    /// <summary>
+    /// Returns why a chain may lack something that the repository has, and what can be done about it, for a restore (see
+    /// <see cref="RepoOwner.FindWhatChainLacksAsync"/>); or <see langword="null"/> if it has everything. The instance is not read-only.
+    /// </summary>
+    internal Task<string?> FindWhatChainLacksAsync(BackupChainAddress chain, ChangeSetReference asOf, CancellationToken cancellationToken)
+    {
+        return CallForPolicyAsync(() => Owner.FindWhatChainLacksAsync(chain, asOf, cancellationToken));
+    }
+
     // A call about the policy, as every operation is made: what is queued is raised at its end.
     private async Task<T> CallForPolicyAsync<T>(Func<Task<T>> call)
     {

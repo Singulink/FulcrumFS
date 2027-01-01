@@ -418,18 +418,18 @@ public abstract class RestoreWriterTests
         h.Destination.Exists.ShouldBeFalse();
     }
 
-    // The check of the live repository is not built yet. Until it is, the form is refused, and only after the chain was found able to serve the runs.
+    // What is required of the repository is in RestoreLiveRepositoryTests. The runs are checked first.
     [TestMethod]
-    public async Task Restore_ToTheNewestRunOfALiveRepository_IsNotSupportedYet()
+    public async Task Restore_ToTheNewestRunOfARepositoryThatTheChainIsNotOf_IsRefused()
     {
         await using var h = CreateHarness();
         await h.Chain.BaseAsync(1, ["x"], firstRestorableRun: 2);
 
         var live = new RepoOwnerTestHarness();
-        await using var repo = FileRepoTestHarness.NewRepo(live);
+        await using var repo = await FileRepoTestHarness.CreateAsync(live);
 
-        await h.ShouldFailAsync<NotSupportedException>(() => h.RestoreAsync(2, RestoreEnd.Newest(repo)));
-        await h.ShouldFailAsync<InvalidOperationException>(() => h.RestoreAsync(1, RestoreEnd.Newest(repo)));
+        (await h.ShouldFailAsync<InvalidOperationException>(() => h.RestoreAsync(2, RestoreEnd.Newest(repo)))).Message.ShouldContain("another repository");
+        (await h.ShouldFailAsync<InvalidOperationException>(() => h.RestoreAsync(1, RestoreEnd.Newest(repo)))).Message.ShouldContain("the first run is before");
         h.Destination.Exists.ShouldBeFalse();
     }
 

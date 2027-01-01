@@ -57,24 +57,3 @@ internal readonly record struct RestoreHole(long AfterRun, long ThroughRun)
 /// <param name="LastRun">The last run that the manifest covers, whose times it has.</param>
 /// <param name="Reason">Why the times did not count.</param>
 internal readonly record struct RestoreSteppedOverRuns(long FirstRun, long LastRun, RestoreStepOverReason Reason);
-
-/// <summary>
-/// Why the times of a run did not count when a span was looked for.
-/// </summary>
-internal enum RestoreStepOverReason : byte
-{
-    /// <summary>
-    /// The clock was not validated when the run sealed.
-    /// </summary>
-    NotValidated,
-
-    /// <summary>
-    /// The run says that it finished reading before a validated time of an earlier run, so one of the two is wrong.
-    /// </summary>
-    OutOfOrder,
-
-    /// <summary>
-    /// The chain says that it has the run and holds no manifest of it.
-    /// </summary>
-    NoManifest,
-}

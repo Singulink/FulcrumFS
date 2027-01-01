@@ -100,6 +100,25 @@ internal sealed partial class RepoBackupTargets
     }
 
     /// <summary>
+    /// Returns the change set that a chain is as of by the cursor of the target that has it, or <see langword="null"/> if no target of the policy goes on with
+    /// that chain or its base has not completed.
+    /// </summary>
+    public ChangeSetReference? GetAsOf(Guid chainId)
+    {
+        lock (_sync)
+            return _workers.Find(w => w.Position.Cursor?.ChainId == chainId)?.Position.Cursor!.AsOf;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> if the first full backup of a target goes to the chain and is not recorded as complete in the repository.
+    /// </summary>
+    public bool IsBaseUnderWay(Guid chainId)
+    {
+        lock (_sync)
+            return _workers.Exists(w => w.Position.Cursor is null && w.Position.Base?.ChainId == chainId);
+    }
+
+    /// <summary>
     /// Gets a value indicating whether a run should make its step 8 although it has consumed nothing: a target is behind, its base is under way, its last pass
     /// did not succeed, it may lack the values of the policy, or a chain is left to be closed, which stays a reason for as long as it cannot be; or every target
     /// has something that is still to be reclaimed. A target that has no chain is not a reason: a run that starts its base seals (see
@@ -225,26 +244,68 @@ internal sealed partial class RepoBackupTargets
         // of them have gone. Neither has to be there, and one that cannot be read is found by the run that seals next.
         try
         {
-            if (BackupSequenceFile.Parse(BackupKeyFile.Read(directory.SequenceFile)).File is { } sequence)
-                newest = Math.Max(newest, sequence.Last.Run);
+            newest = Math.Max(newest, ReadRunOfSequenceFile(directory));
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or NotSupportedException)
         {
         }
 
         try
         {
-            foreach (var file in directory.ChangesDirectory.GetChildFiles())
-            {
-                if (BackupRunFileName.TryParse(file.Name, out var name) && name.Kind is BackupRunFileKind.ChangeSet)
-                    newest = Math.Max(newest, name.Run);
-            }
+            newest = Math.Max(newest, ReadNewestChangeSetRun(directory));
         }
         catch (IOException)
         {
         }
 
         return new(positions, newest);
+    }
+
+    /// <summary>
+    /// Reads the highest number that <c>backup/seq</c> or a change set names, or zero if there is neither. Unlike <see cref="Load"/> it does not pass over what
+    /// cannot be read, for a caller to whom too low a number would say that a chain has everything.
+    /// </summary>
+    /// <exception cref="IOException">The file or the directory could not be read.</exception>
+    /// <exception cref="InvalidDataException">The file is damaged.</exception>
+    /// <exception cref="NotSupportedException">A newer version of the library wrote the file.</exception>
+    public static long ReadNewestSealedRun(BackupDirectory directory)
+    {
+        return Math.Max(ReadRunOfSequenceFile(directory), ReadNewestChangeSetRun(directory));
+    }
+
+    private static long ReadRunOfSequenceFile(BackupDirectory directory)
+    {
+        byte[] content;
+
+        try
+        {
+            content = BackupKeyFile.Read(directory.SequenceFile);
+        }
+        catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return 0;
+        }
+
+        var result = BackupSequenceFile.Parse(content);
+
+        if (result.File is { } sequence)
+            return sequence.Last.Run;
+
+        string message = $"The number of the last change set cannot be read from '{directory.SequenceFile.PathDisplay}': {result.Problem}";
+        throw result.Status is BackupFileReadStatus.NotSupported ? new NotSupportedException(message) : new InvalidDataException(message);
+    }
+
+    private static long ReadNewestChangeSetRun(BackupDirectory directory)
+    {
+        long newest = 0;
+
+        foreach (var file in directory.ChangesDirectory.GetChildFiles())
+        {
+            if (BackupRunFileName.TryParse(file.Name, out var name) && name.Kind is BackupRunFileKind.ChangeSet)
+                newest = Math.Max(newest, name.Run);
+        }
+
+        return newest;
     }
 
     /// <summary>

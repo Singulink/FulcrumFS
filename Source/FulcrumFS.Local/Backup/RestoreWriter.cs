@@ -1,5 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
-
 namespace FulcrumFS.Backup;
 
 /// <summary>
@@ -14,6 +12,8 @@ namespace FulcrumFS.Backup;
 /// <item><c>chain.info</c> is read, and the manifests and a pending plan are copied to local files in a working directory beside the destination.</item>
 /// <item>The runs are checked against them (see <see cref="RestoreSpanCheck"/>). Up to here the destination has not been touched. A manifest or a plan that
 /// cannot be used is a gap like one that is missing, unless the plan of the run is there and takes its place.</item>
+/// <item>If a live repository was given, it is asked whether the chain has everything that it has (see <see cref="RepoOwner.FindWhatChainLacksAsync"/>). The
+/// destination has not been touched by then either.</item>
 /// <item>The destination is created, and locked as a repository is, and gets the directories of one.</item>
 /// <item>The chain's groups are walked in step with the evaluation of the manifests (see <see cref="RestoreEvaluator"/>), and each group that belongs in the
 /// repository is copied, its files flushed one by one and then the directories. The indeterminate files are gathered into lost files.</item>
@@ -191,6 +191,22 @@ internal sealed partial class RestoreWriter
         _ => throw new ArgumentOutOfRangeException(nameof(problem), problem, "The value does not say why a chain cannot be restored."),
     };
 
+    /// <summary>
+    /// Refuses a chain that no repository can be restored from by itself, whatever the runs.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The chain holds deleted files only.</exception>
+    internal static void ThrowIfDeletedFilesOnly(BackupChainInfoFile chain, BackupChainAddress address)
+    {
+        // SEAM (the plan's 10.12, slice X2): a restore from such a chain takes the files that are not deleted from a base. A result that is not left out and
+        // has no group is then a loss only with RestoreFileResult.HasDeletion, and only a possible one if there is a hole in the manifests.
+        if (chain.Content is BackupTargetContent.DeletedFilesOnly)
+        {
+            throw new NotSupportedException(
+                $"The backup chain '{address}' holds deleted files only. This version of the library cannot restore from such a chain, because the files " +
+                "that are not deleted have to come from elsewhere.");
+        }
+    }
+
     // A restore waits once for as long as the target says that the lease can still be held, which is what a writer that crashed leaves behind.
     private async Task<BackupChainWriter> OpenChainAsync(CancellationToken cancellationToken)
     {
@@ -202,14 +218,7 @@ internal sealed partial class RestoreWriter
         var chain = await source.ReadChainInfoAsync(cancellationToken).ConfigureAwait(false);
         ThrowIfBeingDeleted(chain);
 
-        // SEAM (the plan's 10.12, slice X2): a restore from such a chain takes the files that are not deleted from a base. A result that is not left out and
-        // has no group is then a loss only with RestoreFileResult.HasDeletion, and only a possible one if there is a hole in the manifests.
-        if (chain.Content is BackupTargetContent.DeletedFilesOnly)
-        {
-            throw new NotSupportedException(
-                $"The backup chain '{_address}' holds deleted files only. This version of the library cannot restore from such a chain, because the files " +
-                "that are not deleted have to come from elsewhere.");
-        }
+        ThrowIfDeletedFilesOnly(chain, _address);
 
         workDirectory.Create();
 
@@ -230,8 +239,13 @@ internal sealed partial class RestoreWriter
                 (problem is RestoreSpanProblem.ManifestOfAnotherChain ? $" These are of another chain: {foreignManifests}." : null));
         }
 
-        if (_end.LiveRepository is not null)
-            ThrowIfChainLacksPartOfLiveRepository();
+        if (_end.LiveRepository is { } liveRepository)
+        {
+            // The check of the runs has seen that there is one.
+            var asOf = chain.AsOf!.Value;
+            var newest = headers.Where(h => h.LastRun > asOf.Run).MaxBy(h => h.LastRun)?.Newest ?? asOf;
+            await ThrowIfChainLacksPartOfAsync(liveRepository, newest, cancellationToken).ConfigureAwait(false);
+        }
 
         // The run of a manifest has committed, also if the manifest is damaged by now.
         long newestCommittedRun = runFiles.Where(f => f.Kind is BackupRunFileKind.Manifest).Select(f => f.Run).Append(newestRun).Max();
@@ -259,7 +273,7 @@ internal sealed partial class RestoreWriter
             Gaps =
             [
                 .. RestoreHoleFinder.Find(chain, headers, _damagedRuns)
-                    .Select(h => new BackupChainGap(h.AfterRun > 0 ? h.AfterRun : null, h.ThroughRun, h.IsDamaged)),
+                    .Select(BackupChainGap.Create),
             ],
         };
 
@@ -282,15 +296,15 @@ internal sealed partial class RestoreWriter
         return result;
     }
 
-    // SEAM (the plan's section 11, slice R4): what is required of a live repository that is given, which together say that the chain holds everything that the
-    // repository does: the chain is as of its newest change set, by ID, and nothing in it is unreported. It comes before anything is created in the
-    // destination, and takes the change set that the chain is as of. The span above already ends at the newest run of the chain.
-    [DoesNotReturn]
-    private static void ThrowIfChainLacksPartOfLiveRepository()
+    // The span ends at the newest run of the chain, so what the chain lacks of the repository would be missing from the restored one.
+    private async ValueTask ThrowIfChainLacksPartOfAsync(FileRepo liveRepository, ChangeSetReference asOf, CancellationToken cancellationToken)
     {
-        throw new NotSupportedException(
-            "This version of the library cannot check yet that a backup chain holds everything that a live repository does. Give the run that the restore " +
-            "ends at instead.");
+        if (await liveRepository.FindWhatChainLacksAsync(_address, asOf, cancellationToken).ConfigureAwait(false) is not { } lack)
+            return;
+
+        throw new InvalidOperationException(
+            $"The backup chain '{_address}' does not hold everything that the repository at '{liveRepository.BaseDirectory.PathDisplay}' does, so a restore from " +
+            $"it could lose files that the database references. {lack}");
     }
 
     // Copies every committed manifest that can be used, and notes the runs of the others. An apply that ended between the commit of its manifest and the
@@ -309,11 +323,11 @@ internal sealed partial class RestoreWriter
             var file = workDirectory.CombineFile(runFile.ToString(), PathOptions.None);
             var manifest = await TryCopyRecordAsync(source, key, runFile.Run, isPlan: false, file, cancellationToken).ConfigureAwait(false);
 
-            if (manifest is null && runFile.Run > chain.AsOf?.Run && planRuns.Contains(runFile.Run))
+            if (manifest is null && planRuns.Contains(runFile.Run) && CanPlanTakePlaceOfManifest(chain, runFile.Run))
             {
                 manifest = await TryCopyPlanAsync(source, runFile.Run, isPending: false, workDirectory, cancellationToken).ConfigureAwait(false);
 
-                if (manifest?.Header.Previous != chain.AsOf)
+                if (manifest is not null && !IsPlanOfManifest(chain, manifest.Header))
                     manifest = null;
             }
 
@@ -325,6 +339,17 @@ internal sealed partial class RestoreWriter
 
         return manifests;
     }
+
+    /// <summary>
+    /// Returns <see langword="true"/> if the plan of a run, if there is one, can take the place of its manifest that is damaged: the run is ahead of the chain's
+    /// <c>chain.info</c>. The plan then has to be the right one (see <see cref="IsPlanOfManifest"/>).
+    /// </summary>
+    internal static bool CanPlanTakePlaceOfManifest(BackupChainInfoFile chain, long run) => run > chain.AsOf?.Run;
+
+    /// <summary>
+    /// Returns <see langword="true"/> if a plan is that of the run that is ahead of the chain's <c>chain.info</c>, and not one of another chain or history.
+    /// </summary>
+    internal static bool IsPlanOfManifest(BackupChainInfoFile chain, ManifestHeader plan) => plan.ChainId == chain.ChainId && plan.Previous == chain.AsOf;
 
     // Copies each pending plan, which is one of a run above every run that has committed: what an apply that did not finish has copied belongs to no run that the
     // chain can be restored to. A plan at or below them was left beside its manifest by an interruption.
@@ -395,25 +420,49 @@ internal sealed partial class RestoreWriter
 
         await using (stream.ConfigureAwait(false))
         {
-            if ((await source.CopyAsync(key, stream, isRetry: false, cancellationToken).ConfigureAwait(false)).Info is null)
-                return null;
+            return await TryCopyRecordAsync(source, key, run, isPlan, stream, cancellationToken).ConfigureAwait(false) is var (header, bytesChange)
+                ? new RunRecord(key, file, header, bytesChange)
+                : null;
+        }
+    }
 
-            stream.Position = 0;
+    /// <summary>
+    /// Copies a manifest or a plan to an empty stream and reads it to its end, which is what shows damage. The chain that it names is not looked at.
+    /// </summary>
+    /// <returns>The header, and by how much the run changed the size of the chain if it is a manifest; or <see langword="null"/> if the file is damaged, cannot be
+    /// read or is that of another run.</returns>
+    /// <exception cref="BackupTargetException">The target could not be read, or the lease was lost.</exception>
+    /// <exception cref="NotSupportedException">A newer version of the library wrote the file.</exception>
+    /// <exception cref="IOException">The stream could not be written or read.</exception>
+    private static async Task<(ManifestHeader Header, long? BytesChange)?> TryCopyRecordAsync(
+        RestoreSource source, string key, long run, bool isPlan, Stream stream, CancellationToken cancellationToken)
+    {
+        if ((await source.CopyAsync(key, stream, isRetry: false, cancellationToken).ConfigureAwait(false)).Info is null)
+            return null;
 
-            try
+        return TryReadRecord(run, isPlan, stream);
+    }
+
+    /// <summary>
+    /// Reads the copy of a manifest or a plan from its start to its end. See <see cref="TryCopyRecordAsync(RestoreSource, string, long, bool, Stream, CancellationToken)"/>.
+    /// </summary>
+    internal static (ManifestHeader Header, long? BytesChange)? TryReadRecord(long run, bool isPlan, Stream stream)
+    {
+        stream.Position = 0;
+
+        try
+        {
+            using var reader = ManifestReader.Open(stream, isPlan: isPlan);
+
+            while (reader.TryRead(out _))
             {
-                using var reader = ManifestReader.Open(stream, isPlan: isPlan);
-
-                while (reader.TryRead(out _))
-                {
-                }
-
-                return reader.Header.LastRun == run ? new RunRecord(key, file, reader.Header, isPlan ? null : reader.BytesChange) : null;
             }
-            catch (InvalidDataException)
-            {
-                return null;
-            }
+
+            return reader.Header.LastRun == run ? (reader.Header, isPlan ? null : reader.BytesChange) : null;
+        }
+        catch (InvalidDataException)
+        {
+            return null;
         }
     }
 

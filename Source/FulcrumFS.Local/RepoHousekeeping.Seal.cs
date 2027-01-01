@@ -74,18 +74,15 @@ internal sealed partial class RepoHousekeeping
 
     private TimeSpan SealFileWait => _options.SealFileWait ?? _owner.AccessWait;
 
-    // Whether a run under a policy has something to report that is not in the journal: a touch that names a variant, or a target whose base it starts.
+    // Whether a run under a policy has something to report that is not in the journal: a touch that names a variant, a target whose base it starts, or a lost file
+    // that no run is known to have reported.
     //
     // A touch of a file that the report would leave out is no reason to cut: it stays, and a transaction that is open for long would make every run cut. The
     // transaction appends a line when it goes on, for which the next run cuts.
     private bool HasSomethingElseToReport()
     {
-        return _basesStarted.Count > 0 || _touches.Exists(touch => touch.VariantId is not null && !IsBeingAddedUnreported(touch.FileGuid));
-    }
-
-    private bool IsBeingAddedUnreported(Guid fileGuid)
-    {
-        return _journal.TryGetFileStatus(fileGuid, out var status) && !status.IsReported && status.Phase is not JournalFilePhase.Lost;
+        return _basesStarted.Count > 0 || _touches.Exists(touch => touch.VariantId is not null && !_journal.IsBeingAddedUnreported(touch.FileGuid)) ||
+            HasUnreportedLostFile();
     }
 
     // 3, before the cut, under a policy: makes sure of what the seal needs and what would otherwise stop it only after the cut. Returns how the run ends if it
@@ -231,7 +228,7 @@ internal sealed partial class RepoHousekeeping
             return RepoRunStepsOutcome.NotSealed;
         }
 
-        _lostReported.AddRange(_lostInReport);
+        NoteLostFilesReported();
         return null;
     }
 

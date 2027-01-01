@@ -1,7 +1,7 @@
 namespace FulcrumFS;
 
 /// <summary>
-/// Names backup runs whose record is missing from a chain or cannot be read (see <see cref="RestoreResult.Gaps"/>): those after <see cref="AfterRun"/> up to
+/// Names backup runs whose record is missing from a chain or cannot be read (see <see cref="RestoreResult.Gaps"/> and <see cref="SuggestedRestoreSpan.Gaps"/>): those after <see cref="AfterRun"/> up to
 /// and including <see cref="ThroughRun"/>.
 /// </summary>
 public sealed class BackupChainGap
@@ -30,4 +30,6 @@ public sealed class BackupChainGap
     /// of another run; and not none.
     /// </summary>
     public bool IsDamaged { get; }
+
+    internal static BackupChainGap Create(RestoreHole hole) => new(hole.AfterRun > 0 ? hole.AfterRun : null, hole.ThroughRun, hole.IsDamaged);
 }

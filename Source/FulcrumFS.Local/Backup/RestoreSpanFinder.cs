@@ -15,7 +15,8 @@ namespace FulcrumFS.Backup;
 /// its time validation nor its allowed clock offset tells what they were when a run was sealed.</para>
 /// <para>
 /// <b>Every doubt makes the span wider,</b> which is always safe: more files are put to the database. A merged manifest has the times of its newest run only,
-/// so its runs are in the span together or not at all.</para>
+/// so its runs are in the span together or not at all. A manifest that cannot be used counts as one without times, for every run that it can have been of:
+/// were the restore able to read it, it would leave out what was deleted in a run that the span passed over.</para>
 /// </remarks>
 internal static class RestoreSpanFinder
 {
@@ -33,8 +34,11 @@ internal static class RestoreSpanFinder
     /// <param name="restorePoint">The point in time that the database is restored to, in UTC.</param>
     /// <param name="margin">The most that the clocks of the database server and of the repository's host differ by. The margins that the times of the runs have
     /// themselves (<see cref="BackupTimeCutoff"/>) are added to it here.</param>
+    /// <param name="damagedRuns">The runs that the chain has a manifest of that cannot be used, by its name, or <see langword="null"/> if there are none.</param>
     /// <exception cref="ArgumentException">The restore point is not in UTC, the margin is negative, or the manifests are not in order.</exception>
-    public static RestoreSpanSuggestion Find(BackupChainInfoFile chain, IEnumerable<ManifestHeader> manifests, DateTime restorePoint, TimeSpan margin)
+    public static RestoreSpanSuggestion Find(
+        BackupChainInfoFile chain, IEnumerable<ManifestHeader> manifests, DateTime restorePoint, TimeSpan margin,
+        IReadOnlyCollection<long>? damagedRuns = null)
     {
         if (restorePoint.Kind is not DateTimeKind.Utc)
             throw new ArgumentException("The time must be in UTC.", nameof(restorePoint));
@@ -60,6 +64,7 @@ internal static class RestoreSpanFinder
         long newestRun = chain.TrimmedThrough?.Run ?? 0;
         long previousRun = 0;
         var added = new List<ManifestHeader>();
+        var damaged = new Queue<long>((damagedRuns ?? []).Order());
 
         foreach (var manifest in manifests)
         {
@@ -69,25 +74,46 @@ internal static class RestoreSpanFinder
             if (manifest.LastRun <= previousRun)
                 throw new ArgumentException("The manifests are not in the order of their runs.", nameof(manifests));
 
+            AddDamagedBefore(manifest.FirstRun);
+
+            // What an interrupted merge left beside the merged manifest, which has the run.
+            while (damaged.TryPeek(out long damagedRun) && damagedRun <= manifest.LastRun)
+                damaged.Dequeue();
+
             search.Add(manifest);
             added.Add(manifest);
             previousRun = manifest.LastRun;
             newestRun = Math.Max(newestRun, previousRun);
         }
 
+        AddDamagedBefore(long.MaxValue);
+
         if (newestRun < asOf.Run)
         {
-            search.AddWithoutManifest(asOf.Run);
+            if (previousRun < asOf.Run)
+                search.AddWithoutManifest(asOf.Run, asOf.Run);
+
             newestRun = asOf.Run;
         }
 
         search.Complete();
         long firstRun = search.FirstRun ?? newestRun + 1;
-        var holes = RestoreHoleFinder.Find(chain, added, damagedRuns: []);
+        var holes = RestoreHoleFinder.Find(chain, added, damagedRuns ?? []);
 
         return firstRun < firstRestorableRun
             ? new() { Problem = RestoreSpanProblem.BeforeFirstRestorableRun, SteppedOver = [.. search.SteppedOver], Holes = [.. holes] }
             : new() { Span = new RestoreSpan(firstRun, newestRun), SteppedOver = [.. search.SteppedOver], Holes = [.. holes] };
+
+        // A merged manifest has the name of its last run, so one that cannot be used can have been of every run after the manifest before it.
+        void AddDamagedBefore(long run)
+        {
+            while (damaged.TryPeek(out long damagedRun) && damagedRun < run)
+            {
+                damaged.Dequeue();
+                search.AddWithoutManifest(previousRun + 1, damagedRun);
+                previousRun = damagedRun;
+            }
+        }
     }
 
     // Goes through the runs of a chain in their order.
@@ -124,10 +150,13 @@ internal static class RestoreSpanFinder
                 UseTime(manifest.LastRun);
         }
 
-        public void AddWithoutManifest(long run)
+        public void AddWithoutManifest(long firstRun, long lastRun)
         {
-            UseRecordBefore(run);
-            Include(run, run, RestoreStepOverReason.NoManifest);
+            UseRecordBefore(lastRun);
+
+            // One that an interrupted trim left.
+            if (lastRun > _runInTime)
+                Include(firstRun, lastRun, RestoreStepOverReason.NoManifest);
         }
 
         public void Complete() => UseRecordBefore(long.MaxValue);

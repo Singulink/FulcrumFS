@@ -321,8 +321,8 @@ internal enum RepoHousekeepingStep
 /// at most once, and only if the journal holds something that a cut-off could release.</item>
 /// <item><b>Whether the run cuts</b> is decided here too, from that cut-off. The run has something to consume when the active segment holds a line,
 /// when the carry holds a line it can act on, or when a waiting file is due by that cut-off and the day folders that the journal holds in memory.
-/// Under a backup policy it also cuts to report what is not in the journal: a touch that names a variant, for which it lists the touches first, or a
-/// target whose base it starts. Otherwise it makes no cut and does no I/O for the journal.</item>
+/// Under a backup policy it also cuts to report what is not in the journal: a touch that names a variant, for which it lists the touches first, a
+/// target whose base it starts, or a lost file that no run is known to have reported, for which the lost files are listed once in a session. Otherwise it makes no cut and does no I/O for the journal.</item>
 /// <item><b>Cut and read.</b> The journal directory is listed, and the temporary files and what is left over are removed. The next segment is
 /// created outside the journal lock and made the active one in the hold of the cut, which also notes the transactions that are unfinished in
 /// memory. The writer flushes the closed segment. The day folders of the waiting files are listed. The input, which is the carry that counts
@@ -748,6 +748,7 @@ internal sealed partial class RepoHousekeeping : IRepoActedOnFiles
             _lostResolverFailed.Clear();
             _lostResolvedNotDeleted.Clear();
             _hasFlaggedEveryLostFile = false;
+            ForgetReportedLostFiles();
             ForgetLastSealed();
             _areTemporaryChangeSetsDeleted = false;
             _groupNotListed = null;
@@ -806,6 +807,9 @@ internal sealed partial class RepoHousekeeping : IRepoActedOnFiles
         // Looked at once: a policy is attached and changed only between two runs.
         result.HasBackupPolicy = _owner.HasBackupPolicy;
 
+        if (!result.HasBackupPolicy)
+            ForgetReportedLostFiles();
+
         // 2. Resolve, if the instance has a resolver. It is made here, before the run decides whether it cuts, because a resolution writes a
         //    waiting file, which the same run then finds: the journal holds its day folder in memory from the hold that moves it into place.
         //    Whatever it writes in the journal directory it has moved into place or deleted before the listing of step 3. The resolver is
@@ -851,6 +855,10 @@ internal sealed partial class RepoHousekeeping : IRepoActedOnFiles
             // The lost files that an earlier run of the session flagged and could not look at or delete, or was interrupted before: they wait
             // for no cut. Deleting one acts by path, so it follows a check of its own.
             if (_lostFlagged.Count > 0 && (!ConfirmOwnership() || !DeleteFlaggedLostFiles()))
+                return GetEndedOutcome(session, result);
+
+            // The same for the lost files that a change set has reported and that are still to be renamed.
+            if (!RenameLostFilesLeft())
                 return GetEndedOutcome(session, result);
 
             // 7. Touched groups, which a run that makes no cut tidies too. It lists the touches here, or has listed them already, and then none of them names a
