@@ -41,13 +41,22 @@ internal sealed class BackupWorkFiles : IDisposable
     /// </summary>
     /// <param name="parentDirectory">An existing directory, or <see langword="null"/> for that of the system for temporary files.</param>
     /// <param name="prefix">What the name of the directory begins with.</param>
-    /// <exception cref="IOException">The directory could not be created.</exception>
+    /// <exception cref="IOException">The directory could not be created (including <see cref="UnauthorizedIOAccessException"/>).</exception>
     public BackupWorkFiles(IAbsoluteDirectoryPath? parentDirectory, string prefix)
     {
         if (parentDirectory is null)
         {
             // Nobody else can open it, on systems where that directory is shared.
-            _directory = DirectoryPath.ParseAbsolute(Directory.CreateTempSubdirectory(prefix).FullName, PathOptions.None);
+            try
+            {
+                _directory = DirectoryPath.ParseAbsolute(Directory.CreateTempSubdirectory(prefix).FullName, PathOptions.None);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                // The runtime reports a denied access with an exception that is not an I/O exception, and not with the one that the path library has for it.
+                throw new UnauthorizedIOAccessException($"The directory for temporary files '{Path.GetTempPath()}' cannot be written to. {ex.Message}", ex);
+            }
+
             return;
         }
 

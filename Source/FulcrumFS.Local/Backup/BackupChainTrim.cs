@@ -85,7 +85,7 @@ internal sealed class BackupChainTrim
     // It copies an object with a check of what arrives, and tells one that is damaged from a target that cannot be read.
     private readonly RestoreSource _source;
 
-    private readonly List<long> _damagedRuns = [];
+    private readonly List<BackupUnreadableRun> _damagedRuns = [];
 
     // The files whose groups are not to be subtracted: a manifest of a run that the chain is trimmed through names them and had to stay, or the plan of an apply that was
     // interrupted does.
@@ -97,6 +97,8 @@ internal sealed class BackupChainTrim
     private BackupDeleteFailure? _firstFailure;
     private int _trimmedManifests;
     private long _trimmedBytes;
+    private long _finishedManifests;
+    private long _deletedGroups;
 
     // Whether a manifest was deleted since the last flush.
     private bool _needsFlush;
@@ -262,7 +264,7 @@ internal sealed class BackupChainTrim
         return GetResult() with
         {
             IsEndedByCaller = isEnded,
-            RunHeldByApply = heldRun,
+            RunHeldByApply = heldRun ?? end.UnfinishedRun,
             TimeThatKeepsChain = end.TimeThatKeepsChain,
             IsTimeBeforeNewestRun = end.IsTimeBeforeNewestRun,
         };
@@ -288,14 +290,15 @@ internal sealed class BackupChainTrim
             if (await TryReadAsync(BackupChainLayout.GetManifestKey(run), run, isPlan: false, isRequired: true).ConfigureAwait(false) is not { } manifest)
             {
                 // It stays: without it nothing would tell that there can be groups which are not in the bytes.
-                _damagedRuns.Add(run);
                 continue;
             }
 
             if (canDelete)
             {
-                var (keys, _) = await ListDeletedGroupsAsync(manifest.File).ConfigureAwait(false);
-                await DeleteGroupsAsync(run, manifest.File, keys).ConfigureAwait(false);
+                var (keys, groups, _) = await ListDeletedGroupsAsync(manifest.File).ConfigureAwait(false);
+
+                if (await DeleteGroupsAsync(run, manifest.File, keys, groups).ConfigureAwait(false))
+                    _finishedManifests++;
             }
             else
             {
@@ -322,7 +325,6 @@ internal sealed class BackupChainTrim
             }
             else
             {
-                _damagedRuns.Add(run);
                 Expire(decision.AddDamaged(run));
             }
 
@@ -364,7 +366,7 @@ internal sealed class BackupChainTrim
     // Returns false if the caller has ended the trim.
     private async ValueTask<bool> TrimAsync(ExpiredManifest manifest, BackupTrimOptions options)
     {
-        var (keys, bytes) = await ListDeletedGroupsAsync(manifest.File).ConfigureAwait(false);
+        var (keys, groups, bytes) = await ListDeletedGroupsAsync(manifest.File).ConfigureAwait(false);
 
         if (!await CanGoOnAsync(options, BackupTrimStepKind.TrimRun, manifest.Time).ConfigureAwait(false))
             return false;
@@ -383,16 +385,17 @@ internal sealed class BackupChainTrim
         }
 
         _trimmedManifests++;
-        await DeleteGroupsAsync(manifest.Time.Run, manifest.File, keys).ConfigureAwait(false);
+        await DeleteGroupsAsync(manifest.Time.Run, manifest.File, keys, groups).ConfigureAwait(false);
         _files.Delete(manifest.File);
 
         return true;
     }
 
-    // Lists the groups of the files that were deleted by the records of a manifest. Returns a local file of their keys, and the sum of the lengths that are among the
-    // bytes of the chain.
-    private async ValueTask<(IAbsoluteFilePath Keys, long Bytes)> ListDeletedGroupsAsync(IAbsoluteFilePath manifest)
+    // Lists the groups of the files that were deleted by the records of a manifest. Returns a local file of their keys, the number of groups that are there, and the sum
+    // of the lengths that are among the bytes of the chain.
+    private async ValueTask<(IAbsoluteFilePath Keys, long Groups, long Bytes)> ListDeletedGroupsAsync(IAbsoluteFilePath manifest)
     {
+        long groups = 0;
         long bytes = 0;
         var stream = _files.Create(out var keys);
 
@@ -402,30 +405,39 @@ internal sealed class BackupChainTrim
 
             foreach (var fileGuid in ReadDeletedFiles(manifest))
             {
+                bool isThere = false;
+
                 await foreach (var info in _writer.ListAsync(BackupChainLayout.GetGroupKey(fileGuid) + "/", _cancellationToken).ConfigureAwait(false))
                 {
+                    isThere = true;
                     writer.Write(info.Key);
 
                     if (BackupChainBytes.Counts(info) && !_uncountedFiles.Contains(fileGuid))
                         bytes += info.Length;
                 }
+
+                if (isThere)
+                    groups++;
             }
         }
 
-        return (keys, bytes);
+        return (keys, groups, bytes);
     }
 
-    // Deletes the groups of a run that the chain is trimmed through, and its manifest once they have gone for good.
-    private async ValueTask DeleteGroupsAsync(long run, IAbsoluteFilePath manifest, IAbsoluteFilePath keys)
+    // Deletes the groups of a run that the chain is trimmed through, and its manifest once they have gone for good. Returns false if something had to stay.
+    private async ValueTask<bool> DeleteGroupsAsync(long run, IAbsoluteFilePath manifest, IAbsoluteFilePath keys, long groups)
     {
         bool isComplete = true;
+        var groupsLeft = new HashSet<string>(StringComparer.Ordinal);
 
         await foreach (var failures in _writer.TryDeleteAllAsync(ReadKeys(keys), _cancellationToken).ConfigureAwait(false))
         {
             isComplete &= failures.Count is 0;
+            groupsLeft.UnionWith(failures.Select(f => f.Key[..f.Key.LastIndexOf('/')]));
             NoteFailures(failures);
         }
 
+        _deletedGroups += groups - groupsLeft.Count;
         _files.Delete(keys);
 
         // Also where nothing was there to be deleted: that can be what a flush that failed was to make durable.
@@ -442,6 +454,8 @@ internal sealed class BackupChainTrim
 
         if (!isComplete)
             _uncountedFiles.UnionWith(ReadDeletedFiles(manifest));
+
+        return isComplete;
     }
 
     // Writes what the trim records of the current time, here alone: the record "sealed before", by which runs expire, and the time of a close, by which the chain is removed
@@ -509,13 +523,16 @@ internal sealed class BackupChainTrim
         Chain = _info.File,
         TrimmedManifests = _trimmedManifests,
         TrimmedBytes = _trimmedBytes,
+        FinishedManifests = _finishedManifests,
+        DeletedGroups = _deletedGroups,
         DamagedRuns = [.. _damagedRuns],
         FailedDeletions = _failedKeys.Count,
         FirstFailedDeletion = _firstFailure,
     };
 
-    // Copies a manifest or a plan to a local file and reads it to its end. Returns null if it cannot be used: it is damaged, or is that of another run or chain or of a
-    // newer version, or it alone cannot be read. If it is required, one that cannot be reached is a failure of the target.
+    // Copies a manifest or a plan to a local file and reads it to its end. Returns null if it cannot be used: it is damaged, or is that of another run or chain
+    // or of a newer version, or it alone cannot be read. For a manifest that is noted with the reason. If it is required, one that cannot be reached is a
+    // failure of the target.
     private async ValueTask<(IAbsoluteFilePath File, ManifestHeader Header)?> TryReadAsync(string key, long run, bool isPlan, bool isRequired = false)
     {
         var stream = _files.Create(out var file);
@@ -533,27 +550,40 @@ internal sealed class BackupChainTrim
             throw new BackupTargetException(failure.Kind, message, failure);
         }
 
-        if (copy.Info is not null && TryReadHeader(file, isPlan) is { } header && header.LastRun == run && header.ChainId == _info.File.ChainId)
-            return (file, header);
+        // Content that is not what the target says it is, twice, is damage like any other.
+        Exception? problem = copy.Failure is { Kind: BackupTargetErrorKind.Mismatch } mismatch
+            ? new InvalidDataException(mismatch.Message, mismatch)
+            : copy.Failure;
+
+        if (problem is null)
+        {
+            try
+            {
+                return (file, ReadHeader(file, key, run, isPlan));
+            }
+            catch (Exception ex) when (ex is InvalidDataException or NotSupportedException)
+            {
+                problem = ex;
+            }
+        }
 
         _files.Delete(file);
+
+        if (!isPlan)
+            _damagedRuns.Add(new BackupUnreadableRun(run, problem));
+
         return null;
     }
 
-    private static ManifestHeader? TryReadHeader(IAbsoluteFilePath file, bool isPlan)
+    private ManifestHeader ReadHeader(IAbsoluteFilePath file, string key, long run, bool isPlan)
     {
-        try
-        {
-            using var stream = BackupWorkFiles.OpenRead(file);
-            using var reader = ManifestReader.Open(stream, isPlan: isPlan);
-            reader.Verify();
+        using var stream = BackupWorkFiles.OpenRead(file);
+        using var reader = ManifestReader.Open(stream, isPlan: isPlan);
+        reader.Verify();
 
-            return reader.Header;
-        }
-        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException)
-        {
-            return null;
-        }
+        return reader.Header.LastRun == run && reader.Header.ChainId == _info.File.ChainId
+            ? reader.Header
+            : throw new InvalidDataException($"'{key}' of the backup chain '{_info.Address}' is the record of another run or of another chain.");
     }
 
     // The files that a manifest or a plan has a D record of, each once, in their order.

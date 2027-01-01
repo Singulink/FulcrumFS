@@ -64,10 +64,13 @@ public sealed class BackupPackageVersionTests
             foreach (var call in calls)
             {
                 // An argument that is null is refused before anything else.
-                object GetArgument(ParameterInfo parameter) => parameter.ParameterType switch
+                object? GetArgument(ParameterInfo parameter) => parameter.ParameterType switch
                 {
                     var type when type == typeof(BackupTarget) => new FakeBackupTarget(0),
                     var type when type == typeof(IAbsoluteDirectoryPath) => DirectoryPath.GetAppBase(),
+
+                    // The time source, which can be left out.
+                    { IsInterface: true } => null,
                     var type => RuntimeHelpers.GetUninitializedObject(type),
                 };
 

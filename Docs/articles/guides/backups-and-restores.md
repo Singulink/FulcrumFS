@@ -59,6 +59,8 @@ The enumeration takes no locks and does not block other repository operations. T
 
 <!-- TODO(format-v3): restoring the repository itself; backup and restore change in v3; say that every backup target needs a new chain after the repository was set back from an image (see BackupTargetState.Stopped); say that one unreadable manifest of an expired run stops all backups to its target, that the message in BackupTargetStatus.Failure names it, that deleting that file from the target by hand is the way out, and what that leaves behind (the remarks of Failure have it) -->
 
+<!-- TODO(format-v3): trimming a chain that no repository looks after (FileRepoBackup.TrimChainAsync): when it is needed, closing the chain first, the time source it needs, and a table of what BackupChainTrimResult can say with what to do about each; the XML documentation of the call and its result has all of it -->
+
 ## Next Steps
 
 Here is where to go from here:

@@ -38,6 +38,10 @@ internal sealed class BackupTrimDecision
     private long _lastFreeRun;
     private bool _isBlocked;
 
+    // The first manifest after the run that the chain is as of, if nothing but that keeps it from expiring, or 0. And whether it is old enough.
+    private long _firstUnfinishedRun;
+    private bool _isUnfinishedRunOld;
+
     // The run that everything up to has expired, and whether a time was found that is not old enough. Nothing after it expires then.
     private long _expiredThrough;
     private bool _isTooLate;
@@ -153,8 +157,18 @@ internal sealed class BackupTrimDecision
         if (lowestTime > _newestRunTime)
             _newestRunTime = lowestTime.Value;
 
-        if (manifest.LastRun > (_chain.AsOf?.Run ?? 0) || (lowestTime is { } lowest && !_cutoff.IncludesOfUnknownClock(lowest)))
+        if (lowestTime is { } lowest && !_cutoff.IncludesOfUnknownClock(lowest))
+        {
             _isBlocked = true;
+        }
+        else if (manifest.LastRun > (_chain.AsOf?.Run ?? 0))
+        {
+            // Before the base has completed there is only its own manifest, which names no file.
+            if (!_isBlocked && _chain.AsOf is not null)
+                _firstUnfinishedRun = manifest.LastRun;
+
+            _isBlocked = true;
+        }
 
         if (!_isBlocked)
             _lastFreeRun = manifest.LastRun;
@@ -215,6 +229,7 @@ internal sealed class BackupTrimDecision
         return new()
         {
             Expired = expired,
+            UnfinishedRun = _isUnfinishedRunOld ? _firstUnfinishedRun : null,
             NewSealedBefore = canRecord && NeedsRecord(out long newestRun) ? new BackupRunBound(newestRun, _now) : null,
             NewCloseTime = canRecord && _chain.Closing is { Time: null } ? BackupTime.RoundUp(_now) : null,
             IsChainExpired = isCloseExpired && isNewestRunExpired && !_hasDamaged,
@@ -250,6 +265,9 @@ internal sealed class BackupTrimDecision
     // Uses a time that counts, for every run that was added so far, unless a time that is not old enough was found.
     private BackupRunBound? UseTime(DateTime readTo)
     {
+        if (_firstUnfinishedRun > 0 && !_isTooLate)
+            _isUnfinishedRunOld = true;
+
         if (IsDecided || _lastFreeRun <= _expiredThrough)
             return null;
 

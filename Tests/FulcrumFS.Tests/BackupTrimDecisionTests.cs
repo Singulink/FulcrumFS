@@ -153,6 +153,28 @@ public sealed class BackupTrimDecisionTests
         // Not in a merged one that covers the run either.
         Trim(NewChain(3), [Header(1), Header(2, 4)], Last).Expired!.Value.Run.ShouldBe(1);
 
+        // It is named from the moment at which it would have expired.
+        Trim(NewChain(2), [Header(1), Header(2), Header(50)], Hour(49 + Retention)).UnfinishedRun.ShouldBeNull();
+        Trim(NewChain(2), [Header(1), Header(2), Header(50)], Hour(51.5 + Retention)).UnfinishedRun.ShouldBe(50);
+        Trim(NewChain(2), [Header(1), Header(2), Header(3), Header(4)], Last).UnfinishedRun.ShouldBe(3);
+        Trim(NewChain(2), [Header(1), Header(2), Unvalidated(3)], Last).UnfinishedRun.ShouldBeNull();
+
+        // By the record as well. And not where something else keeps it: a later time, or a damaged manifest before it.
+        var recorded = NewChain(2) with { SealedBefore = new BackupRunBound(3, Hour(50)) };
+        Trim(recorded, [Header(1), Header(2), Unvalidated(3)], Hour(49 + Retention)).UnfinishedRun.ShouldBeNull();
+        Trim(recorded, [Header(1), Header(2), Unvalidated(3)], Hour(51.5 + Retention)).UnfinishedRun.ShouldBe(3);
+        Trim(NewChain(2), [Header(1), Header(2, 2, Times(50)), Header(3)], Hour(20 + Retention)).UnfinishedRun.ShouldBeNull();
+        var damaged = NewDecision(NewChain(2), Last);
+        damaged.AddDamaged(2);
+        damaged.Add(Header(3), null);
+        damaged.Complete().UnfinishedRun.ShouldBeNull();
+
+        // Nor where a service has received it later.
+        var received = NewDecision(NewChain(2), Hour(1000));
+        received.Add(Header(2), null);
+        received.Add(Header(3), Hour(999));
+        received.Complete().UnfinishedRun.ShouldBeNull();
+
         // Before the base has completed there is no such run.
         var chain = NewChain(1) with { AsOf = null, FirstRestorableRun = null };
         Trim(chain, [Header(1), Unvalidated(2)], Last).ShouldBe(new BackupTrimEnd());

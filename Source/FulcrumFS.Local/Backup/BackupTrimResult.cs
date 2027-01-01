@@ -42,14 +42,27 @@ internal sealed record BackupTrimResult
     public long TrimmedBytes { get; init; }
 
     /// <summary>
-    /// Gets the runs of the manifests that cannot be used, in ascending order. Nothing expires from the first of them on that is after the run that the chain is trimmed
-    /// through, until it is repaired or taken out. One up to that run was left by an interrupted trim: what it names cannot be deleted, and the trim goes on.
+    /// Gets how many manifests an earlier trim had left whose groups and which themselves are gone now.
     /// </summary>
-    public IReadOnlyList<long> DamagedRuns { get; init; } = [];
+    public long FinishedManifests { get; init; }
 
     /// <summary>
-    /// Gets the first run that has expired and was not trimmed, since the plan of an apply that was interrupted cannot be read, or <see langword="null"/>. Nothing tells
-    /// then what that apply has noted of the chain. It is trimmed once the plan can be read, or the next apply has replaced or completed it.
+    /// Gets how many groups were there and were deleted whole, those that an earlier trim had left included. The removal of a chain counts none.
+    /// </summary>
+    public long DeletedGroups { get; init; }
+
+    /// <summary>
+    /// Gets the runs of the manifests that cannot be used, in ascending order, each with the reason. Nothing expires from the first of them on that is after
+    /// the run that the chain is trimmed through, until it is repaired or taken out. One up to that run was left by an interrupted trim: what it names cannot
+    /// be deleted, and the trim goes on.
+    /// </summary>
+    public IReadOnlyList<BackupUnreadableRun> DamagedRuns { get; init; } = [];
+
+    /// <summary>
+    /// Gets the first run that has expired and was not trimmed, since the plan of an apply that was interrupted cannot be read, or <see langword="null"/>.
+    /// Nothing tells then what that apply has noted of the chain. It is trimmed once the plan can be read, or the next apply has replaced or completed it. If
+    /// there is no such run, it is the one whose own apply was interrupted after its manifest, once it is old enough (see
+    /// <see cref="BackupTrimEnd.UnfinishedRun"/>).
     /// </summary>
     public long? RunHeldByApply { get; init; }
 

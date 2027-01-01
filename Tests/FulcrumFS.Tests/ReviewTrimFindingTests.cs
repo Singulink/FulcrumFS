@@ -165,7 +165,7 @@ public sealed class ReviewTrimFindingTests
         h.Fake.Fail(failure);
         var result = await TrimAsync(h, DueOf(2));
         h.Fake.Stop(failure);
-        TestContext.WriteLine($"held: {result.RunHeldByApply}, trimmed: {result.TrimmedManifests}, damaged: {string.Join(' ', result.DamagedRuns)}");
+        TestContext.WriteLine($"held: {result.RunHeldByApply}, trimmed: {result.TrimmedManifests}, damaged: {string.Join(' ', result.DamagedRuns.Select(r => r.Run))}");
 
         await h.ShouldSucceedAsync(3);
         (await h.ReadInfoAsync()).Bytes.ShouldBe(await SumBytesAsync(h));

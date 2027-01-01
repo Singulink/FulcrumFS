@@ -53,7 +53,7 @@ public sealed class BackupChainTrimTests
         info.TrimmedThrough.ShouldBe(new BackupRunBound(4, RestoreTestHarness.Hour(4)));
         info.Bytes.ShouldBe(bytes - 12 - 21 - 12);
         info.ShouldBe(result.Chain);
-        result.ShouldBe(new BackupTrimResult { Chain = info, TrimmedManifests = 1, TrimmedBytes = 12, DamagedRuns = result.DamagedRuns });
+        result.ShouldBe(new BackupTrimResult { Chain = info, TrimmedManifests = 1, TrimmedBytes = 12, DeletedGroups = 1, DamagedRuns = result.DamagedRuns });
         result.DamagedRuns.ShouldBeEmpty();
     }
 
@@ -355,7 +355,7 @@ public sealed class BackupChainTrimTests
 
         var result = await h.TrimAsync(DueOf(1000));
         result.IsChainRemoved.ShouldBeFalse();
-        result.DamagedRuns.ShouldBe([2L]);
+        result.DamagedRuns.Select(r => r.Run).ShouldBe([2L]);
         (await h.ShowAsync()).Groups.ShouldBe("x y");
 
         await h.Chain.ReplaceAsync(key, h.Chain.GetManifest(2));
@@ -432,7 +432,7 @@ public sealed class BackupChainTrimTests
 
         var result = await h.TrimAsync(DueOf(1000));
         target.Stop(failure);
-        result.DamagedRuns.ShouldBe([3L]);
+        result.DamagedRuns.Select(r => r.Run).ShouldBe([3L]);
         (await h.ShowAsync()).Groups.ShouldBe("y z");
         result.Chain.TrimmedThrough!.Value.Run.ShouldBe(2);
 
@@ -455,7 +455,7 @@ public sealed class BackupChainTrimTests
         await h.Chain.ReplaceAsync(BackupChainLayout.GetManifestKey(2), h.Chain.GetManifest(2)[..^1]);
 
         var result = await h.TrimAsync(DueOf(3));
-        result.DamagedRuns.ShouldBe([2L]);
+        result.DamagedRuns.Select(r => r.Run).ShouldBe([2L]);
         result.TrimmedManifests.ShouldBe(1);
         (await h.ShowAsync()).ShouldBe(("x", "2 4"));
     }

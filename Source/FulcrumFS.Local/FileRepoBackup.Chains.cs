@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 namespace FulcrumFS;
 
 /// <content>
-/// Listing, closing and opening the chains of a target (the plan's 10.7 and 10.9).
+/// Listing, closing, trimming and opening the chains of a target (the plan's 10.7 and 10.9).
 /// </content>
 public static partial class FileRepoBackup
 {
@@ -85,6 +85,116 @@ public static partial class FileRepoBackup
             throw new BackupTargetException(BackupTargetErrorKind.NotFound, $"The backup target has no chain '{chain.Address}'.");
     }
 
+    // TODO(format-v3): the remarks say that a repository trims its chains in its housekeeping runs. That is so once slice C6 (the trim in a run) is in.
+
+    /// <summary>
+    /// Removes what has expired from a chain: the files that the repository had deleted longer ago than the retention, or the whole chain if it has been closed
+    /// for that long. It is for a chain that no repository looks after.
+    /// </summary>
+    /// <param name="target">The target that holds the chain.</param>
+    /// <param name="chain">The chain.</param>
+    /// <param name="timeSource">The reference time source that the system clock is checked against, such as an <see cref="SntpTimeSource"/>. <b>A chain needs
+    /// it if its <see cref="BackupChainInfo.TimeValidation"/> is <see cref="BackupTimeValidation.ReferenceSource"/>,</b> and nothing expires without it. Use
+    /// one instance for all calls. It is not used for a chain that goes by the system clock, and can be <see langword="null"/> there.</param>
+    /// <param name="cancellationToken">The token to monitor for cancellation requests. A call that is cancelled may have trimmed a part, and the next one goes
+    /// on.</param>
+    /// <returns>What was done, and what kept the trim from doing more. Look at <see cref="BackupChainTrimResult.IsComplete"/>: a clock that cannot be validated
+    /// and damage in the chain are no exceptions.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>When it is needed.</b> A repository trims the chains that it backs up to, and its closed chains on the targets of its policy, in its housekeeping
+    /// runs. What is left are the chains that nobody looks after: those on a target that was taken out of the policy, those of a repository whose backup policy
+    /// was removed, and those of a repository that is gone. Nothing expires there until this is called, for example once a day by a scheduled job, or by hand
+    /// now and then to free space.</para>
+    /// <para>
+    /// <b>What to do with such a chain.</b> Close it if it is still open (see <see cref="CloseChainAsync"/>), and then call this from time to time until
+    /// <see cref="BackupChainTrimResult.IsChainRemoved"/> says that the chain is gone. Of an open chain only the deleted files expire. What was live at its
+    /// last backup stays for good. <b>A closed chain is removed even if it is the only backup that there is,</b> so make sure first that nobody needs
+    /// it.</para>
+    /// <para>
+    /// <b>The values of the chain decide,</b> which are in <see cref="BackupChainInfo.Retention"/>, <see cref="BackupChainInfo.TimeValidation"/> and
+    /// <see cref="BackupChainInfo.AllowedClockOffset"/>. They are those that the policy had when the repository last wrote them there, so a change of the
+    /// policy since then that has not reached the target does not count. Up to two hours are added to the retention, since clocks can be off.</para>
+    /// <para>
+    /// <b>Without a validated time nothing expires.</b> If the chain asks for a reference time source and <paramref name="timeSource"/> is
+    /// <see langword="null"/>, does not answer, or finds the system clock too far off, the call does not fail and never falls back to the system clock. It says
+    /// why in <see cref="BackupChainTrimResult.TimeNotValidated"/>, and can be made again later. Two things need no time and are done all the same: what an
+    /// interrupted trim has left is finished, and the removal of a chain that had begun goes on. The source is given 10 seconds to answer, and is asked a
+    /// second time if the clock was set meanwhile. An answer that is less than an hour old is used again, and after a question that did not help the source is
+    /// not asked for some minutes (see <see cref="BackupTimeNotValidated.NextTryAt"/>).</para>
+    /// <para>
+    /// <b>Runs without a validated time</b> expire later. If the clock was not validated at a backup, as where the repository had no time source that answered,
+    /// the run goes by the next one whose time was. If there is none, it counts from the first trim that has a validated time. So a file that was deleted long
+    /// ago can still be there after a trim that is complete, and expires a retention after that trim.</para>
+    /// <para>
+    /// <b>A chain that was closed without a time</b> gets one from the first trim that has a validated time as well, and its retention counts from then on. So
+    /// such a chain needs at least two calls that are its retention apart.</para>
+    /// <para>
+    /// <b>A call that failed or was interrupted can be made again</b> and goes on where the other ended. In between the chain can be restored from, except once
+    /// its removal has begun.</para>
+    /// <para>
+    /// <b>The removal of a whole chain that cannot delete a file</b>, for example because a program has it open, fails the call with a
+    /// <see cref="BackupTargetException"/>, and not with <see cref="BackupChainTrimResult.FailedDeletions"/>. The chain cannot be restored from any more, and
+    /// the next call goes on with the removal.</para>
+    /// <para>
+    /// <b>If something that an interrupted trim has left cannot be read,</b> the call fails with <see cref="BackupTargetErrorKind.Unreachable"/>, and its
+    /// message names the file, the <c>.manifest</c> file of a run that was being trimmed. Make the call again first. If it fails each time, as with a bad
+    /// sector on the disk, move that file out of the chain. No file that a restore needs is lost by that. What the interrupted trim had not deleted yet then
+    /// stays until the whole chain is removed, and <see cref="BackupChainInfo.Bytes"/> can stay wrong. A restore brings such files back, and can find more
+    /// bytes than the chain records (see <see cref="RestoreSizeCheck.MoreThanRecorded"/>).</para>
+    /// <para>
+    /// <b>While something else works on the chain,</b> such as a backup or a restore, nothing is trimmed and the call fails with
+    /// <see cref="BackupTargetErrorKind.LeaseHeld"/>. On a target that cannot tell at once whether whoever holds the chain is still there, such as an S3-style
+    /// one, the call waits for as long as that takes, up to about 100 seconds, and tries once more before it fails.</para>
+    /// <para>
+    /// The records of the runs are copied to the directory of the system for temporary files while they are worked on. A process that ends during a trim can
+    /// leave a directory there whose name begins with <c>fulcrumfs-trim-</c>, which can be deleted.</para>
+    /// </remarks>
+    /// <example>
+    /// Trims every closed chain of a target. One that fails, as a chain that is in use does, does not keep the others from being trimmed:
+    /// <code>
+    /// var timeSource = new SntpTimeSource("ntp1.example.com", "ntp2.example.com", "ntp3.example.com");
+    ///
+    /// await foreach (var chain in FileRepoBackup.ListChainsAsync(target))
+    /// {
+    ///     if (chain.Failure is not null || !chain.IsClosed)
+    ///         continue;
+    ///
+    ///     try
+    ///     {
+    ///         var result = await FileRepoBackup.TrimChainAsync(target, chain, timeSource);
+    ///
+    ///         if (!result.IsComplete)
+    ///             Console.WriteLine($"Chain {chain.ChainId} was not fully trimmed: {result.TimeNotValidated?.Reason.ToString() ?? "see the result"}");
+    ///     }
+    ///     catch (Exception ex) when (ex is BackupTargetException or InvalidDataException or NotSupportedException or IOException)
+    ///     {
+    ///         Console.WriteLine($"Chain {chain.ChainId} could not be trimmed: {ex.Message}");
+    ///     }
+    /// }
+    /// </code>
+    /// </example>
+    /// <exception cref="ArgumentNullException"><paramref name="target"/> or <paramref name="chain"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">The FulcrumFS packages of the application do not all have the same version.</exception>
+    /// <exception cref="BackupTargetException">The target has no such chain (<see cref="BackupTargetErrorKind.NotFound"/>), the chain is in use
+    /// (<see cref="BackupTargetErrorKind.LeaseHeld"/>), or the target failed in another way. In the last case a part may have been trimmed.</exception>
+    /// <exception cref="InvalidDataException">The description of the chain is damaged, or is that of another chain. Nothing was trimmed, unless the description
+    /// was replaced during the trim.</exception>
+    /// <exception cref="NotSupportedException">The target trims its chains by itself, as a backup service does, so there is nothing to call this for. Or a
+    /// newer version of FulcrumFS wrote the description of the chain. Nothing was trimmed, as above.</exception>
+    /// <exception cref="IOException">A temporary file could not be written. A part may have been trimmed.</exception>
+    /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
+    public static Task<BackupChainTrimResult> TrimChainAsync(
+        BackupTarget target, BackupChainInfo chain, IReferenceTimeSource? timeSource, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(chain);
+        BackupPackageVersion.ThrowIfDifferent(typeof(FileRepoBackup).Assembly);
+
+        // Much of the work is synchronous file system work.
+        return Task.Run(() => TrimCoreAsync(target, chain.Address, timeSource, ReferenceTimeValidation.Shared, TimeProvider.System, cancellationToken), cancellationToken);
+    }
+
     /// <summary>
     /// Creates an instance that reads a chain on a file-system target as if it were a repository, for an inspection of the backups or a drill. It is a read-only
     /// instance (see <see cref="FileRepo.OpenReadOnly"/>), with what is said below.
@@ -141,6 +251,21 @@ public static partial class FileRepoBackup
         ArgumentNullException.ThrowIfNull(chain);
 
         return new FileRepo(target.GetChain(chain.Address));
+    }
+
+    // With the validation of the time, and the clock that a lease is waited for on.
+    internal static async Task<BackupChainTrimResult> TrimCoreAsync(
+        BackupTarget target, BackupChainAddress chain, IReferenceTimeSource? timeSource, ReferenceTimeValidation validation, TimeProvider leaseTimers,
+        CancellationToken cancellationToken)
+    {
+        var options = new BackupTrimOptions { LookAtTime = (info, token) => validation.LookForTrimAsync(info, timeSource, token) };
+
+        var result = await BackupChainTrim.TrimChainAsync(target, chain, options, waitsForLease: true, leaseTimers, workDirectory: null, cancellationToken)
+            .ConfigureAwait(false);
+
+        return result is not null
+            ? new BackupChainTrimResult(result)
+            : throw new BackupTargetException(BackupTargetErrorKind.NotFound, $"The backup target has no chain '{chain}'.");
     }
 
     private static async IAsyncEnumerable<BackupChainInfo> ListChainsCoreAsync(

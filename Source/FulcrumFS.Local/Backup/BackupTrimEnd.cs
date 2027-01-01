@@ -12,6 +12,12 @@ internal sealed record BackupTrimEnd
     public BackupRunBound? Expired { get; init; }
 
     /// <summary>
+    /// Gets the first run after the one that the chain is as of, if it is old enough to have expired otherwise, or <see langword="null"/>. Its apply ended
+    /// before the commit of <c>chain.info</c>, and it never expires before the next apply has put that right.
+    /// </summary>
+    public long? UnfinishedRun { get; init; }
+
+    /// <summary>
     /// Gets the record that <c>chain.info</c> has to get (<see cref="BackupChainInfoFile.SealedBefore"/>), in place of one that it has, or
     /// <see langword="null"/> if it stays as it is. It is written after every run that has expired was trimmed.
     /// </summary>
