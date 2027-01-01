@@ -30,8 +30,10 @@ namespace FulcrumFS.Backup;
 /// <b>On Windows each flush of directories ends with one of the lock file,</b> which writes the log of the volume (see
 /// <see cref="FileSystemBackupLease.FlushVolumeLog"/>). The flush of a directory alone is said to do nothing on file systems other than NTFS.</para>
 /// <para>
-/// <b>Every call but a dispose begins by finding out whether the lease is still held,</b> those that read included. A removal of the chain finds it out before
-/// each file and directory, since the chain is another's once the lease is lost.</para>
+/// <b>Every call but a dispose begins by finding out whether the lease is still held,</b> those that read included. The chain is another's once the lease is
+/// lost, so a call finds it out again right before each file that it moves into place or deletes, each checksum marker that it creates and each directory that
+/// it deletes, and before every further attempt at one. The files of the puts and commits under <c>temp/</c> do without, since they are in nobody's way
+/// there.</para>
 /// <para>
 /// <b>What a failure says:</b> of a call that has changed nothing that can be seen it has the kind that fits it, and otherwise it is
 /// <see cref="BackupTargetErrorKind.Unreachable"/>, so that nobody takes a call for not carried out that was. That a flush has placed some of its puts and then
@@ -395,13 +397,16 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         }
     }
 
-    // What cannot be deleted stays until the next writer: every name is used once, but that of the one file that is there for as long as the chain.
-    private static void ClearTempDirectory(FileSystemBackupChain chain, bool isEndOfChain)
+    // What cannot be deleted stays until the next writer: every name is used once, but that of the one file that is there for as long as the chain. At the
+    // end of a chain that file goes too, and a chain that is made anew has one of the same name: so the lease is found out again before each entry.
+    private static void ClearTempDirectory(FileSystemBackupChain chain, bool isEndOfChain, FileSystemBackupLease? lease = null)
     {
         foreach (var entry in ListEntries(chain.TempDirectory))
         {
             if (!isEndOfChain && entry.Name == chain.ReplacingFile.Name)
                 continue;
+
+            lease?.Probe();
 
             try
             {
@@ -869,6 +874,9 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
 
         string marker = $"{FileSystemBackupChain.GetMarkerPrefix(key)}{checksum:x8}";
 
+        // The file can be that of the next writer by now, which the checksum would not be for.
+        ThrowIfLeaseIsLost();
+
         try
         {
             _chain.Observer?.Invoke(FileSystemBackupStep.Changing);
@@ -897,6 +905,9 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
 
         while (true)
         {
+            // Before every attempt: a file that comes late could replace one of the next writer.
+            ThrowIfLeaseIsLost();
+
             try
             {
                 if (!isAnnounced)
@@ -976,11 +987,13 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
 
         try
         {
+            // Without the lease the file is the next writer's, which has said at its opening that nothing is under way.
+            _lease.Probe();
             _replacements.End();
         }
         catch (Exception ex) when (ex is ObjectDisposedException || FileSystemBackupErrors.IsFileSystemError(ex))
         {
-            // The volume has gone, which the next call finds out.
+            // The volume or the lease has gone, which the next call finds out.
         }
     }
 
@@ -1136,6 +1149,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
             if (!group.IsEmpty)
                 return;
 
+            ThrowIfLeaseIsLost();
             _chain.Observer?.Invoke(FileSystemBackupStep.Changing);
             group.Delete();
             SetDeleted(group);
@@ -1205,8 +1219,9 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
             _lease.Probe();
 
             if (!FileSystemBackupChain.IsLink(_chain.TempDirectory))
-                ClearTempDirectory(_chain, isEndOfChain: true);
+                ClearTempDirectory(_chain, isEndOfChain: true, _lease);
 
+            _lease.Probe();
             _chain.TempDirectory.Delete();
         });
         TryRemove(() =>
@@ -1334,7 +1349,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
             await DeleteEntryAsync(marker, cancellationToken).ConfigureAwait(false);
     }
 
-    // Deletes the file of a key, and its checksum markers before it.
+    // Deletes the file of a key, and its checksum markers before it, each only while the lease is held.
     private FileDeleteStatus TryDeleteWithMarkers(string key)
     {
         var file = _chain.GetFile(key);
@@ -1343,6 +1358,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
         {
             foreach (var marker in _chain.GetMarkers(key))
             {
+                ThrowIfLeaseIsLost();
                 var status = TryDelete(marker);
 
                 if (IsInUse(status))
@@ -1350,6 +1366,7 @@ internal sealed class FileSystemBackupWriter : BackupChainWriter
             }
         }
 
+        ThrowIfLeaseIsLost();
         return TryDelete(file);
     }
 

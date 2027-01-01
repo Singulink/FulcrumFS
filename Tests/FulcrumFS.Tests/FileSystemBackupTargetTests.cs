@@ -355,12 +355,7 @@ public sealed class FileSystemBackupTargetTests
         string key = chain.NewVariantKey();
         await PutAsync(writer, (key, "text"));
 
-        // As when the volume goes and comes back. On Unix somebody can also delete the file from under its holder, which does not show at the handle.
-        if (OperatingSystem.IsWindows())
-            writer.Lease.Dispose();
-        else
-            chain.GetFile("fulcrumfs.lock").Delete();
-
+        LoseLease(chain, writer);
         await using var next = await chain.OpenWriterAsync();
 
         await ShouldFailAsync(BackupTargetErrorKind.LeaseLost, async () =>
@@ -384,6 +379,191 @@ public sealed class FileSystemBackupTargetTests
         writer.LeaseLost.IsCancellationRequested.ShouldBeTrue();
         next.LeaseLost.IsCancellationRequested.ShouldBeFalse();
         (await ReadAsync(next, key)).ShouldBe("text");
+    }
+
+    // The writer waits for a file that somebody holds open, and its lease goes meanwhile. What is there by the time the file is let go can be the next writer's.
+    [TestMethod]
+    [DataRow("flush")]
+    [DataRow("commit")]
+    [DataRow("delete")]
+    public async Task Lease_ThatIsLostWhileACallWaitsForAFile_LeavesTheFileAsItIs(string call)
+    {
+        RepoOwnerTestHarness.RequireWindows("An open file keeps itself from being replaced and deleted");
+
+        await using var chain = new FileSystemBackupTestChain(accessWait: TimeSpan.FromSeconds(30));
+        var observer = new ChangeObserver(chain);
+        await using var writer = await chain.CreateAsync();
+        string key = call is "commit" ? BackupChainLayout.GetPlanKey(1) : chain.NewVariantKey();
+        string tag = string.Empty;
+
+        if (call is "commit")
+            tag = await writer.CommitAsync(key, Content("before"), BackupCondition.MustNotExist, default);
+        else
+            await PutAsync(writer, (key, "before"));
+
+        if (call is "flush")
+            await writer.PutAsync(key, Content("after"), default);
+
+        // The first attempt is the first or the second change of each call, and the third one is an attempt that fails too.
+        using (var stream = chain.GetFile(key).OpenStream(FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            observer.Changing = change =>
+            {
+                if (change is 3)
+                    LoseLease(chain, writer);
+                else if (change is 4)
+                    stream.Dispose();
+            };
+
+            await ShouldFailAsync(BackupTargetErrorKind.LeaseLost, async () =>
+            {
+                Task task = call switch
+                {
+                    "flush" => writer.FlushAsync(default).AsTask(),
+                    "commit" => writer.CommitAsync(key, Content("after"), BackupCondition.MustMatch(tag), default).AsTask(),
+                    _ => writer.DeleteAsync([key], default).AsTask(),
+                };
+
+                await task;
+            });
+        }
+
+        await using var next = await chain.OpenWriterAsync();
+        (await next.TryGetInfoAsync(key, default)).ShouldNotBeNull();
+        (await ReadAsync(next, key)).ShouldBe("before");
+        observer.ChangeCount.ShouldBe(3);
+    }
+
+    // No waiting is needed for that. The change that is just being made when the lease goes is made, and none after it.
+    [TestMethod]
+    [DataRow(BackupChecksum.None)]
+    [DataRow(BackupChecksum.Crc32C)]
+    public async Task Flush_WhoseLeaseIsLostAtOneOfItsPuts_PlacesNothingMore(BackupChecksum checksum)
+    {
+        await using var chain = new FileSystemBackupTestChain(checksum);
+        var observer = new ChangeObserver(chain);
+        await using var writer = await chain.CreateAsync();
+        string[] keys = [.. Enumerable.Range(0, 4).Select(i => $"{chain.GroupKey}{i}.jpg")];
+
+        // So that the directory is there, and the first change is the move of a file.
+        await PutAsync(writer, (chain.GroupKey + "first.jpg", "text"));
+        string[] entries = chain.Entries;
+
+        foreach (string key in keys)
+            await writer.PutAsync(key, Content("text"), default);
+
+        observer.Changing = change =>
+        {
+            if (change is 1)
+                LoseLease(chain, writer);
+        };
+
+        await ShouldFailAsync(BackupTargetErrorKind.LeaseLost, async () => await writer.FlushAsync(default));
+
+        // Without its checksum, which could be taken for that of a file of the next writer.
+        string[] added = [.. chain.Entries.Except(entries).Where(e => e.StartsWith("files/", StringComparison.Ordinal))];
+        added.Length.ShouldBe(1, string.Join(' ', added));
+        keys.ShouldContain(added[0]);
+        observer.ChangeCount.ShouldBe(1);
+    }
+
+    // A commit without a condition first tries whether the key is new, and then replaces what is there.
+    [TestMethod]
+    public async Task Commit_WhoseLeaseIsLostBetweenItsMoves_ReplacesNothing()
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        var observer = new ChangeObserver(chain);
+        await using var writer = await chain.CreateAsync();
+        string key = BackupChainLayout.GetPlanKey(1);
+        await writer.CommitAsync(key, Content("before"), BackupCondition.MustNotExist, default);
+
+        // The first change is the file under temp/.
+        observer.Changing = change =>
+        {
+            if (change is 2)
+                LoseLease(chain, writer);
+        };
+
+        await ShouldFailAsync(
+            BackupTargetErrorKind.LeaseLost, async () => await writer.CommitAsync(key, Content("after"), BackupCondition.None, default));
+
+        await using var next = await chain.OpenWriterAsync();
+        (await ReadAsync(next, key)).ShouldBe("before");
+        observer.ChangeCount.ShouldBe(2);
+    }
+
+    [TestMethod]
+    [DataRow(BackupChecksum.None)]
+    [DataRow(BackupChecksum.Crc32C)]
+    public async Task Delete_WhoseLeaseIsLostAtAnyOfItsFiles_DeletesNothingMore(BackupChecksum checksum)
+    {
+        // For each key its checksum, if it has one, and its file. The groups, which are empty then, come at the end.
+        int fileCount = checksum is BackupChecksum.None ? 3 : 6;
+
+        for (int lostAt = 1; lostAt <= fileCount; lostAt++)
+        {
+            await using var chain = new FileSystemBackupTestChain(checksum);
+            var observer = new ChangeObserver(chain);
+            await using var writer = await chain.CreateAsync();
+            string[] keys = [chain.NewVariantKey(), chain.NewVariantKey(), chain.NewVariantKey()];
+
+            foreach (string key in keys)
+                await PutAsync(writer, (key, "text"));
+
+            string[] entries = chain.Entries;
+            string[]? left = null;
+
+            observer.Changing = change =>
+            {
+                if (change != lostAt)
+                    return;
+
+                LoseLease(chain, writer);
+                left = chain.Entries;
+            };
+
+            await ShouldFailAsync(BackupTargetErrorKind.LeaseLost, async () => await writer.DeleteAsync(keys, default));
+            observer.ChangeCount.ShouldBe(lostAt);
+            left.ShouldNotBeNull().Except(chain.Entries).Count().ShouldBe(1, $"lost at {lostAt}");
+            entries.Except(chain.Entries).Where(e => e.StartsWith("files/", StringComparison.Ordinal)).Count().ShouldBe(lostAt);
+        }
+    }
+
+    // The next writer names in the same file what it replaces itself.
+    [TestMethod]
+    public async Task Lease_ThatIsLostDuringAReplacement_LeavesWhatIsSaidOfReplacementsAsItIs()
+    {
+        await using var chain = new FileSystemBackupTestChain();
+        var observer = new ChangeObserver(chain);
+        await using var writer = await chain.CreateAsync();
+        string[] keys = [chain.NewVariantKey(), chain.NewVariantKey()];
+        await PutAsync(writer, (keys[0], "before"), (keys[1], "before"));
+
+        foreach (string key in keys)
+            await writer.PutAsync(key, Content("after"), default);
+
+        // The first change is the try whether the key is new.
+        observer.Changing = change =>
+        {
+            if (change is 2)
+                LoseLease(chain, writer);
+        };
+
+        await ShouldFailAsync(BackupTargetErrorKind.LeaseLost, async () => await writer.FlushAsync(default));
+        observer.ChangeCount.ShouldBe(2);
+
+        var replacements = ReadReplacements(chain);
+        replacements.IsUnderWay.ShouldBeTrue();
+        replacements.Count.ShouldBe(1);
+
+        // Whoever reads is not kept from it, and the next writer puts it right.
+        await using var reader = await chain.OpenReaderAsync();
+
+        foreach (string key in keys)
+            await ReadAsync(reader, key);
+
+        await using var next = await chain.OpenWriterAsync();
+        ReadReplacements(chain).IsUnderWay.ShouldBeFalse();
     }
 
     // What the writer gives up itself is not lost, whatever is being read at that moment.
@@ -1614,10 +1794,47 @@ public sealed class FileSystemBackupTargetTests
         }
     }
 
+    // As when the volume goes and comes back. On Unix somebody can also delete the file from under its holder, which does not show at the handle.
+    private static void LoseLease(FileSystemBackupTestChain chain, FileSystemBackupWriter writer)
+    {
+        if (OperatingSystem.IsWindows())
+            writer.Lease.Dispose();
+        else
+            chain.GetFile("fulcrumfs.lock").Delete();
+    }
+
     private static FileSystemBackupReplacements ReadReplacements(FileSystemBackupTestChain chain)
     {
         return FileSystemBackupReplacementsFile.Read(chain.GetFile("temp/replacing"), TimeSpan.FromMilliseconds(100));
     }
 
     private static string Marker(string stem, string text) => $"{stem}#crc32c.{Crc32C.Compute(Encoding.UTF8.GetBytes(text)):x8}";
+
+    // Counts the changes that the writers make which are opened from then on, each just before it is made.
+    private sealed class ChangeObserver
+    {
+        private Action<int>? _changing;
+
+        public ChangeObserver(FileSystemBackupTestChain chain)
+        {
+            ((FileSystemBackupTarget)chain.Target).Observer = step =>
+            {
+                if (step is FileSystemBackupStep.Changing && _changing is not null)
+                    _changing(++ChangeCount);
+            };
+        }
+
+        // How many there were since Changing was set.
+        public int ChangeCount { get; private set; }
+
+        // Called with the number of each change, from 1 on.
+        public Action<int> Changing
+        {
+            set
+            {
+                ChangeCount = 0;
+                _changing = value;
+            }
+        }
+    }
 }
