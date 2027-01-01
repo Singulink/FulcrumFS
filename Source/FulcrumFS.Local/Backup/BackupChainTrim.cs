@@ -51,6 +51,19 @@ namespace FulcrumFS.Backup;
 /// delete again. The limit of it is a manifest that is damaged: nobody knows what it names. If a later run reports one of these deletions again, the bytes of the group
 /// can be wrong from then on.</para>
 /// <para>
+/// <b>Known limits.</b> None of them makes anything go too early:</para>
+/// <list type="bullet">
+/// <item>A plan that is damaged after a trim has gone by it is replaced by one that knows nothing of the trimmed groups. The total stays too high by them for
+/// good.</item>
+/// <item>If three runs report the same deletion, a trim through the first comes before the apply of the third, and one through the second after it, the copy that the
+/// third has brought goes with the second. A restore then gives the file as missing, although its deletion has expired. The bytes are exact.</item>
+/// <item>A resumed apply tells a trimmed group from one that the chain has lost by the change sets that the repository still has. For a group that could be moved to the
+/// retained directory only later its own can be gone: the copy that is made again then has no add, and looks live to a restore that ends before the run of that
+/// apply.</item>
+/// <item>On an S3-style target the commit of a manifest can arrive after the lease has passed on, beside a trim that took its apply for unfinished or for not begun. The
+/// total can be inexact from then on.</item>
+/// </list>
+/// <para>
 /// <b>An open chain that got nothing since its base is left as it is.</b> It has nothing that could expire, since the manifest of a base names no file. And the
 /// repository may not have noted yet that the base is complete: it then makes the base again in the same chain, and an attempt that finds a <c>chain.info</c> that the
 /// base has not written stops the target (see <see cref="BackupBaseFile"/>). Once the chain has a later run, or was trimmed, the repository has its cursor.</para>
@@ -512,7 +525,13 @@ internal sealed class BackupChainTrim
             copy = await _source.CopyAsync(key, stream, isRetry: false, _cancellationToken).ConfigureAwait(false);
 
         if (isRequired && copy.Failure is { Kind: BackupTargetErrorKind.Unreachable } failure)
-            throw new BackupTargetException(failure.Kind, $"'{key}', which an interrupted trim has left in the chain, cannot be reached. {failure.Message}", failure);
+        {
+            string message =
+                $"'{key}' of the backup chain '{_info.Address}' cannot be read. It says which expired files an interrupted trim has still to delete, so nothing is backed " +
+                $"up to the chain or trimmed in it before it can be read. If that lasts, as on a damaged part of a disk, delete this file from the target. {failure.Message}";
+
+            throw new BackupTargetException(failure.Kind, message, failure);
+        }
 
         if (copy.Info is not null && TryReadHeader(file, isPlan) is { } header && header.LastRun == run && header.ChainId == _info.File.ChainId)
             return (file, header);

@@ -51,6 +51,8 @@ internal sealed partial class BackupChainApply
     // reported as well. If such a group is still in the repository it is copied again, and from then on only an add says that it was not there in the runs before this one.
     // So the plan gets one before anything is copied, as a plan has it that is made after a trim. What the plan says of the bytes stays: a trim has left the group among
     // those of the chain. Returns null if there is no such group.
+    //
+    // A group that the chain has lost in the meantime gets no add. It was there in the runs before this one, and a restore to one of them would leave it out without a word.
     private async ValueTask<IAbsoluteFilePath?> TryAddTrimmedGroupsAsync(BackupWorkFiles files, ChangeSetHeader header, IAbsoluteFilePath plan)
     {
         if (_info.File.TrimmedThrough is null || !_rules.IsRecordedAsAdded(ChangeSetLineKind.Deleted, isHeldByChain: false, isMarked: false))
@@ -78,6 +80,14 @@ internal sealed partial class BackupChainApply
                 trimmed.Add(line.FileGuid, decision.ChainBytes);
         }
 
+        if (trimmed.Count > 0)
+        {
+            var deleted = FindDeletionsOfTrimmedRuns(trimmed);
+
+            foreach (var fileGuid in trimmed.Keys.Where(f => !deleted.Contains(f)).ToList())
+                trimmed.Remove(fileGuid);
+        }
+
         if (trimmed.Count is 0)
             return null;
 
@@ -101,6 +111,37 @@ internal sealed partial class BackupChainApply
         }
 
         return completed;
+    }
+
+    // Which of some files, whose groups are in the retained directory, were reported as deleted by a run that the chain is trimmed through. The repository says so itself: it
+    // keeps the change set of a run for as long as one of the groups that were deleted in it is in that directory. Only for a group that could not be moved there at first
+    // it can be gone, and the file then counts as not reported.
+    private HashSet<Guid> FindDeletionsOfTrimmedRuns(Dictionary<Guid, long> candidates)
+    {
+        var deleted = new HashSet<Guid>();
+
+        foreach (var file in _owner.Layout.Backup.ChangesDirectory.GetChildFiles())
+        {
+            if (!BackupRunFileName.TryParse(file.Name, out var name) || name.Kind is not BackupRunFileKind.ChangeSet || name.Run > _info.File.TrimmedThrough!.Value.Run)
+                continue;
+
+            try
+            {
+                // Nothing counts of one that is damaged, which shows only at its end.
+                deleted.UnionWith(BackupChangedFile.ReadAll(file)
+                    .Where(f => f.Kind is ChangeSetLineKind.Deleted && candidates.ContainsKey(f.FileGuid)).Select(f => f.FileGuid).ToList());
+            }
+            catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException)
+            {
+                // The last is one that cannot be read, or that a reclaim has deleted since the listing, with its groups. Nothing else of the apply needs it, so it does
+                // not stop the target.
+            }
+
+            if (deleted.Count == candidates.Count)
+                break;
+        }
+
+        return deleted;
     }
 
     private static IEnumerable<ManifestLine> ReadPlan(IAbsoluteFilePath plan)
@@ -410,7 +451,8 @@ internal sealed partial class BackupChainApply
         var decision = await DecideAsync(file, held).ConfigureAwait(false);
 
         // A changed variant brings no group to the chain whose file is deleted. Either its deletion was reported before, and a trim has removed the group: it would be there
-        // without a record, and stay for good. Or a later run reports it, and brings the group with an add.
+        // without a record, and stay for good. Or a later run reports it, and brings the group with an add. A group that has been stuck in the files directory for a whole
+        // retention, and could not be given its delete marker either, still looks live here, and can come back in that way.
         bool isOfDeletedFile = file is { Kind: null, VariantIds: not null } && decision.Outcome is BackupGroupCopyOutcome.Copy && !decision.IsHeldByChain &&
             !IsLive(file.FileGuid);
 
@@ -503,16 +545,18 @@ internal sealed partial class BackupChainApply
         _ => true,
     };
 
-    // Whether the plan says of a deleted file that the chain was to have more than it has, now that the repository has nothing to copy any more. An add says so by
-    // itself. Where a deletion alone brings a group, its record has the size that the group was to have, which is that of the chain's copy if an earlier run has
-    // brought it. A deletion without an add in a chain of all files says that the chain had the group at the plan. A trim can have removed it since, by an earlier report of
-    // the deletion, and once every target had that one the repository can have destroyed it as well: nothing is missing then.
+    // Whether the plan says of a deleted file that the chain was to have more than it has, now that the repository has nothing to copy any more. The record that
+    // brings a group, which is the add, or the deletion where that alone does, has the size that the group was to have. A deletion without an add in a chain of all
+    // files says that the chain had the group at the plan. A trim can have removed it since, by an earlier report of the deletion, and once every target had that
+    // one the repository can have destroyed it as well: nothing is missing then.
     private bool IsPlannedCopyMissing(GroupCopy group)
     {
         foreach (var record in group.Records)
         {
+            // Whole if an attempt has copied it that was interrupted, before the repository has destroyed the group by an earlier report of the deletion. If that came
+            // before the copy, nothing tells it from a loss. The sizes do not tell one that lacks only empty entries, such as an alias: that counts as whole.
             if (record.Kind is ManifestLineKind.Added)
-                return true;
+                return !group.Decision.IsHeldByChain || record.Bytes != group.Decision.ChainBytes;
 
             if (record.Kind is ManifestLineKind.Deleted)
             {

@@ -102,6 +102,8 @@ public sealed class RestoreResult
     /// interrupted housekeeping run is followed by one that records its deletions again. If the first record has expired, the file is rightly gone from the
     /// chain, and nothing tells that from a loss for sure. The size does almost always: if <see cref="SizeCheck"/> is <see cref="RestoreSizeCheck.Passed"/>,
     /// nothing is lost that has one, and the files are rightly gone. The restored database tells in any case: a file that it does not reference is not missed.
+    /// A file can also be named here of which an expired record, left by an interrupted removal, says only that it was there. It was deleted and has expired since,
+    /// or it is lost.
     /// </remarks>
     public IReadOnlyList<FileId> PossiblyMissingFiles { get; internal init; } = [];
 

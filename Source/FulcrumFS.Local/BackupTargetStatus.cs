@@ -83,8 +83,14 @@ public sealed class BackupTargetStatus
     /// it is being tried again; <see langword="null"/> if there was no failure since the last work that succeeded.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// In any other state it can also say that nothing can be started for the target: the instance cancelled earlier work on it, and a call to the target or to
-    /// the target provider has not returned since. No later run does anything for the target until that call returns.
+    /// the target provider has not returned since. No later run does anything for the target until that call returns.</para>
+    /// <para>
+    /// <b>A single file of the chain can stop all backups to a target:</b> the record of an expired run, <c>backups/{run}.manifest</c>, that an interrupted removal has left
+    /// and that cannot be read any more, as on a damaged part of a disk. The message names it. If it stays unreadable, delete that file from the target by hand, and the next
+    /// run goes on. No file goes with it that a restore needs. But expired files that the removal had not deleted yet stay in the chain for good and look as if they had
+    /// never been deleted, so a restore brings them back, and the size that the chain records can stay wrong (see <see cref="RestoreResult.SizeCheck"/>).</para>
     /// </remarks>
     public Exception? Failure { get; internal init; }
 

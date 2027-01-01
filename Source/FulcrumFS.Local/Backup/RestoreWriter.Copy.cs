@@ -64,8 +64,12 @@ internal sealed partial class RestoreWriter
             if (file.IsMarkerOnly)
                 continue;
 
+            // Most likely it was trimmed, and nothing but the sizes would tell a loss, which are not always compared.
             if (!file.IsInChain && _filesOfTrimmedRuns.Contains(fileGuid))
+            {
+                _possiblyMissingFiles.Add(new FileId(fileGuid));
                 continue;
+            }
 
             filesToRestore++;
 

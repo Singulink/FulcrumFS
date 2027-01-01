@@ -23,6 +23,15 @@ namespace FulcrumFS.Backup;
 /// the group can then be a part, and it can be missing altogether, with a <c>D</c> of the size 0 for a file that had a marker. Such a loss was reported when the
 /// backup was made, and the chain does not say it. So that there is a <c>D</c> does not mean that there is a group, nor does a group mean that it is whole. The size
 /// is that of the chain's copy at the time, which a <c>V</c> of a later run can change.</para>
+/// <para>
+/// <b>SEAM (slice X2, the restore of such chains).</b> Two things are left to be decided there, which a trim brings about where two runs report the same deletion:</para>
+/// <list type="bullet">
+/// <item>How a group is recorded that comes back after its trim, with the apply of the later report. There is only the <c>D</c> of that run, so to a restore that ends
+/// before it the file was live, although it had been deleted: an orphan, and no loss. Nor does the plan of an interrupted apply say whether the chain had the group. So one
+/// that was trimmed meanwhile, and that the repository has destroyed, is reported as missing.</item>
+/// <item>What a file means of which a manifest that an interrupted trim has left has only an <c>A</c> or an <c>R</c>. A restore of all files takes it for trimmed, and says
+/// that it may be missing. Here an <c>A</c> without a group is what every live file has.</item>
+/// </list>
 /// </remarks>
 /// <param name="content">What the chain holds.</param>
 internal readonly struct BackupContentRules(BackupTargetContent content)
