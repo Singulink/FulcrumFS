@@ -119,7 +119,7 @@ internal sealed partial class BackupChainApply
         long bytes = 0;
 
         await foreach (var info in _writer.ListAsync(BackupChainLayout.FilesDirectoryKey + "/", _cancellationToken).ConfigureAwait(false))
-            bytes += info.Length;
+            bytes += BackupChainBytes.Counts(info) ? info.Length : 0;
 
         // On a volume that has gone away for a moment, groups that are there look missing. The base file is written first, inside the gate, whose ownership check
         // comes after everything that was read here and ends the session then.

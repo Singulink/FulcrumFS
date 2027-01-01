@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace FulcrumFS.Backup;
 
 /// <summary>
@@ -45,15 +47,25 @@ internal static class BackupChainWriterExtensions
     /// <exception cref="BackupTargetException">A call failed, or a key could not be deleted.</exception>
     public static async ValueTask DeleteAllAsync(this BackupChainWriter writer, IEnumerable<string> keys, CancellationToken cancellationToken)
     {
-        foreach (string[] chunk in keys.Chunk(MaxKeysPerDeletion))
+        await foreach (var failures in writer.TryDeleteAllAsync(keys, cancellationToken).ConfigureAwait(false))
         {
-            var failures = await writer.DeleteAsync(chunk, cancellationToken).ConfigureAwait(false);
-
             if (failures.Count > 0)
             {
                 var first = failures[0].Exception;
                 throw new BackupTargetException(first.Kind, $"'{failures[0].Key}' could not be deleted from the chain. {first.Message}", first);
             }
         }
+    }
+
+    /// <summary>
+    /// Deletes objects as <see cref="DeleteAllAsync"/> does, and goes on where a key could not be deleted.
+    /// </summary>
+    /// <returns>The keys that failed, for each call that was made. It has to be read to its end for all keys to be deleted.</returns>
+    /// <exception cref="BackupTargetException">A call failed as a whole.</exception>
+    public static async IAsyncEnumerable<IReadOnlyList<BackupDeleteFailure>> TryDeleteAllAsync(
+        this BackupChainWriter writer, IEnumerable<string> keys, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        foreach (string[] chunk in keys.Chunk(MaxKeysPerDeletion))
+            yield return await writer.DeleteAsync(chunk, cancellationToken).ConfigureAwait(false);
     }
 }

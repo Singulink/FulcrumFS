@@ -42,6 +42,9 @@ internal sealed class BackupTrimDecision
     private long _expiredThrough;
     private bool _isTooLate;
 
+    // Whether a manifest was found that is damaged, of those that were not trimmed.
+    private bool _hasDamaged;
+
     // The last manifest that the record of the chain gives an effective time, or 0.
     private long _lastRunOfRecord;
 
@@ -174,7 +177,7 @@ internal sealed class BackupTrimDecision
     }
 
     /// <summary>
-    /// Adds the next manifest where that is damaged. It has no time that can be used, and neither it nor any manifest after it expires.
+    /// Adds the next manifest where that is damaged. It has no time that can be used, and neither it nor any manifest after it expires, nor the chain if it is closed.
     /// </summary>
     /// <param name="run">The last run of the manifest, which is its name.</param>
     /// <returns>As <see cref="Add"/>, for the manifests before it.</returns>
@@ -184,7 +187,7 @@ internal sealed class BackupTrimDecision
         var expired = Begin(run);
 
         if (run > TrimmedThroughRun)
-            _isBlocked = true;
+            _isBlocked = _hasDamaged = true;
 
         return expired;
     }
@@ -205,6 +208,8 @@ internal sealed class BackupTrimDecision
         // The times in chain.info are rounded up, which the last second that can be written has no room for.
         bool canRecord = _now <= _lastSecond;
         bool isCloseExpired = IsCloseExpired();
+
+        // That of the runs whose times are known. A damaged manifest has none that can count, and nothing shows then that every run is old enough.
         bool isNewestRunExpired = _cutoff.IncludesOfUnknownClock(_newestRunTime);
 
         return new()
@@ -212,7 +217,7 @@ internal sealed class BackupTrimDecision
             Expired = expired,
             NewSealedBefore = canRecord && NeedsRecord(out long newestRun) ? new BackupRunBound(newestRun, _now) : null,
             NewCloseTime = canRecord && _chain.Closing is { Time: null } ? BackupTime.RoundUp(_now) : null,
-            IsChainExpired = isCloseExpired && isNewestRunExpired,
+            IsChainExpired = isCloseExpired && isNewestRunExpired && !_hasDamaged,
             TimeThatKeepsChain = isCloseExpired && !isNewestRunExpired ? _newestRunTime : null,
             IsTimeBeforeNewestRun = _now < _times.Newest || _now < _chain.TrimmedThrough?.Time,
         };

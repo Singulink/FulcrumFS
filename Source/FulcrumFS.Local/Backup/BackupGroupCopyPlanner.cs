@@ -566,7 +566,7 @@ internal sealed class BackupGroupCopyPlanner
 
         foreach (var file in _chain.Files)
         {
-            if (!IsChecksumMarker(file.Name))
+            if (!IsChecksumMarker(file.Name) && BackupChainBytes.Counts(file.Name))
                 chainBytes += file.Length;
         }
 

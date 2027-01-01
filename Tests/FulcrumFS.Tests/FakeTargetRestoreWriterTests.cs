@@ -57,7 +57,7 @@ public sealed class FakeTargetStrictRestoreWriterTests : RestoreWriterTests
         restore.IsCompleted.ShouldBeFalse();
         h.Destination.Exists.ShouldBeFalse();
 
-        time.Advance(BackupChainClose.LeaseMargin);
+        time.Advance(BackupChainLease.Margin);
         (await restore).RestoredFiles.ShouldBe(1);
     }
 
@@ -76,7 +76,7 @@ public sealed class FakeTargetStrictRestoreWriterTests : RestoreWriterTests
         var restore = Task.Run(() => writer.RunAsync(Token), Token);
 
         await WaitForTimerAsync(time, restore, 1);
-        time.Advance(_leasePeriod + BackupChainClose.LeaseMargin);
+        time.Advance(_leasePeriod + BackupChainLease.Margin);
 
         (await Should.ThrowAsync<BackupTargetException>(() => restore)).Kind.ShouldBe(BackupTargetErrorKind.LeaseHeld);
         time.ManualTimersSet.ShouldBe(0);

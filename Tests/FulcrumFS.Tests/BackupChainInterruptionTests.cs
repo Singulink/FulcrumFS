@@ -423,7 +423,9 @@ public sealed class BackupChainInterruptionTests
         h.Base.ShouldContainKey(untouched);
     }
 
-    internal static void End(BackupApplyTestHarness h, FakeBackupCall call, string what)
+    internal static void End(BackupApplyTestHarness h, FakeBackupCall call, string what) => End(h.Fake, h.Address, call, what);
+
+    internal static void End(FakeBackupTarget target, BackupChainAddress chain, FakeBackupCall call, string what)
     {
         switch (what)
         {
@@ -431,24 +433,24 @@ public sealed class BackupChainInterruptionTests
                 if (call.Operation is FakeBackupOperation.OpenWriter)
                     throw new FakeBackupCrashException();
 
-                h.Fake.CrashWriter(h.Address);
+                target.CrashWriter(chain);
                 break;
             case "lease" when call.Operation is not FakeBackupOperation.OpenWriter:
-                h.Fake.TakeLeaseAway(h.Address);
+                target.TakeLeaseAway(chain);
                 break;
             case "space":
                 if (call.Operation is FakeBackupOperation.Put or FakeBackupOperation.Flush or FakeBackupOperation.Commit)
-                    h.Fake.Fail(new(call.Operation, BackupTargetErrorKind.OutOfSpace));
+                    target.Fail(new(call.Operation, BackupTargetErrorKind.OutOfSpace));
 
                 break;
             case "lease afterwards":
                 if (call.Operation is FakeBackupOperation.Put or FakeBackupOperation.Flush or FakeBackupOperation.Commit or FakeBackupOperation.Delete)
-                    h.Fake.Fail(new(call.Operation, BackupTargetErrorKind.LeaseLost) { IsCarriedOut = true });
+                    target.Fail(new(call.Operation, BackupTargetErrorKind.LeaseLost) { IsCarriedOut = true });
 
                 break;
             default:
                 bool isLate = what is "late" && call.Operation is FakeBackupOperation.Put or FakeBackupOperation.Commit or FakeBackupOperation.Delete;
-                h.Fake.Fail(new(call.Operation, BackupTargetErrorKind.Unreachable) { IsCarriedOut = what is "lost answer", IsLate = isLate });
+                target.Fail(new(call.Operation, BackupTargetErrorKind.Unreachable) { IsCarriedOut = what is "lost answer", IsLate = isLate });
                 break;
         }
     }

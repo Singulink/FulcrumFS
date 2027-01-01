@@ -45,9 +45,8 @@ internal sealed partial class RepoOwner
     /// <b>If the time is not validated,</b> nothing is trimmed, and that does not count as the trim of the day: the trim stays due, and is tried again by the first pass
     /// after <see cref="TimeNotValidated.NextTryAt"/>, or by the next pass if there is no such time.</para>
     /// <para>
-    /// <b>If it is,</b> the trim takes <see cref="CheckedTime.UtcNow"/> as the current time, and no reading of its own. That stays on the safe side however long the trim
-    /// takes, since a time that has passed expires less. But it says nothing of what became of the clock since, so a trim that comes to its first commit much
-    /// later than the look, by more than the age that it accepts of an answer, looks again before it.</para>
+    /// <b>If it is,</b> the trim takes <see cref="CheckedTime.UtcNow"/> as the current time, and no reading of its own. However long the trim takes,
+    /// it needs no second look: a time that has passed expires less, and the lease keeps every later run out of the chain.</para>
     /// <para>
     /// <b>If the token is cancelled,</b> the pass has ended. The trim has not failed, and nothing is reported of it.</para>
     /// </remarks>
@@ -56,6 +55,18 @@ internal sealed partial class RepoOwner
         BackupTimeValidation validation, TimeSpan allowedClockOffset, TimeSpan greatestAge, CancellationToken cancellationToken)
     {
         return _referenceTime.LookAsync(validation, allowedClockOffset, BackupServices?.TimeSource, greatestAge, cancellationToken);
+    }
+
+    /// <summary>
+    /// Reads the system clock and says whether it is validated as a chain asks for, for the trim of that chain, by an answer that is no older than an hour. See
+    /// <see cref="LookAtTimeAsync"/> for what the caller has to know.
+    /// </summary>
+    /// <param name="chain">The content of the <c>chain.info</c>, whose values the time is validated by.</param>
+    /// <param name="cancellationToken">A token that ends the wait: that of the pass.</param>
+    /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
+    public ValueTask<CheckedTime> LookAtTimeForTrimAsync(BackupChainInfoFile chain, CancellationToken cancellationToken)
+    {
+        return _referenceTime.LookForTrimAsync(chain, BackupServices?.TimeSource, cancellationToken);
     }
 
     // Has the reference time source asked where the instance begins to go by a policy (see ReferenceTimeValidation.Ask).

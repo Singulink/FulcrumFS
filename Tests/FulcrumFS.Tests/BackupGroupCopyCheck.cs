@@ -189,7 +189,8 @@ internal static class BackupGroupCopyCheck
         return damage;
     }
 
-    private static long Size(BackupGroupModel model) => model.Files.Values.Sum(c => c.Length);
+    // A name that nobody knows is not among the bytes of a chain.
+    private static long Size(BackupGroupModel model) => model.Files.Where(f => BackupChainBytes.Counts(f.Key)).Sum(f => f.Value.Length);
 
     private static string Prefix(BackupGroupCopyStage stage) => stage switch
     {

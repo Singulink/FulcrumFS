@@ -181,10 +181,23 @@ public sealed class BackupTrimDecisionTests
         decision.AddDamaged(3).ShouldBeNull();
         decision.Add(Header(4), null)!.Value.Run.ShouldBe(4);
 
+        // A closed chain is not removed either, since nothing says how old the run is, unless an interrupted trim left the manifest.
+        var closed = NewChain(4) with { Closing = new BackupChainClosing(4, Hour(5)) };
+        GetEnd(closed).IsChainExpired.ShouldBeFalse();
+        GetEnd(closed with { TrimmedThrough = new BackupRunBound(3, Hour(3)) }).IsChainExpired.ShouldBeTrue();
+
         // Where the record gives those before it their time.
         decision = NewDecision(NewChain(4) with { SealedBefore = new BackupRunBound(2, Hour(5)) }, Hour(1000));
         decision.Add(Unvalidated(2), null).ShouldBeNull();
         decision.AddDamaged(3).ShouldBe(new BackupRunBound(2, Hour(5)));
+
+        static BackupTrimEnd GetEnd(BackupChainInfoFile chain)
+        {
+            var closedDecision = NewDecision(chain, Hour(1000));
+            closedDecision.AddDamaged(3);
+            closedDecision.Add(Header(4), null);
+            return closedDecision.Complete();
+        }
     }
 
     [TestMethod]

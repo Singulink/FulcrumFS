@@ -10,16 +10,20 @@ namespace FulcrumFS.Backup;
 internal sealed class BackupChainInfoObject
 {
     private readonly BackupChainWriter _writer;
-    private readonly BackupChainAddress _address;
     private string _tag;
 
     private BackupChainInfoObject(BackupChainWriter writer, BackupChainAddress address, BackupChainInfoFile file, string tag)
     {
         _writer = writer;
-        _address = address;
+        Address = address;
         _tag = tag;
         File = file;
     }
+
+    /// <summary>
+    /// Gets the chain.
+    /// </summary>
+    public BackupChainAddress Address { get; }
 
     /// <summary>
     /// Gets what the object holds.
@@ -36,14 +40,23 @@ internal sealed class BackupChainInfoObject
     {
         try
         {
-            return await BackupChainInfoReader.TryReadAsync(writer, address, cancellationToken).ConfigureAwait(false) is { } read
-                ? new BackupChainInfoObject(writer, address, read.File, read.Tag)
-                : null;
+            return await TryReadAsync(writer, address, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is InvalidDataException or NotSupportedException)
         {
             throw new BackupTargetStoppedException(ex.Message, ex);
         }
+    }
+
+    /// <summary>
+    /// Reads the object as <see cref="TryOpenAsync"/> does, for a caller that has no target to stop.
+    /// </summary>
+    /// <inheritdoc cref="BackupChainInfoReader.TryReadAsync" path="/exception"/>
+    public static async ValueTask<BackupChainInfoObject?> TryReadAsync(BackupChainWriter writer, BackupChainAddress address, CancellationToken cancellationToken)
+    {
+        return await BackupChainInfoReader.TryReadAsync(writer, address, cancellationToken).ConfigureAwait(false) is { } read
+            ? new BackupChainInfoObject(writer, address, read.File, read.Tag)
+            : null;
     }
 
     /// <summary>
@@ -88,7 +101,7 @@ internal sealed class BackupChainInfoObject
         catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.Conflict)
         {
             // The write ID says whether it was this commit, whose first answer was lost.
-            if (await TryOpenAsync(_writer, _address, cancellationToken).ConfigureAwait(false) is not { } there || there.File.WriteId != writeId)
+            if (await TryOpenAsync(_writer, Address, cancellationToken).ConfigureAwait(false) is not { } there || there.File.WriteId != writeId)
                 throw;
 
             _tag = there._tag;

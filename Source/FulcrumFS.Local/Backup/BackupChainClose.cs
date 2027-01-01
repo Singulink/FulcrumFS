@@ -23,12 +23,6 @@ namespace FulcrumFS.Backup;
 internal static class BackupChainClose
 {
     /// <summary>
-    /// What is added to the time that a target asks to be given before its lease can be had, since a timer can be a little ahead of the clock that the target
-    /// measures it with.
-    /// </summary>
-    public static readonly TimeSpan LeaseMargin = TimeSpan.FromSeconds(1);
-
-    /// <summary>
     /// Closes a chain, with one attempt to take its lease.
     /// </summary>
     /// <param name="target">The target.</param>
@@ -41,8 +35,23 @@ internal static class BackupChainClose
     /// target failed in another way. After a failure of the commit it may not be known whether the chain is closed.</exception>
     /// <exception cref="InvalidDataException">The <c>chain.info</c> is damaged or is that of another chain. Nothing was changed.</exception>
     /// <exception cref="NotSupportedException">A newer version of the library wrote the <c>chain.info</c>. Nothing was changed.</exception>
-    public static async Task<bool> CloseAsync(
+    public static Task<bool> CloseAsync(BackupTarget target, BackupChainAddress address, TimeProvider timeProvider, CancellationToken cancellationToken)
+    {
+        return CloseAsync(target, address, timeProvider, waitsForLease: false, cancellationToken);
+    }
+
+    /// <summary>
+    /// Closes a chain as <see cref="CloseAsync(BackupTarget, BackupChainAddress, TimeProvider, CancellationToken)"/> does, for a caller that has no next time: a lease
+    /// that is held is waited for once (see <see cref="BackupChainLease"/>).
+    /// </summary>
+    public static Task<bool> CloseWaitingForLeaseAsync(
         BackupTarget target, BackupChainAddress address, TimeProvider timeProvider, CancellationToken cancellationToken)
+    {
+        return CloseAsync(target, address, timeProvider, waitsForLease: true, cancellationToken);
+    }
+
+    private static async Task<bool> CloseAsync(
+        BackupTarget target, BackupChainAddress address, TimeProvider timeProvider, bool waitsForLease, CancellationToken cancellationToken)
     {
         var reader = await target.OpenReaderAsync(address, cancellationToken).ConfigureAwait(false);
 
@@ -56,7 +65,9 @@ internal static class BackupChainClose
 
         try
         {
-            writer = await target.OpenWriterAsync(address, BackupChainOpenMode.Existing, cancellationToken).ConfigureAwait(false);
+            writer = waitsForLease
+                ? await BackupChainLease.OpenWriterWaitingAsync(target, address, timeProvider, cancellationToken).ConfigureAwait(false)
+                : await target.OpenWriterAsync(address, BackupChainOpenMode.Existing, cancellationToken).ConfigureAwait(false);
         }
         catch (BackupTargetException ex) when (ex.Kind is BackupTargetErrorKind.NotFound)
         {
@@ -99,28 +110,6 @@ internal static class BackupChainClose
 
             return true;
         }
-    }
-
-    /// <summary>
-    /// Closes a chain as <see cref="CloseAsync"/> does. If the lease is held and the target says for how long one that was abandoned still is, this waits for
-    /// that long and tries once more, for a caller that has no next time (the plan's 10.1).
-    /// </summary>
-    public static async Task<bool> CloseWaitingForLeaseAsync(
-        BackupTarget target, BackupChainAddress address, TimeProvider timeProvider, CancellationToken cancellationToken)
-    {
-        TimeSpan wait;
-
-        try
-        {
-            return await CloseAsync(target, address, timeProvider, cancellationToken).ConfigureAwait(false);
-        }
-        catch (BackupTargetException ex) when (ex is { Kind: BackupTargetErrorKind.LeaseHeld, RetryAfter: not null })
-        {
-            wait = ex.RetryAfter.Value + LeaseMargin;
-        }
-
-        await Task.Delay(wait, timeProvider, cancellationToken).ConfigureAwait(false);
-        return await CloseAsync(target, address, timeProvider, cancellationToken).ConfigureAwait(false);
     }
 
     // The time of the system clock, or null if the chain has a later one, which the clock must then have been set back from, or if that cannot be told. The

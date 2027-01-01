@@ -2,11 +2,15 @@ namespace FulcrumFS.Backup;
 
 /// <summary>
 /// The local files that the work on a chain needs while it goes on: the plans and the manifests that it writes before they are put, and those of the chain that
-/// it reads. They are in a directory of their own in the working directory of the repository, which goes with the dispose.
+/// it reads. They are in a directory of their own, in the working directory of the repository or elsewhere, which goes with the dispose.
 /// </summary>
 internal sealed class BackupWorkFiles : IDisposable
 {
+    private readonly IAbsoluteDirectoryPath _directory;
+
+    // Not used for a directory that is not in that of a repository.
     private readonly RepoTempDirectory.Entry _entry;
+
     private int _count;
 
     /// <summary>
@@ -18,16 +22,37 @@ internal sealed class BackupWorkFiles : IDisposable
     public BackupWorkFiles(RepoTempDirectory temp, Guid chainId)
     {
         _entry = temp.Reserve(chainId);
+        _directory = _entry.Path;
 
         try
         {
-            _entry.Path.Create();
+            _directory.Create();
         }
         catch
         {
             _entry.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="BackupWorkFiles"/> class for work that has no repository, and creates the directory. Nothing clears away what a
+    /// crash leaves of it.
+    /// </summary>
+    /// <param name="parentDirectory">An existing directory, or <see langword="null"/> for that of the system for temporary files.</param>
+    /// <param name="prefix">What the name of the directory begins with.</param>
+    /// <exception cref="IOException">The directory could not be created.</exception>
+    public BackupWorkFiles(IAbsoluteDirectoryPath? parentDirectory, string prefix)
+    {
+        if (parentDirectory is null)
+        {
+            // Nobody else can open it, on systems where that directory is shared.
+            _directory = DirectoryPath.ParseAbsolute(Directory.CreateTempSubdirectory(prefix).FullName, PathOptions.None);
+            return;
+        }
+
+        _directory = parentDirectory.CombineDirectory($"{prefix}{Guid.NewGuid():N}", PathOptions.None);
+        _directory.Create();
     }
 
     /// <summary>
@@ -52,8 +77,22 @@ internal sealed class BackupWorkFiles : IDisposable
     /// </summary>
     public FileStream Create(out IAbsoluteFilePath file)
     {
-        file = _entry.Path.CombineFile($"{++_count}.tmp", PathOptions.None);
+        file = _directory.CombineFile($"{++_count}.tmp", PathOptions.None);
         return file.OpenStream(FileMode.CreateNew, FileAccess.Write, FileShare.Read, bufferSize: 0);
+    }
+
+    /// <summary>
+    /// Deletes a file that is not needed any more. One that cannot be deleted goes with the directory.
+    /// </summary>
+    public void Delete(IAbsoluteFilePath file)
+    {
+        try
+        {
+            file.TryDelete();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     /// <summary>
@@ -93,7 +132,7 @@ internal sealed class BackupWorkFiles : IDisposable
     {
         try
         {
-            _entry.Path.Delete(recursive: true);
+            _directory.Delete(recursive: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

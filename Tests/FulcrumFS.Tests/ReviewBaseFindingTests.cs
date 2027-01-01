@@ -452,7 +452,7 @@ public sealed class ReviewBaseFindingTests
         int completeWithoutCursor = 0;
         int cases = 0;
 
-        var target = new EndingTarget(host);
+        var target = new EndingBackupTarget(host);
         await StartAsync();
         await h.ShouldSucceedAsync(1);
         calls = target.Calls;
@@ -460,7 +460,7 @@ public sealed class ReviewBaseFindingTests
         MarkersOf(await h.ReadChainAsync()).ShouldBe([live[3]]);
         GroupsOf(await h.ReadChainAsync()).Keys.ShouldBe(live, ignoreOrder: true);
 
-        foreach (var how in Enum.GetValues<End>())
+        foreach (var how in Enum.GetValues<BackupCallEnd>())
         {
             for (int end = 1; end <= calls; end++)
             {
@@ -485,7 +485,7 @@ public sealed class ReviewBaseFindingTests
                 await h.OpenOwnerAsync();
 
                 // The lease of a process that ended is had by the pass that sees it unchanged after its period, and not by the first one.
-                for (int i = 0; how is End.Process && i < 2 && (await h.PassAsync(1)).State is BackupTargetState.Failed; i++)
+                for (int i = 0; how is BackupCallEnd.Process && i < 2 && (await h.PassAsync(1)).State is BackupTargetState.Failed; i++)
                     (host as S3BackupTargetTestHost)?.Time.Advance(TimeSpan.FromMinutes(2));
 
                 await h.ShouldSucceedAsync(1, at);
@@ -523,119 +523,6 @@ public sealed class ReviewBaseFindingTests
         h.SealBase();
 
         return live;
-    }
-
-    private enum End
-    {
-        Before,
-        After,
-        Process,
-    }
-
-    // A target over one that ships, whose writer ends at a call.
-    private sealed class EndingTarget(BackupTargetTestHost host) : BackupTarget
-    {
-        public int Calls { get; set; }
-
-        public int EndAt { get; set; }
-
-        public End How { get; set; }
-
-        internal override bool TrimsItself => false;
-
-        internal override IAsyncEnumerable<BackupChainAddress> ListChainsAsync(Guid? repositoryId, CancellationToken cancellationToken)
-        {
-            return host.GetTarget().ListChainsAsync(repositoryId, cancellationToken);
-        }
-
-        internal override ValueTask<BackupChainReader> OpenReaderAsync(BackupChainAddress chain, CancellationToken cancellationToken)
-        {
-            return host.GetTarget().OpenReaderAsync(chain, cancellationToken);
-        }
-
-        internal override async ValueTask<BackupChainWriter> OpenWriterAsync(
-            BackupChainAddress chain, BackupChainOpenMode mode, CancellationToken cancellationToken)
-        {
-            return new Writer(this, chain, await host.GetTarget().OpenWriterAsync(chain, mode, cancellationToken));
-        }
-
-        private sealed class Writer(EndingTarget target, BackupChainAddress chain, BackupChainWriter inner) : BackupChainWriter
-        {
-            public override CancellationToken LeaseLost => inner.LeaseLost;
-
-            private async ValueTask<T> CallAsync<T>(Func<ValueTask<T>> call)
-            {
-                bool ends = ++target.Calls == target.EndAt;
-
-                if (ends && target.How is End.Before)
-                    throw Gone();
-
-                if (ends && target.How is End.Process)
-                {
-                    await target.InterruptAsync(chain, inner);
-                    throw Gone();
-                }
-
-                var result = await call();
-                return ends ? throw Gone() : result;
-            }
-
-            private static BackupTargetException Gone() => new(BackupTargetErrorKind.Unreachable, "The connection is gone.");
-
-            public override ValueTask<string> CommitAsync(
-                string key, BackupContent content, BackupCondition condition, CancellationToken cancellationToken)
-            {
-                return CallAsync(() => inner.CommitAsync(key, content, condition, cancellationToken));
-            }
-
-            public override ValueTask<BackupObjectInfo?> TryGetInfoAsync(string key, CancellationToken cancellationToken)
-            {
-                return CallAsync(() => inner.TryGetInfoAsync(key, cancellationToken));
-            }
-
-            public override async IAsyncEnumerable<BackupObjectInfo> ListAsync(
-                string prefix, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
-            {
-                await CallAsync(() => new ValueTask<bool>(true));
-
-                await foreach (var info in inner.ListAsync(prefix, cancellationToken))
-                    yield return info;
-            }
-
-            public override ValueTask<BackupObjectStream> OpenReadAsync(string key, long offset, CancellationToken cancellationToken)
-            {
-                return CallAsync(() => inner.OpenReadAsync(key, offset, cancellationToken));
-            }
-
-            public override async ValueTask PutAsync(string key, BackupContent content, CancellationToken cancellationToken)
-            {
-                await CallAsync(async () =>
-                {
-                    await inner.PutAsync(key, content, cancellationToken);
-                    return true;
-                });
-            }
-
-            public override async ValueTask FlushAsync(CancellationToken cancellationToken)
-            {
-                await CallAsync(async () =>
-                {
-                    await inner.FlushAsync(cancellationToken);
-                    return true;
-                });
-            }
-
-            public override ValueTask<IReadOnlyList<BackupDeleteFailure>> DeleteAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken)
-            {
-                return CallAsync(() => inner.DeleteAsync(keys, cancellationToken));
-            }
-
-            public override ValueTask DeleteChainAsync(CancellationToken cancellationToken) => inner.DeleteChainAsync(cancellationToken);
-
-            public override ValueTask DisposeAsync() => inner.DisposeAsync();
-        }
-
-        private ValueTask InterruptAsync(BackupChainAddress chain, BackupChainWriter writer) => host.InterruptAsync(chain, writer);
     }
 
     // A repository with real runs and one fake target.

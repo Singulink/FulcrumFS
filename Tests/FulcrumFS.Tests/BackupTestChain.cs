@@ -41,6 +41,9 @@ internal sealed class BackupTestChain(BackupTarget target, BackupTargetContent c
         private set;
     }
 
+    // The times of a run. Unless a test says otherwise, a run finishes reading at the hour that is its number.
+    public Func<long, BackupRunTimes> Times { get; set; } = run => RestoreTestHarness.Times(run);
+
     // The file that a test calls by a name.
     public Guid this[string name]
     {
@@ -57,6 +60,8 @@ internal sealed class BackupTestChain(BackupTarget target, BackupTargetContent c
     }
 
     public string NameOf(Guid file) => _names[file];
+
+    public string? TryGetName(Guid file) => _names.GetValueOrDefault(file);
 
     public string KeyOf(string name, string entryName) => $"{BackupChainLayout.GetGroupKey(this[name])}/{entryName}";
 
@@ -86,7 +91,7 @@ internal sealed class BackupTestChain(BackupTarget target, BackupTargetContent c
             return;
 
         var newest = new ChangeSetReference(run, Guid.NewGuid());
-        await CommitManifestAsync(writer, new ManifestHeader(Address.ChainId, newest, run, previous: null, RestoreTestHarness.Times(run)), [], 0);
+        await CommitManifestAsync(writer, new ManifestHeader(Address.ChainId, newest, run, previous: null, Times(run)), [], 0);
         await CommitInfoAsync(
             writer, Info with { AsOf = newest, FirstRestorableRun = firstRestorableRun ?? run + 1, Bytes = files.Sum(GetBytes) });
     }
@@ -106,7 +111,7 @@ internal sealed class BackupTestChain(BackupTarget target, BackupTargetContent c
         ];
 
         long bytesChange = added.Sum(GetBytes);
-        var header = new ManifestHeader(Address.ChainId, new ChangeSetReference(run, Guid.NewGuid()), run, Info.AsOf, RestoreTestHarness.Times(run));
+        var header = new ManifestHeader(Address.ChainId, new ChangeSetReference(run, Guid.NewGuid()), run, Info.AsOf, Times(run));
 
         await using var writer = await target.OpenWriterAsync(Address, BackupChainOpenMode.Existing, default);
 
@@ -189,6 +194,19 @@ internal sealed class BackupTestChain(BackupTarget target, BackupTargetContent c
     {
         await using var writer = await target.OpenWriterAsync(Address, BackupChainOpenMode.Existing, default);
         await CommitInfoAsync(writer, change(Info));
+    }
+
+    // Goes by what the chain holds from here on, after something else has worked on it, as the trim of the library.
+    public async Task RefreshAsync()
+    {
+        await using var reader = await target.OpenReaderAsync(Address, default);
+        Info = (await BackupChainInfoReader.TryReadAsync(reader, Address, default)).ShouldNotBeNull().File;
+        var keys = await reader.ListAsync(string.Empty, default).Select(o => o.Key).ToListAsync();
+
+        _held.RemoveWhere(name => !keys.Exists(k => k.StartsWith(BackupChainLayout.GetGroupKey(this[name]) + "/", StringComparison.Ordinal)));
+
+        foreach (long run in _manifests.Keys.Where(r => !keys.Contains(BackupChainLayout.GetManifestKey(r))).ToList())
+            _manifests.Remove(run);
     }
 
     // Damage: objects that go without anything saying so, and a manifest, a plan or a chain.info with other content.

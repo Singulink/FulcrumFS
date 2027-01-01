@@ -16,27 +16,100 @@ internal sealed partial class BackupChainApply
     private readonly BackupGroupListing _chain = new();
 
     // Returns the plan to go by: the one that is there if an interrupted apply of the same change set left it complete, or a new one, which is committed.
-    private async ValueTask<IAbsoluteFilePath> GetPlanAsync(BackupWorkFiles files, ChangeSetHeader header)
+    private async ValueTask<(IAbsoluteFilePath Plan, bool IsResumed)> GetPlanAsync(BackupWorkFiles files, ChangeSetHeader header)
     {
         string key = BackupChainLayout.GetPlanKey(header.Reference.Run);
         var condition = BackupCondition.MustNotExist;
 
         if (await files.TryDownloadAsync(_writer, key, _cancellationToken).ConfigureAwait(false) is { } found)
         {
-            if (CheckPlan(found.File, header.Reference.Run, header))
-                return found.File;
-
             condition = BackupCondition.MustMatch(found.Tag);
+
+            if (CheckPlan(found.File, header.Reference.Run, header))
+            {
+                if (await TryAddTrimmedGroupsAsync(files, header, found.File).ConfigureAwait(false) is not { } completed)
+                    return (found.File, true);
+
+                return (await CommitPlanAsync(completed).ConfigureAwait(false), true);
+            }
         }
 
-        var plan = await MakePlanAsync(files, header).ConfigureAwait(false);
+        return (await CommitPlanAsync(await MakePlanAsync(files, header).ConfigureAwait(false)).ConfigureAwait(false), false);
 
-        if (await CommitAsync(files, key, plan, condition).ConfigureAwait(false) is not { } there)
-            return plan;
+        async ValueTask<IAbsoluteFilePath> CommitPlanAsync(IAbsoluteFilePath plan)
+        {
+            if (await CommitAsync(files, key, plan, condition).ConfigureAwait(false) is not { } there)
+                return plan;
 
-        return CheckPlan(there, header.Reference.Run, header)
-            ? there
-            : throw new BackupTargetException(BackupTargetErrorKind.Conflict, $"Another writer has put '{key}' to the chain while this one held it.");
+            return CheckPlan(there, header.Reference.Run, header)
+                ? there
+                : throw new BackupTargetException(BackupTargetErrorKind.Conflict, $"Another writer has put '{key}' to the chain while this one held it.");
+        }
+    }
+
+    // A trim that came between two attempts of an apply can have deleted groups that the chain had when the plan was made: those of files whose deletion an earlier run has
+    // reported as well. If such a group is still in the repository it is copied again, and from then on only an add says that it was not there in the runs before this one.
+    // So the plan gets one before anything is copied, as a plan has it that is made after a trim. What the plan says of the bytes stays: a trim has left the group among
+    // those of the chain. Returns null if there is no such group.
+    private async ValueTask<IAbsoluteFilePath?> TryAddTrimmedGroupsAsync(BackupWorkFiles files, ChangeSetHeader header, IAbsoluteFilePath plan)
+    {
+        if (_info.File.TrimmedThrough is null || !_rules.IsRecordedAsAdded(ChangeSetLineKind.Deleted, isHeldByChain: false, isMarked: false))
+            return null;
+
+        var trimmed = new Dictionary<Guid, long>();
+        Guid? added = null;
+
+        foreach (var line in ReadPlan(plan))
+        {
+            if (line.Kind is ManifestLineKind.Added)
+                added = line.FileGuid;
+
+            if (line.Kind is not ManifestLineKind.Deleted || line.FileGuid == added || _filesOfTrim.Contains(line.FileGuid))
+                continue;
+
+            var held = await ListChainGroupAsync(line.FileGuid).ConfigureAwait(false);
+
+            if (held.Exists(f => RepoGroupEntry.Parse(f.Name).Kind is RepoGroupEntryKind.Main))
+                continue;
+
+            var decision = await DecideAsync(new BackupChangedFile(line.FileGuid, ChangeSetLineKind.Deleted, null)).ConfigureAwait(false);
+
+            if (IsInRepository(decision) && !decision.IsHeldByChain)
+                trimmed.Add(line.FileGuid, decision.ChainBytes);
+        }
+
+        if (trimmed.Count is 0)
+            return null;
+
+        var stream = files.Create(out var completed);
+
+        await using (stream.ConfigureAwait(false))
+        {
+            using var planStream = BackupWorkFiles.OpenRead(plan);
+            using var reader = ManifestReader.Open(planStream, isPlan: true);
+            using var writer = new ManifestWriter(stream, GetManifestHeader(header), isPlan: true);
+
+            while (reader.TryRead(out var line))
+            {
+                if (line.Kind is ManifestLineKind.Deleted && trimmed.TryGetValue(line.FileGuid, out long bytes))
+                    writer.Write(ManifestLine.Added(header.Reference.Run, line.FileGuid, bytes));
+
+                writer.Write(line);
+            }
+
+            writer.Complete(reader.BytesBefore);
+        }
+
+        return completed;
+    }
+
+    private static IEnumerable<ManifestLine> ReadPlan(IAbsoluteFilePath plan)
+    {
+        using var stream = BackupWorkFiles.OpenRead(plan);
+        using var reader = ManifestReader.Open(stream, isPlan: true);
+
+        while (reader.TryRead(out var line))
+            yield return line;
     }
 
     // Says what each group of the change set is to get, without copying anything. Its byte line has the size that all of them have in the chain now, which nothing
@@ -55,6 +128,9 @@ internal sealed partial class BackupChainApply
 
             foreach (var file in BackupChangedFile.ReadAll(GetChangeSetFile(run)))
             {
+                if (IsLeftToTrim(file))
+                    continue;
+
                 var decision = await DecideAsync(file).ConfigureAwait(false);
                 bytesBefore += decision.ChainBytes - decision.BytesAdded + decision.BytesRemoved;
 
@@ -99,7 +175,7 @@ internal sealed partial class BackupChainApply
 
     // Copies the groups of the change set, puts the markers of its indeterminate files, which the commit of the manifest flushes, and returns the manifest. Its
     // records are those of the plan, with the sizes that the groups came to have.
-    private async ValueTask<IAbsoluteFilePath> CopyAsync(BackupWorkFiles files, ChangeSetHeader header, IAbsoluteFilePath plan)
+    private async ValueTask<IAbsoluteFilePath> CopyAsync(BackupWorkFiles files, ChangeSetHeader header, IAbsoluteFilePath plan, bool isResumed)
     {
         var indeterminate = new List<Guid>();
         var batch = new List<GroupCopy>();
@@ -107,6 +183,9 @@ internal sealed partial class BackupChainApply
         long batchBytes = 0;
         long bytesAfter = 0;
         long filesLeftOut = 0;
+
+        // Whether the size that a group had at the plan may have been subtracted by a trim since, which then did not know that the plan has counted it.
+        bool mustCountAnew = false;
 
         var stream = files.Create(out var manifest);
 
@@ -129,7 +208,23 @@ internal sealed partial class BackupChainApply
                     hasRecord = planReader.TryRead(out record);
                 }
 
+                // Also where the plan has records of it, whose trim came later: it has left the size in the bytes of the chain, and that the group counts for nothing
+                // here takes it off.
+                if (IsLeftToTrim(file))
+                {
+                    mustCountAnew |= isResumed && file.Kind is null;
+                    continue;
+                }
+
                 var decision = await DecideAsync(file).ConfigureAwait(false);
+
+                // At the plan the group was left to a trim, which has come to its end since. Without a record it would stay in the chain for good.
+                if (file.Kind is ChangeSetLineKind.Deleted && records is null && IsInRepository(decision))
+                    continue;
+
+                // The plan has no record of a file of which only variants changed.
+                mustCountAnew |= isResumed && file.Kind is null && !decision.IsHeldByChain && !IsLive(file.FileGuid);
+
                 batch.Add(new GroupCopy(file, records ?? [], decision));
                 batchBytes += decision.BytesAdded;
 
@@ -146,7 +241,7 @@ internal sealed partial class BackupChainApply
                 throw new InvalidDataException($"The plan of run {header.Reference.Run} names the file '{record.FileGuid}', which its change set does not.");
 
             // Both are the sizes of every group of the change set, so it makes no difference which attempt has copied what.
-            writer.Complete(bytesAfter - planReader.BytesBefore);
+            writer.Complete(mustCountAnew ? await CountBytesAsync().ConfigureAwait(false) - _info.File.Bytes : bytesAfter - planReader.BytesBefore);
 
             async ValueTask CopyBatchAsync()
             {
@@ -188,6 +283,26 @@ internal sealed partial class BackupChainApply
             _owner.EnqueueGroupDamage(found);
 
         return manifest;
+    }
+
+    // Whether the group of a file is left to the trim that has still to delete it. Nothing but another report of its deletion, or of a change before that, can name it.
+    private bool IsLeftToTrim(BackupChangedFile file) => file.Kind is null or ChangeSetLineKind.Deleted && _filesOfTrim.Contains(file.FileGuid);
+
+    private bool IsLive(Guid fileGuid) => RepoGroups.GetState(_owner.Layout, fileGuid) is RepoGroupState.Live;
+
+    // The bytes of the chain from a listing of all its groups, as a base counts them, without those that a trim has still to delete.
+    private async ValueTask<long> CountBytesAsync()
+    {
+        long bytes = 0;
+        var source = new RestoreSource(_writer, _info.Address);
+
+        await foreach (var fileGuid in source.WalkGroupsAsync(_cancellationToken).ConfigureAwait(false))
+        {
+            if (!_filesOfTrim.Contains(fileGuid))
+                bytes += source.GroupObjects.Where(BackupChainBytes.Counts).Sum(o => o.Length);
+        }
+
+        return bytes;
     }
 
     // Makes the copies of some groups, stage by stage over all of them, with a flush after each stage that did something. A group of which a source file has
@@ -292,8 +407,14 @@ internal sealed partial class BackupChainApply
     {
         var place = await _source.ReadSourceAsync(_owner, file.FileGuid, _owner.AccessWait, _cancellationToken).ConfigureAwait(false);
         var held = _rules.CanBeHeld(file, place) ? await ListChainGroupAsync(file.FileGuid).ConfigureAwait(false) : [];
+        var decision = await DecideAsync(file, held).ConfigureAwait(false);
 
-        return await DecideAsync(file, held).ConfigureAwait(false);
+        // A changed variant brings no group to the chain whose file is deleted. Either its deletion was reported before, and a trim has removed the group: it would be there
+        // without a record, and stay for good. Or a later run reports it, and brings the group with an add.
+        bool isOfDeletedFile = file is { Kind: null, VariantIds: not null } && decision.Outcome is BackupGroupCopyOutcome.Copy && !decision.IsHeldByChain &&
+            !IsLive(file.FileGuid);
+
+        return isOfDeletedFile ? decision.WithoutCopy() : decision;
     }
 
     // Decides by the last listing of the group in the repository and what the chain holds of it. A group of which a file has gone while it was compared is listed
@@ -384,7 +505,8 @@ internal sealed partial class BackupChainApply
 
     // Whether the plan says of a deleted file that the chain was to have more than it has, now that the repository has nothing to copy any more. An add says so by
     // itself. Where a deletion alone brings a group, its record has the size that the group was to have, which is that of the chain's copy if an earlier run has
-    // brought it.
+    // brought it. A deletion without an add in a chain of all files says that the chain had the group at the plan. A trim can have removed it since, by an earlier report of
+    // the deletion, and once every target had that one the repository can have destroyed it as well: nothing is missing then.
     private bool IsPlannedCopyMissing(GroupCopy group)
     {
         foreach (var record in group.Records)
@@ -393,7 +515,13 @@ internal sealed partial class BackupChainApply
                 return true;
 
             if (record.Kind is ManifestLineKind.Deleted)
-                return !group.Decision.IsHeldByChain || (_rules.IsCopyPlanned(record.Kind) && record.Bytes != group.Decision.ChainBytes);
+            {
+                bool isCopyPlanned = _rules.IsCopyPlanned(record.Kind);
+
+                return group.Decision.IsHeldByChain
+                    ? isCopyPlanned && record.Bytes != group.Decision.ChainBytes
+                    : isCopyPlanned || _info.File.TrimmedThrough is null;
+            }
         }
 
         return false;

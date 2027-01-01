@@ -45,6 +45,10 @@ internal sealed partial class BackupChainApply
     private BackupCursorFile _cursor;
     private BackupChainInfoObject _info = null!;
 
+    // The files whose groups a trim that was interrupted has still to delete, by a manifest that it has left. They are not in the bytes of the chain. Their deletion is older
+    // than the retention, whatever a later run says of them, so the applies leave them alone: no copy, no record and no bytes.
+    private IReadOnlySet<Guid> _filesOfTrim = new HashSet<Guid>();
+
     /// <summary>
     /// Initializes a new instance of the <see cref="BackupChainApply"/> class.
     /// </summary>
@@ -118,7 +122,18 @@ internal sealed partial class BackupChainApply
             await WriteInfoAsync(info).ConfigureAwait(false);
 
         // SEAM (the plan's 7.1 and 10.5, phase 5): the trim, here, after the check and the values of the policy and before the apply, so that it frees the
-        // space that the apply needs. It is left to a target for which _target.TrimsItself is set.
+        // space that the apply needs. It is left to a target for which _target.TrimsItself is set. It is made by a BackupChainTrim on _writer and _info, with the look
+        // at the clock of _owner.LookAtTimeForTrimAsync, and BackupTrimOptions.CanGoOn has the place of the questions whether the policy is still the one of this
+        // pass and whether the instance still owns the repository.
+
+        // Also in a pass that makes no trim, and after one that is made, for what that has left: this has to stay below it, and looks at the chain anew. An apply could copy
+        // a group again that the trim has deleted, and the next trim would go by the manifest that was left and delete it once more, after its bytes were added.
+        if (pending.Count > 0 && _info.File.TrimmedThrough is not null)
+        {
+            using var files = new BackupWorkFiles(_owner.Temp, _cursor.ChainId);
+            var trim = new BackupChainTrim(_writer, _info, files, _cancellationToken);
+            _filesOfTrim = await trim.FinishInterruptedAsync(canDelete: !_target.TrimsItself).ConfigureAwait(false);
+        }
 
         foreach (var header in pending)
             await ApplyAsync(header).ConfigureAwait(false);
@@ -313,8 +328,8 @@ internal sealed partial class BackupChainApply
     {
         using var files = new BackupWorkFiles(_owner.Temp, _cursor.ChainId);
 
-        var plan = await GetPlanAsync(files, header).ConfigureAwait(false);
-        var manifest = await CopyAsync(files, header, plan).ConfigureAwait(false);
+        var (plan, isResumed) = await GetPlanAsync(files, header).ConfigureAwait(false);
+        var manifest = await CopyAsync(files, header, plan, isResumed).ConfigureAwait(false);
 
         // Makes everything that the manifest refers to durable first.
         string key = BackupChainLayout.GetManifestKey(header.Reference.Run);

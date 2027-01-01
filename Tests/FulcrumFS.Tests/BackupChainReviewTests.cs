@@ -5,8 +5,7 @@ using static FulcrumFS.BackupApplyTestHarness;
 
 namespace FulcrumFS;
 
-// What an independent review of the listing, the closing and the read-only open of chains (slice T5) found missing, and what it found sound that had no test. A
-// test whose name begins with "Finding" is of a finding that is not settled: it is ignored, and says what it waits for.
+// What an independent review of the listing, the closing and the read-only open of chains (slice T5) found missing, and what it found sound that had no test.
 [PrefixTestClass]
 public sealed class BackupChainReviewTests
 {
@@ -56,23 +55,6 @@ public sealed class BackupChainReviewTests
 
         // Without a time the first trim that has one records it, which is safe.
         closing.ShouldBe(new BackupChainClosing(42, null));
-    }
-
-    // The clock is still back when the chain is closed, and the last runs were sealed under it: the newest manifest agrees with the clock, and an older one shows
-    // that both are wrong. This is what a clock comes to that was set back and that nobody has noticed.
-    [TestMethod]
-    [Ignore("Waits for the trim (phase 5), which compares the time of a close with the validated times of all runs. The close does not: move this there.")]
-    public async Task Finding_Close_WithAClockThatWasSetBackBeforeTheLastRun_DoesNotRecordATimeBeforeWhatTheChainKnows()
-    {
-        var target = NewSystemClockChain(out var chain, 43);
-        var wrong = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        SetRunFile(target, chain, BackupChainLayout.GetManifestKey(42), 42, _now);
-        SetRunFile(target, chain, BackupChainLayout.GetManifestKey(43), 43, wrong);
-
-        (await BackupChainClose.CloseAsync(target, chain, new ManualTimeProvider(wrong.AddMinutes(15)), Token)).ShouldBeTrue();
-
-        var closing = BackupChainInfoFile.Parse(target.GetObjects(chain)[BackupChainLayout.ChainInfoFileKey]).File!.Closing.ShouldNotBeNull();
-        closing.Time.ShouldBeNull();
     }
 
     // "A manifest that cannot be read does not keep the chain from being closed." A service answers so for good, such as for an object that was moved to an archive

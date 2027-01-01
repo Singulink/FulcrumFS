@@ -77,7 +77,8 @@ internal enum BackupGroupCopyOutcome
 /// Whether a file that can have changed is really another decides whether something can stay, so the caller compares the few files on which that turns (see
 /// <see cref="FilesToCompare"/>).</para>
 /// <para>
-/// <b>Every other entry of a variant in the chain's copy is deleted.</b> Names that the repository does not know are left where they are, and so are the
+/// <b>Every other entry of a variant in the chain's copy is deleted.</b> Names that the repository does not know are left where they are and are not in
+/// <see cref="ChainBytes"/>, since no backup counts them (see <see cref="BackupChainBytes"/>), and so are the
 /// checksum markers, which are the target's own and go with their data files (<see cref="BackupChecksumMarker"/>). The markers are left out of every figure
 /// here.</para>
 /// </remarks>

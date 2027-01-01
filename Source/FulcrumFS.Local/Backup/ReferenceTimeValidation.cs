@@ -23,6 +23,9 @@ namespace FulcrumFS.Backup;
 /// </remarks>
 internal sealed class ReferenceTimeValidation
 {
+    // The greatest age of an answer that the trim of a chain accepts.
+    private static readonly TimeSpan _greatestAgeForTrim = TimeSpan.FromHours(1);
+
     private static ReferenceTimeValidation? _shared;
 
     private readonly TimeProvider _clock;
@@ -115,6 +118,21 @@ internal sealed class ReferenceTimeValidation
         return validation is BackupTimeValidation.ReferenceSource && source is not null
             ? GetValidation(source).LookAsync(source, allowedClockOffset, greatestAge, cancellationToken)
             : new(LookWithoutSource(validation));
+    }
+
+    /// <summary>
+    /// Reads the system clock and says whether it is validated as a chain asks for, for the trim of that chain (see
+    /// <see cref="LookAsync"/>). What is trimmed is decided by the values of the
+    /// chain, so they are what the time is validated by, and not those of a policy. No answer older than an hour is accepted.
+    /// </summary>
+    /// <param name="chain">The content of the <c>chain.info</c>.</param>
+    /// <param name="source">The reference time source, or <see langword="null"/> if there is none.</param>
+    /// <param name="cancellationToken">A token that ends the wait.</param>
+    /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
+    public ValueTask<CheckedTime> LookForTrimAsync(BackupChainInfoFile chain, IReferenceTimeSource? source, CancellationToken cancellationToken)
+    {
+        return LookAsync(
+            validation: chain.TimeValidation, allowedClockOffset: chain.AllowedClockOffset, source, greatestAge: _greatestAgeForTrim, cancellationToken);
     }
 
     /// <summary>

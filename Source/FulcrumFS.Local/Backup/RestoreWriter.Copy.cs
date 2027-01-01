@@ -45,7 +45,7 @@ internal sealed partial class RestoreWriter
             // An entry that no backup puts is not among the bytes that the chain records, and would stand for one that is lost.
             if (file.IsInChain && !_trimmedFiles.Contains(fileGuid))
             {
-                var knownObjects = source.GroupObjects.FindAll(o => RepoGroupEntry.Parse(RestoreSource.GetEntryName(o)).Kind is not RepoGroupEntryKind.Other);
+                var knownObjects = source.GroupObjects.FindAll(BackupChainBytes.Counts);
                 hasGroups |= knownObjects.Count > 0;
                 heldBytes += knownObjects.Sum(o => o.Length);
             }
@@ -62,6 +62,9 @@ internal sealed partial class RestoreWriter
 
             // A base puts the marker before it copies the group, so there need not have been one.
             if (file.IsMarkerOnly)
+                continue;
+
+            if (!file.IsInChain && _filesOfTrimmedRuns.Contains(fileGuid))
                 continue;
 
             filesToRestore++;

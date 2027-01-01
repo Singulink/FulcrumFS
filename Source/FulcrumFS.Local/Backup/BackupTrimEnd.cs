@@ -24,7 +24,8 @@ internal sealed record BackupTrimEnd
     public DateTime? NewCloseTime { get; init; }
 
     /// <summary>
-    /// Gets a value indicating whether the chain is to be removed whole: it is closed and has aged out, or its removal has begun already.
+    /// Gets a value indicating whether the chain is to be removed whole: it is closed and has aged out, or its removal has begun already. A closed chain is not removed by
+    /// its age while one of its manifests is damaged that was not trimmed.
     /// </summary>
     public bool IsChainExpired { get; init; }
 

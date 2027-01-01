@@ -52,6 +52,14 @@ internal sealed partial class RestoreWriter
     // The files whose groups an interrupted trim may have left. It has taken them off the bytes that chain.info records.
     private readonly HashSet<Guid> _trimmedFiles = [];
 
+    // The files of which a manifest that an interrupted trim has left says only that they were there by a run that was trimmed, and no other manifest says anything. A run
+    // up to that one can have deleted them whose manifest has gone since, and without the one that is left nothing would name them.
+    private readonly HashSet<Guid> _filesOfTrimmedRuns = [];
+
+    // The sizes of the groups of the files that a pending plan deletes and that the chain had before. A trim can have deleted them and left them among the bytes that
+    // chain.info records, for the apply to take off.
+    private readonly Dictionary<Guid, long> _deletedByPendingPlans = [];
+
     /// <summary>
     /// Initializes a new instance of the <see cref="RestoreWriter"/> class. Nothing is looked at yet.
     /// </summary>
@@ -186,16 +194,7 @@ internal sealed partial class RestoreWriter
     // A restore waits once for as long as the target says that the lease can still be held, which is what a writer that crashed leaves behind.
     private async Task<BackupChainWriter> OpenChainAsync(CancellationToken cancellationToken)
     {
-        try
-        {
-            return await _target.OpenWriterAsync(_address, BackupChainOpenMode.Existing, cancellationToken).ConfigureAwait(false);
-        }
-        catch (BackupTargetException ex) when (ex is { Kind: BackupTargetErrorKind.LeaseHeld, RetryAfter: { } retryAfter })
-        {
-            await Task.Delay(retryAfter + BackupChainClose.LeaseMargin, Time, cancellationToken).ConfigureAwait(false);
-        }
-
-        return await _target.OpenWriterAsync(_address, BackupChainOpenMode.Existing, cancellationToken).ConfigureAwait(false);
+        return await BackupChainLease.OpenWriterWaitingAsync(_target, _address, Time, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<RestoreResult> RestoreAsync(RestoreSource source, IAbsoluteDirectoryPath workDirectory, CancellationToken cancellationToken)
@@ -368,10 +367,18 @@ internal sealed partial class RestoreWriter
         using var manifestStream = file.OpenStream(FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0);
         using var writer = new ManifestWriter(manifestStream, reader.Header);
 
+        Guid? added = null;
+
         while (reader.TryRead(out var line))
         {
             if (!isPending || line.Kind is ManifestLineKind.Added)
                 writer.Write(line);
+
+            // The line of an add comes before that of a deletion.
+            if (line.Kind is ManifestLineKind.Added)
+                added = line.FileGuid;
+            else if (isPending && line.Kind is ManifestLineKind.Deleted && line.FileGuid != added)
+                _deletedByPendingPlans[line.FileGuid] = line.Bytes;
         }
 
         // Nothing reads the byte change of this one.
@@ -425,10 +432,18 @@ internal sealed partial class RestoreWriter
             using var reader = ManifestReader.Open(stream);
 
             while (reader.TryRead(out var line))
-            {
-                if (line.Kind is ManifestLineKind.Deleted)
-                    _trimmedFiles.Add(line.FileGuid);
-            }
+                (line.Kind is ManifestLineKind.Deleted ? _trimmedFiles : _filesOfTrimmedRuns).Add(line.FileGuid);
+        }
+
+        _filesOfTrimmedRuns.ExceptWith(_trimmedFiles);
+
+        foreach (var manifest in manifests.Where(m => m.Header.LastRun > trimmedThrough && _filesOfTrimmedRuns.Count > 0))
+        {
+            using var stream = OpenRecord(manifest.File);
+            using var reader = ManifestReader.Open(stream);
+
+            while (reader.TryRead(out var line))
+                _filesOfTrimmedRuns.Remove(line.FileGuid);
         }
     }
 
@@ -455,6 +470,9 @@ internal sealed partial class RestoreWriter
                     bytes[line.FileGuid] = line.Bytes;
             }
         }
+
+        foreach (var (fileGuid, size) in _deletedByPendingPlans)
+            bytes[fileGuid] = size;
 
         return bytes.Values.Sum();
     }
